@@ -7,12 +7,19 @@ concurrency:
 
 on:
   push:
-    branches: [main, 'fix/**', 'feat/**']
+    # R4：r4/** 进入 push 触发（R4 独立门禁）
+    branches: [main, 'fix/**', 'feat/**', 'r4/**']
   pull_request:
+    # r4/** 的 PR 亦以 main 为 base → 触发本 workflow，满足 "r4/** 进入 pull_request CI"
     branches: [main]
 jobs:
   build-test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # R4：Ubuntu + Windows 双平台，重点验证 Windows 文件系统行为（symlink/TOCTOU/路径规范）
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,4 +32,9 @@ jobs:
       - run: npm run build
       - name: Type contract tests (branded ids)
         run: npm run typecheck
-      - run: npm test
+      # R4 严格门禁：R4_QA_STRICT=1 使 gapOrSkip 直接失败，消除 Fail-open；
+      # 未执行/跳过/前置不足的用例不得计为通过。
+      - name: Tests (R4 strict QA gate)
+        run: npm test
+        env:
+          R4_QA_STRICT: "1"

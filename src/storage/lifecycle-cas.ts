@@ -92,6 +92,15 @@ export const recordOrphanForCleanup = (
  * Minimize 补登记（Lead 集成）：
  * 把新写入的 archive 对象登记为 ACTIVE + 一条引用；主区 blob 在 put 时已登记。
  * 若不登记，purge 原子认领找不到该 archive 对象 → 永久泄漏。
+ *
+ * ⚠️ 并发一致性（F-11 实测发现并修复）：
+ *  - 该调用必须发生在 **buildMinimizeUpdate 的最终 CAS UPDATE 之前**，且**在同一事务**里，
+ *    以保证「引用已被登记」与「状态已被提交」在败者路径上**原子回滚**。
+ *  - 若反过来（先 CAS 后登记），败者路径会是：赢者已提交并持有唯一引用与归档，
+ *    败者的 INSERT OR IGNORE 引用归零，却在 changes===0 分支触发 recordOrphanForCleanup
+ *    → 留下 1 条指向「仍被赢者引用」的 archive 的 pending 清理任务，
+ *    reconcile 会误删该归档 → 数据损坏（F-11 round 0 实测复现此缺陷）。
+ *  - sqlite-provider.minimize @ L385 已按本顺序接线（先 registerArchiveForMinimize，再 update）。
  */
 export const registerArchiveForMinimize = (
   db: Db,

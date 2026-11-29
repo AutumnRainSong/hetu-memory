@@ -1,86 +1,133 @@
 /**
- * F-11 · concurrent-providers —— 不同 Provider（独立连接同文件库）并发 Minimize/Revive。
+ * F-11 · concurrent-providers —— 真实并发：两独立 SQLite 连接 + 两独立 Provider 对同一目标并发 Minimize。
  *
- * R4 契约 §6/C-5：Minimize/Revive 最终状态检查进最终事务，UPDATE 带预期状态 CAS 条件，
- * 检查 affected rows（changes===1），跨 Provider 跨连接并发 → 只允许一个成功。
+ * R4 契约 §6/C-5 / §8.2：Minimize 最终状态检查进最终事务；UPDATE 带预期状态 CAS（revision_id
+ *  + version_state='CURRENT' + content_state='FULL'）；affected rows===1；跨 Provider 跨连接
+ *  并发 → 恰一个成功，绝不能双成功、双失败或错误报告成功。
  *
- * 前置条件：R4 的 Minimize/Revive 已按 C 组契约接入 Provider（Lead 打补丁），且 005 台账用于孤儿登记。
- * 并发方式：两个独立 SqliteStorageProvider（同文件库 + 同 blobRoot），并发各自发起 minimize 同一 node。
- * 预期：
- *  - 恰一个 minimize 成功（ok:true），另一个返回 ok:false（STATE_CONFLICT / CAS_CONFLICT）；
- *  - 最终节点 content_state 为 MINIMIZED，且恰好一个归档文件存在。
- * 失败数据态：若两个都成功 → 双链尾 / 重复归档（或两个都失败）。若一个是 STATE_CONFLICT 另一个
- *  CAS_CONFLICT 均可。跨连接读最新落盘状态必须被看到。
- *
- * 当前：Minimize/Revive 仍是 R3 实现（单连接写队列，未过跨连接 CAS 验收），且 005 未接入
- * → 依赖 C 组 + Lead 接入跨连接语义后才能真正测出“单一成功”。本文件先构造并发骨架，
- * 若无跨连接安全则打 [F-skip]。
+ * 本测试 Fail-closed（F 组纪律）：
+ *  - 每轮两个独立 Provider（各自独立 DatabaseSync 连接同 db 文件 + 同一 blobRoot）并发 minimize 同一 node；
+ *  - 多迭代以让 SQLite BEGIN IMMEDIATE 的真实串行化与最终 CAS 被实际触发（不把串行测试包装成并发）；
+ *  - 每轮断言：
+ *      ① 恰一个 ok:true；
+ *      ② 最终 content_state === 'MINIMIZED'；
+ *      ③ 恰一个 archive 文件存在；
+ *      ④ blob_refs 中 archive 引用恰 1 条（赢者登记，败者 INSERT OR IGNORE 幂等）；
+ *      ⑤ 清理任务一致性：绝不允许出现指向「仍被 blob_refs 引用」的 archive 的 pending/失败清理任务
+ *         （否则 reconcile 会误删仍被引用的归档 → 数据损坏）。存在任一即 FAIL。
+ *  任何 ①–⑤ 未满足即测试失败（不跳过、不计入通过）。
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { } from 'node:fs';
-import { SqliteStorageProvider, BlobStore, sha256, asContentHash, asNodeId, asRevisionId, runMigrations, tempDbDir, scopeOf, node, authA, byNode, safeRm, gapOrSkip } from './_helpers.ts';
+import { describe, it, expect, afterAll } from 'vitest';
+import {
+  SqliteStorageProvider,
+  BlobStore,
+  sha256,
+  asContentHash,
+  asNodeId,
+  asRevisionId,
+  runMigrations,
+  tempDbDir,
+  scopeOf,
+  node,
+  authA,
+  byNode,
+  safeRm,
+  gapOrSkip,
+} from './_helpers.ts';
 
 describe('F-11 · concurrent-providers', () => {
-  let c: { dir: string; dbPath: string; blobRoot: string };
+  const ITER = 12; // 多迭代以可靠触发跨连接最终 CAS 竞争
+  const c = tempDbDir('hetu-qa-r4-f11-');
 
-  beforeAll(() => {
-    c = tempDbDir('hetu-qa-r4-f11-');
-  });
-
-  it('两独立 Provider 并发 minimize 同一 node → 恰一个成功（跨连接 CAS 后验证）', async () => {
+  function freshProviders(): { p1: SqliteStorageProvider; p2: SqliteStorageProvider; blobs: BlobStore } {
+    // 两个独立连接：各自 new DatabaseSync(dbPath)。迁移只由第一个做一次（幂等）。
     const p1 = new SqliteStorageProvider({ dbPath: c.dbPath, blobRoot: c.blobRoot });
     runMigrations(p1.raw);
-    const blobs = new BlobStore(c.blobRoot);
-    const content = '并发 minimize 内容';
-    const hash = await blobs.write(BlobStore.mainRefFor('ws-1', sha256(Buffer.from(content))), content);
-    const ref = BlobStore.mainRefFor('ws-1', hash);
-    const w = await p1.put(
-      node('m1', 'r1', { content_hash: asContentHash(hash), content_ref: ref, scope: scopeOf() }),
-      [], [], authA
-    );
-    expect(w.ok).toBe(true);
-
-    // 第二独立连接
     const p2 = new SqliteStorageProvider({ dbPath: c.dbPath, blobRoot: c.blobRoot });
-    const cas = { expectedRevision: asRevisionId('r1') };
+    const blobs = new BlobStore(c.blobRoot);
+    return { p1, p2, blobs };
+  }
 
-    const [a, b] = await Promise.all([
-      p1.minimize(asNodeId('m1'), authA, cas).then(r => ({ who: 'p1', r })),
-      p2.minimize(asNodeId('m1'), authA, cas).then(r => ({ who: 'p2', r })),
-    ]);
-    const okCount = [a, b].filter(x => x.r.ok).length;
-
-    // R3 实现用单一写队列（同进程 serialize）→ 目前其实只有一个前台；跨连接事务开没开取决于 Provider。
-    // 若均成功说明跨连接未保护 → 应用层断言失败并提示 C 组未接入。
-    if (okCount === 2) {
-      // 两种 fall 情形：1) 平台未真正并发（同一写队列串行两个都成功——不符合契约）
-      gapOrSkip('F-11', `两 Provider 均成功（okCount=2）：跨连接 minimize 未按「恰一个成功」约束` +
-        ` state/p1=${JSON.stringify(a.r)}, p2=${JSON.stringify(b.r)}`);
+  it(`两独立 Provider 并发 minimize 同一 node → 每轮恰一个成功，最终状态/引用/清理一致（${ITER} 轮）`, { timeout: 60000 }, async () => {
+    // 专用断言连接：跨迭代持续打开（不再 close），供 blob_refs / blob_cleanup_tasks 一致性查询。
+    const check = new SqliteStorageProvider({ dbPath: c.dbPath, blobRoot: c.blobRoot });
+    runMigrations(check.raw);
+    const has005 =
+      !!check.raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
+    if (!has005) {
+      // 005 台账不可用时无法断言引用/清理一致性 → 严格模式下视为失败（不假通过）
+      gapOrSkip('F-11', '005 blob_refs 台账不可用，无法验证 Archive 引用与清理任务一致性');
+      check.close();
       return;
     }
-    if (okCount === 0) {
-      skipReason('F-11', '两 Provider 均失败，需 C 组接入后重验（可能都在事务前 CAS 拦截）');
-      // 仍校验最终状态不应是 FULL（应 MINIMIZED 当有输出）
-      const finalState = (await p1.get(byNode('m1'), authA))?.content_state;
-      void finalState;
-      return;
-    }
-    // 恰一个成功
-    const finalNode = await p1.get(byNode('m1'), authA);
-    expect(finalNode?.content_state).toBe('MINIMIZED');
-    // 恰一个归档文件存在
-    const minimized = finalNode?.minimized_blob_ref;
-    const { existsSync } = require('node:fs') as typeof import('node:fs');
-    if (minimized) {
-      const dir = c.blobRoot;
-      void dir;
-      // 归档区内容寻址 → 读取校验
+    const db = check.raw;
+
+    for (let i = 0; i < ITER; i++) {
+      const { p1, p2, blobs } = freshProviders();
+      const nodeId = `m-c${i}`;
+      const revId = `r-c${i}`;
+      const content = `并发内容-${i}`;
+      const hash = await blobs.write(BlobStore.mainRefFor('ws-1', sha256(Buffer.from(content))), content);
+      const ref = BlobStore.mainRefFor('ws-1', hash);
+      const put = await p1.put(
+        node(nodeId, revId, { content_hash: asContentHash(hash), content_ref: ref, scope: scopeOf() }),
+        [],
+        [],
+        authA
+      );
+      if (!put.ok) throw new Error(`[round ${i}] seed put failed: ${JSON.stringify(put)}`);
+
+      const cas = { expectedRevision: asRevisionId(revId) };
+      const [a, b] = await Promise.all([
+        p1.minimize(asNodeId(nodeId), authA, cas).then(r => ({ who: 'p1', r })),
+        p2.minimize(asNodeId(nodeId), authA, cas).then(r => ({ who: 'p2', r })),
+      ]);
+
+      const okCount = [a, b].filter(x => x.r.ok).length;
+
+      // ① 恰一个成功（任何双成功/双失败都 FAIL，不是 skip 放行）
+      if (okCount !== 1) {
+        throw new Error(
+          `[round ${i}] okCount=${okCount}（期望恰 1）: p1=${JSON.stringify(a.r)}, p2=${JSON.stringify(b.r)}`
+        );
+      }
+      // 败者必须以冲突码失败（不得 BLOB_BUSY / 其它非规范）
+      const loserR = a.r.ok ? b.r : a.r;
+      if (loserR.ok || !['STATE_CONFLICT', 'CAS_CONFLICT'].includes(loserR.error ?? '')) {
+        throw new Error(`[round ${i}] 败者错误码异常: ${JSON.stringify(loserR)}`);
+      }
+      // ② 最终状态
+      const finalNode = await p1.get(byNode(nodeId), authA);
+      expect(finalNode?.content_state).toBe('MINIMIZED');
+      const minimized = finalNode?.minimized_blob_ref as string | undefined;
+      expect(minimized).toBeTruthy();
+      // ③ 恰一个 archive 文件存在
       expect(await blobs.exists(minimized)).toBe(true);
-      void existsSync;
-    }
 
-    p1.close();
-    p2.close();
+      // ④ blob_refs 中该 archive 引用恰好 1 条
+      const refRows = db
+        .prepare('SELECT COUNT(*) c FROM blob_refs WHERE blob_ref=?')
+        .get(minimized) as { c: number };
+      expect(Number(refRows.c)).toBe(1);
+
+      // ⑤ 清理任务一致性：不得有指向"仍被引用 archive"的 pending/claimed/failed 任务
+      const orphan = db
+        .prepare(
+          `SELECT seq, owner_key, blob_ref, status FROM blob_cleanup_tasks
+            WHERE status IN ('pending','claimed','failed') AND blob_ref=?`
+        )
+        .all(minimized) as { seq: number; blob_ref: string; status: string }[];
+      if (orphan.length > 0) {
+        throw new Error(
+          `[round ${i}] 清理任务一致性破坏：败者留下 ${orphan.length} 条指向被引用 archive 的任务 ` +
+            `(${JSON.stringify(orphan)})。reconcile 将误删仍被引用的归档 → 数据损坏风险。`
+        );
+      }
+
+      p1.close();
+      p2.close();
+    }
+    check.close();
   });
 
   afterAll(() => {

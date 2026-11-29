@@ -12,7 +12,7 @@
  */
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
-import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, type ReconcileResult } from './blob-lifecycle.ts';
+import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, refCountFor, type ReconcileResult } from './blob-lifecycle.ts';
 import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, recordOrphanForCleanup, registerArchiveForMinimize } from './lifecycle-cas.ts';
 import {
   type MemoryNode,
@@ -401,12 +401,16 @@ export class SqliteStorageProvider implements StorageTx {
         const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
         const verdict = assertSingleRow(changes);
         if (!verdict.ok) {
-          // 归档文件已落盘但未被任何 revision 引用 → 登记清理任务，不得静默残留
-          recordOrphanForCleanup(this.db, {
-            ownerKey: ownerKeyFor(row.owner_id),
-            blobRef: archiveRef,
-            kind: 'archive',
-          });
+          // 归档文件已落盘但未被该 revision 引用。仅在引用确实归零（本 blob 无任何有效引用）
+          // 时才登记清理任务，否则该归档仍被其他 revision/节点引用，登记会招致 reconcile 误删。
+          const rc = refCountFor(this.db, ownerKeyFor(row.owner_id), archiveRef);
+          if (rc === 0) {
+            recordOrphanForCleanup(this.db, {
+              ownerKey: ownerKeyFor(row.owner_id),
+              blobRef: archiveRef,
+              kind: 'archive',
+            });
+          }
           return { ok: false, error: 'STATE_CONFLICT' };
         }
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
