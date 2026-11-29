@@ -8,10 +8,13 @@ import { migration as m001 } from './migrations/001_init.ts';
 import { migration as m002 } from './migrations/002_scope_revision.ts';
 import { migration as m003 } from './migrations/003_persona_private_edges.ts';
 import { migration as m004 } from './migrations/004_purge_blob_marks.ts';
+import { migration as m005 } from './migrations/005_blob_objects.ts';
+import { preflight } from './preflight.ts';
 
 export type Db = InstanceType<typeof DatabaseSync>;
 
 import type { LegacyScopeEntry } from './migrations/002_scope_revision.ts';
+import type { PreflightReport } from './preflight.ts';
 
 export interface MigrationOptions {
   /** 旧数据回填 owner。未提供且存在旧数据时，迁移将中止并要求显式指定。 */
@@ -42,112 +45,29 @@ export interface DryRunReport {
   readonly text: string;
 }
 
-/** 统计迁移前状态（不触碰数据库结构） */
-function inspectBeforeMigrate(db: Db, opts: MigrationOptions): DryRunReport {
-  const hasNodesTable = !!db
-    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='nodes'")
-    .get();
-  const isFreshDatabase = !hasNodesTable;
-
-  const applied: number[] = (() => {
-    const hasMeta = !!db
-      .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_migrations'")
-      .get();
-    if (!hasMeta) return [];
-    return (db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[]).map(
-      r => r.version
-    );
-  })();
-
-  const pending = MIGRATIONS.filter(m => !applied.includes(m.version)).map(m => m.version);
-
-  const revIds = isFreshDatabase
-    ? []
-    : (db.prepare('SELECT revision_id FROM nodes').all() as { revision_id: string }[]).map(
-        r => r.revision_id
-      );
-  const manifest = opts.legacyScopeManifest ?? {};
-  const unmapped = revIds.filter(id => !(id in manifest));
-
-  // 历史 superseded_by 待转换统计（仅当 002 的列尚不存在时）
-  let pendingSuperseded: string[] = [];
-  let ambiguous: string[] = [];
-  let dangling: string[] = [];
-  let cycles: string[] = [];
-  if (!isFreshDatabase) {
-    const cols = (db.prepare('PRAGMA table_info(nodes)').all() as { name: string }[]).map(c => c.name);
-    if (cols.includes('superseded_by') && !cols.includes('superseded_by_revision')) {
-      const rows = db
-        .prepare('SELECT node_id, revision_id, superseded_by FROM nodes WHERE superseded_by IS NOT NULL')
-        .all() as { node_id: string; revision_id: string; superseded_by: string }[];
-      for (const r of rows) {
-        const asRev = db
-          .prepare('SELECT 1 FROM nodes WHERE node_id=? AND revision_id=?')
-          .get(r.node_id, r.superseded_by);
-        if (asRev) {
-          pendingSuperseded.push(`${r.node_id}/${r.revision_id} -> ${r.superseded_by}`);
-          continue;
-        }
-        const asNode = db.prepare('SELECT 1 FROM nodes WHERE node_id=?').get(r.superseded_by);
-        if (asNode) ambiguous.push(`${r.node_id}/${r.revision_id} -> ${r.superseded_by}`);
-        else dangling.push(`${r.node_id}/${r.revision_id} -> ${r.superseded_by}`);
-      }
-    }
-
-    // R3-06：复用 Migration 002 的历史环检测（读取归并到与真实迁移同一判定）
-    if (cols.includes('superseded_by') && !cols.includes('superseded_by_revision')) {
-      const chainMap = new Map<string, string>();
-      const all = db
-        .prepare('SELECT revision_id, superseded_by FROM nodes WHERE superseded_by IS NOT NULL')
-        .all() as { revision_id: string; superseded_by: string }[];
-      for (const r of all) chainMap.set(r.revision_id, r.superseded_by);
-      const seenCycles = new Set<string>();
-      for (const start of chainMap.keys()) {
-        const visit = new Set<string>();
-        let cur: string | undefined = start;
-        while (cur && chainMap.has(cur)) {
-          if (visit.has(cur)) {
-            seenCycles.add([...visit, cur].join(' -> '));
-            break;
-          }
-          visit.add(cur);
-          cur = chainMap.get(cur);
-        }
-      }
-      cycles = [...seenCycles];
-    }
-  }
-
-  const text = [
-    'DRY_RUN_REPORT（未执行任何数据库写操作）',
-    `数据库状态：${isFreshDatabase ? '全新空库（尚无 nodes 表）' : '已有结构'}`,
-    `已应用迁移：${applied.length ? applied.join(', ') : '无'}`,
-    `待应用迁移：${pending.length ? pending.join(', ') : '无'}`,
-    `记忆记录数：${revIds.length}`,
-    `显式映射条数：${Object.keys(manifest).length}`,
-    `未映射条数：${unmapped.length}${unmapped.length && !opts.acceptDefaultScopeMapping ? '（需 legacyScopeManifest 或 acceptDefaultScopeMapping）' : ''}`,
-    `superseded_by 待转换：${pendingSuperseded.length}（歧义 ${ambiguous.length} / 悬空 ${dangling.length}）`,
-    `旧 owner 提供：${opts.legacyOwnerId ? '是' : '否'}`,
-    unmapped.length ? `待映射记录：\n  ${unmapped.slice(0, 20).join('\n  ')}` : '',
-    '如需执行，请在不设置 dryRun 的情况下重新调用。',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
+/**
+ * 将 preflight() 的 PreflightReport 映射为旧 dryRun 的 DryRunReport 结构。
+ * 保持既有 178 项回归所依赖的字段名/语义不变（R3 兼容）：
+ *   mappedCount  = 显式 manifest 条数（旧语义）
+ *   unmapped     = 未映射 revision 清单
+ *   ambiguous    = superseded 歧义清单
+ *   dangling     = superseded 悬空清单
+ */
+function toDryRunReport(p: PreflightReport, opts: MigrationOptions): DryRunReport {
   return {
     kind: 'DRY_RUN_REPORT',
-    isFreshDatabase,
-    appliedVersions: applied,
-    pendingVersions: pending,
-    nodeCount: revIds.length,
-    mappedCount: Object.keys(manifest).length,
-    unmapped,
-    legacySupersededPending: pendingSuperseded.length,
-    ambiguous,
-    dangling,
-    cycles,
+    isFreshDatabase: p.isFreshDatabase,
+    appliedVersions: p.appliedVersions,
+    pendingVersions: p.pendingVersions,
+    nodeCount: p.nodeCount,
+    mappedCount: Object.keys(opts.legacyScopeManifest ?? {}).length,
+    unmapped: p.unmappedRevisions,
+    legacySupersededPending: p.supersededConvertible.length,
+    ambiguous: p.supersededAmbiguous,
+    dangling: p.supersededDangling,
+    cycles: p.cycles,
     legacyOwnerProvided: !!opts.legacyOwnerId,
-    text,
+    text: p.text,
   };
 }
 
@@ -158,7 +78,13 @@ export interface Migration {
   down?: string | ((db: Db) => void);
 }
 
-export const MIGRATIONS: Migration[] = [m001 as Migration, m002 as Migration, m003 as Migration, m004 as Migration];
+export const MIGRATIONS: Migration[] = [
+  m001 as Migration,
+  m002 as Migration,
+  m003 as Migration,
+  m004 as Migration,
+  m005 as Migration,
+];
 
 function ensureMetaTable(db: Db): void {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -178,7 +104,7 @@ export function runMigrations(
 ): { applied: number[] } | DryRunReport {
   // ── P1-D：dryRun 必须在 Runner 最外层拦截，早于 schema_migrations 创建与任何 Migration ──
   if (opts.dryRun) {
-    return inspectBeforeMigrate(db, opts);
+    return toDryRunReport(preflight(db, opts), opts);
   }
 
   ensureMetaTable(db);
@@ -202,10 +128,39 @@ export function runMigrations(
   return { applied: ran };
 }
 
-/** 回滚到目标版本（不含 target 本身之后的全部回滚，逆序执行 down）。 */
+/** 回滚到目标版本（不含 target 本身之后的全部回滚，逆序执行 down）。
+ *
+ *  R4 §9（裁决 6）：回滚会丢弃 blob 清理队列所在结构（005.down 先于 004.down 执行），
+ *  因此存在未完成清理任务时必须拒绝回滚并列出任务 —— 由统一的 preflight() 只读判定，
+ *  不让 Runner 与 004.down 各自实现一套（避免逻辑漂移）。
+ */
 export function rollbackTo(db: Db, targetVersion: number): { rolledBack: number[] } {
   ensureMetaTable(db);
   const applied = appliedVersions(db);
+
+  // 只有当本次回滚会触及 004/005（即 target < 5）时，清理队列才可能被丢弃
+  const wouldDropCleanupQueue = targetVersion < 5 && applied.has(5);
+  if (wouldDropCleanupQueue) {
+    const p = preflight(db, {});
+    if (p.cleanupTasksIncomplete > 0) {
+      const rows = db
+        .prepare(
+          `SELECT seq, owner_key, blob_ref, status FROM blob_cleanup_tasks
+            WHERE status IN ('pending','claimed','failed')
+            ORDER BY seq LIMIT 50`
+        )
+        .all() as { seq: number; owner_key: string; blob_ref: string; status: string }[];
+      const lines = rows
+        .map(t => `  [${t.status}] ${t.owner_key} ${t.blob_ref} (seq=${t.seq})`)
+        .join('\n');
+      throw new Error(
+        `MIGRATION_ABORTED: 存在 ${p.cleanupTasksIncomplete} 个未完成的 Blob 清理任务，拒绝回滚（target=${targetVersion}）。\n` +
+          `未完成任务：\n${lines}\n` +
+          `请先运行 reconcileBlobs() 完成物理清理后再重试回滚。`
+      );
+    }
+  }
+
   const rolled: number[] = [];
   const toRollback = MIGRATIONS
     .filter(m => m.version > targetVersion && applied.has(m.version))

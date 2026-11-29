@@ -1,9 +1,13 @@
-/** Storage SPI v3（Review R3 修订）
+/** Storage SPI v3（Review R3 修订，R4-D 运行时隔离）
  *
  *  与 R2 的差异（R3-04）：
  *  - **无授权内部方法（unsafeInternalGet / reconcile）已移出此公开接口**，
  *    放入 `maintenance.ts` 的 `MaintenanceApi`，仅供受信任服务层/运维使用。
- *  - 本文件只保留**必须经过 AuthContext** 的业务读写能力。
+ *  - **R4-D：本文件只声明必须经过 AuthContext 的业务能力**
+ *    `get` / `put` / `query` / `graphTraverse` / `vectorSearch`。
+ *    `blobRef` / `raw`（主区定位与原始句柄）一并迁入 `MaintenanceApi` 维护面。
+ *  - 实际实例通过 `createStorage()` 拆分为互斥的 `service` / `maintenance` 两个
+ *    冻结对象：运行时 `service` 上**不存在**任何维护方法（`'x' in obj` 为假）。
  *
  *  R2 保留：
  *  - 所有读写方法强制 AuthContext（无授权即失败关闭）
@@ -51,6 +55,10 @@ export type NodeRef =
  *  授权契约：
  *  - 每个方法都接收 AuthContext，由服务层在 Token 验证后构造
  *  - 存储层只依据 AuthContext 判定，不信任任何调用方自述的 owner/agent
+ *
+ *  R4-D：本接口只含业务方法。维护能力（unsafeInternalGet / reconcile / close /
+ *  blobRef / dangerousRawForTests）一律在 `MaintenanceApi` 维护面上，由
+ *  `createStorage()` 产出互斥的 `service` 对象。
  */
 export interface StorageProvider {
   /** 读取（需授权）：不可见 → null（等同不存在，不泄漏存在性） */
@@ -70,12 +78,9 @@ export interface StorageProvider {
 
   graphTraverse(from: NodeRef, budget: TraverseBudget, auth: AuthContext): Promise<Subgraph>;
   vectorSearch(v: Float32Array, budget: number, auth: AuthContext): Promise<Hit[]>;
-
-  /** 返回主区 blob 定位（R3-04：仅供内部写入路径与恢复路径使用，不向不可信调用方暴露）。 */
-  blobRef(hash: ContentHash): Promise<BlobHandle>;
 }
 
-/** StorageTx：事务与生命周期（全部需要授权） */
+/** StorageTx：事务与生命周期（全部需要授权，仅向受信任写入路径暴露） */
 export interface StorageTx extends StorageProvider {
   putWithRevision(
     node: MemoryNode,

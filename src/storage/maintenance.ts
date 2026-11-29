@@ -1,17 +1,18 @@
-/** 内部维护 API（R3-04）：与面向业务的 StorageProvider 分离。
+/** 内部维护 API（R3-04，R4-D 运行时隔离修订）
  *
- *  该接口暴露 `unsafeInternalGet` / `reconcile` 等**只供受信任服务层或运维**使用的能力，
- *  **不得**出现在 Agent / MCP / 普通业务调用者的接口面上。
+ *  与面向业务的 StorageProvider 分离：该接口暴露 `unsafeInternalGet` / `reconcile`
+ *  / `close` / `blobRef` / `dangerousRawForTests` 等**只供受信任服务层或运维**使用的
+ *  能力，**不得**出现在 Agent / MCP / 普通业务调用者的接口面上。
  *
- *  加载 `SqliteStorageProvider` 后，业务服务层只持有 `StorageProvider`；
- *  仅在启动对账、迁移、运维等内部通道上 `as MaintenanceApi` 使用下列方法。
+ *  R4-D 运行时隔离：
+ *  - 本接口的实例由 `createStorage()` 构造为独立 `maintenance` 对象，
+ *    与 `service` 对象**互斥**：maintenance 上不存在任何业务方法。
+ *  - `blobRef`（R3-04 原属业务面的主区定位）与 `raw` 原始句柄（测试/运维用）一并
+ *    迁入维护面，业务面不再持有它们。
  */
-import type { MemoryNode, RevisionId, NodeId } from './types.ts';
-
-/** 查询标识（读取用） */
-export type NodeRef =
-  | { kind: 'node'; nodeId: NodeId }
-  | { kind: 'revision'; revisionId: RevisionId };
+import type { MemoryNode, ContentHash } from './types.ts';
+import type { BlobHandle, NodeRef } from './spi.ts';
+import type { DatabaseSync } from './sqlite.ts';
 
 export interface MaintenanceApi {
   /** 无授权读取（仅供 reconcile / 迁移 / 内部校验；不对外暴露） */
@@ -25,4 +26,10 @@ export interface MaintenanceApi {
 
   /** 处于维护态时释放资源（仅供内部测试/运维） */
   close(): void;
+
+  /** 返回主区 blob 定位（维护路径 / 归档 / 恢复用；不向不可信调用方暴露） */
+  blobRef(ownerId: string, hash: ContentHash): Promise<BlobHandle>;
+
+  /** 原始 SQLite 句柄（仅供测试 / 深度运维 / 迁移使用，切勿外泄） */
+  dangerousRawForTests(): InstanceType<typeof DatabaseSync>;
 }
