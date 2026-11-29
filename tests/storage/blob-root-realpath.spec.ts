@@ -53,8 +53,9 @@ describe('B-4 · root 真实路径校验', () => {
     const blobs = new BlobStore(linkDir);
     const ref = BlobStore.mainRefFor('o-b4c', sha256(Buffer.from('x')));
     const abs = blobs.resolve(ref);
-    // 绝对路径必须以真实目录开头
-    expect(abs.startsWith(realpathSync(realDir))).toBe(true);
-    expect(abs.startsWith(linkDir)).toBe(false);
+    // 绝对路径必须以真实目录开头（用 realpath native 长名判定，且统一分隔符/小写，Win 短名/长名不一致时取展开名）
+    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+    expect(norm(abs).startsWith(norm(realpathSync.native(realDir)))).toBe(true);
+    expect(norm(abs).startsWith(norm(linkDir))).toBe(false);
   });
 });

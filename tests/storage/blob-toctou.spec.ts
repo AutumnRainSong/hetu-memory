@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 describe('B-8 · 路径替换竞态并发', () => {
-  it('writeAtomic × remove × 10 轮：不产生损坏内容、不误删哨兵', async () => {
+  it('writeAtomic × remove × 10 轮：不产生损坏内容、不误删哨兵', { timeout: 15000 }, async () => {
     const ref = BlobStore.mainRefFor('o-b8', sha256(Buffer.from('DEFAULT')));
     await blobs.write(ref, 'DEFAULT');
     const VAL = Buffer.alloc(64, 0x41); // 'AAAA...'

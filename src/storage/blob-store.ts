@@ -20,7 +20,7 @@ import {
 } from 'node:fs/promises';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { dirname, isAbsolute, normalize } from 'node:path';
 
 const BENIGN_RENAME_CODES = new Set(['EPERM', 'EEXIST']);
 
@@ -68,6 +68,46 @@ export const sha256 = (buf: Buffer | string): string =>
 export const ownerKeyFor = (ownerId: string): string =>
   createHash('sha256').update(ownerId.normalize('NFC')).digest('hex').slice(0, 32);
 
+/**
+ * R4-TOCTOU §B-4 规范化根路径（同步，供构造器快速落盘缓存）。
+ *
+ * 必须用 `realpathSync.native`（Windows 扩展长名，如 `C:\Users\SongQiuYu\...`）而不是
+ *  `realpathSync`（8.3 短名 `C:\Users\SONGQI~1\...`）：父目录漫游用 `fs/promises.realpath`
+ *  返回的也是长名。若根存成短名、解析用长名，`contains` 前缀判定会因 `SONGQI~1≠SongQiuYu`
+ *  误判逃逸 → 误杀全部文件 I/O。本机复现：`relative(realpathSync(root), promises.realpath(ws))`
+ *  以 `..` 开头（D:\河图 审查 §4.2）。Linux 上 `realpathSync.native===realpathSync`，行为不变。
+ */
+function realpathSyncCanonical(path: string): string {
+  const real = realpathSync.native(path).normalize().replace(/\\/g, '/');
+  const m = /^([A-Za-z]):/.exec(real);
+  return (m ? m[1].toLowerCase() + ':' + real.slice(2) : real) as string;
+}
+
+/** async 规范化：`fs/promises.realpath`（解析符号链接）+ 统一的词法规范化（盘符小写）。 */
+async function canonicalPath(p: string): Promise<string> {
+  const real = await realpath(p);
+  const n = real.normalize().replace(/\\/g, '/');
+  const m = /^([A-Za-z]):/.exec(n);
+  return (m ? m[1].toLowerCase() + ':' + n.slice(2) : n) as string;
+}
+
+/** 大小写不敏感前缀包含判定：root 是否严格包含 child（child 在 root 之下，非 root 自身）。 */
+function contains(root: string, child: string): boolean {
+  // root、child 均已 '/' 归一化、盘符小写。
+  const norm = (p: string) => u8(p.normalize().replace(/\\/g, '/'));
+  const r = norm(root);
+  const c = norm(child);
+  if (c.length <= r.length) return false;
+  if (!c.startsWith(r)) return false;
+  const next = c.charAt(r.length);
+  return next === '/'; // 必须是 <root>/<...>
+}
+/** 统一的"比较用"规范化：盘符小写（Windows 大小写不敏感；Linux 恒等是无害的小写化）。 */
+function u8(p: string): string {
+  const m = /^([A-Za-z]):/.exec(p);
+  return (m ? m[1].toLowerCase() + ':' + p.slice(2) : p) as string;
+}
+
 export class BlobStore {
   private readonly realRootPath: string;
 
@@ -75,7 +115,7 @@ export class BlobStore {
     // B-4：root 真实路径。若不存在则先创建，再 realpath 落盘。
     // 所有 relative()/路径判定基于真实路径，避免 root 自身为符号链接导致的逃逸判定失真。
     mkdirSync(root, { recursive: true });
-    this.realRootPath = realpathSync(root);
+    this.realRootPath = realpathSyncCanonical(root);
   }
 
   /** B-1 主区引用：workspaces/<owner-key>/blobs/<hash[0:2]>/<hex>（内容寻址，跨 Revision 去重） */
@@ -97,30 +137,51 @@ export class BlobStore {
     if (normalized.startsWith('../') || normalized.includes('/../')) {
       throw new BlobPathError(`BLOB_PATH_REJECTED: 引用包含路径穿越 ${ref}`);
     }
-    const abs = join(this.realRootPath, normalized);
-    const rel = relative(this.realRootPath, abs);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
+    this.lexicalSafe(ref);
+    // realRootPath 是 '/' 归一化的规范根（含盘符小写）；直接按 '/' 拼接，杜绝 join 的盘符语义差异
+    const abs = this.realRootPath.replace(/\/$/, '') + '/' + normalized;
+    return abs;
+  }
+
+  // 词法逃逸前置检查（TOCTOU 第一道闸）：引用归一化后必须以 root 开头，且不能裸穿越。
+  //  `..` 片段由上方已拦；此处兜底「非 '/' 归一化根 + 盘符换盘」类逃逸。
+  private lexicalSafe(ref: string): void {
+    const a = this.canonicalize(this.realRootPath.replace(/\/$/, '') + '/' + ref.replace(/\\/g, '/'));
+    const r = this.canonicalize(this.realRootPath);
+    if (!(a.length > r.length && a.startsWith(r) && a.charAt(r.length) === '/')) {
       throw new BlobPathError(`BLOB_PATH_REJECTED: 引用逃逸出 Blob 根目录 ${ref}`);
     }
-    return abs;
+  }
+
+  /** 词法规范化助手：统一反斜杠为 '/' + 盘符小写（供 contains 前缀判定）。 */
+  private canonicalize(p: string): string {
+    return (p.normalize().replace(/\\/g, '/') as string).replace(
+      /^([A-Za-z]):/,
+      (_m: string, drive: string) => drive.toLowerCase() + ':'
+    );
   }
 
   /**
    * B-3 安全解析：在任何文件操作前调用。
    * 逐级解析目标路径的每个父目录组件：lstat 存在 + realpath，若其真实目标逃逸出 root 立即拒绝；
    * 用真实路径继续解析，防嵌套符号链接。不依赖"操作后再检查"。
+   *
+   * R4-TOCTOU §1：构造器缓存根与父目录漫游解析必须用**同一套规范化**（async realpath + 盘符小写）。
+   *   绝不再用 `realpathSync`（Windows 短名 ≠ async 长名 → 误判逃逸，见 §B-4 注释）。
    */
   async secureResolve(ref: string): Promise<string> {
     const abs = this.resolve(ref);
-    let cursor = this.realRootPath;
-    const relParts = normalize(relative(this.realRootPath, abs)).split(sep).filter(Boolean);
+    let cursor: string = this.realRootPath;
+    const relParts = abs === this.realRootPath
+      ? []
+      : abs.slice(this.realRootPath.replace(/\/$/, '').length + 1).split('/').filter(Boolean);
     for (const part of relParts.slice(0, -1)) {
-      cursor = join(cursor, part);
+      cursor = cursor.replace(/\/$/, '') + '/' + part;
       try {
         await lstat(cursor);
-        const real = await realpath(cursor);
-        const relCheck = relative(this.realRootPath, real);
-        if (relCheck.startsWith('..') || isAbsolute(relCheck)) {
+        // 解析符号链接 → 统一 async 规范化（真实目标）
+        const real = await canonicalPath(cursor);
+        if (!contains(this.realRootPath, real)) {
           throw new BlobPathError(`BLOB_PATH_REJECTED: 目录组件为逃逸符号链接 ${ref} (${cursor})`);
         }
         cursor = real; // 用真实路径继续，防嵌套符号链接
