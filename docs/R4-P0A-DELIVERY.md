@@ -80,7 +80,7 @@ expect(removals.length).toBeLessThanOrEqual(1);
 | ubuntu-latest Job | pending |
 | windows-latest Job | pending |
 
-> 推送后回填真实 Run ID / Job / skipped。
+P0-A 专项（CI）：`tests/qa-r4/p0a-stale-unlink.spec.ts (4 tests) ✓` 两平台。
 
 ---
 
