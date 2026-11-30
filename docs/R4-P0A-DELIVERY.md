@@ -76,7 +76,7 @@ expect(removals.length).toBeLessThanOrEqual(1);
 | 项 | 值 |
 |---|---|
 | **Run ID** | `PENDING_RUN_ID` |
-| head_sha | `PENDING_SHA` |
+| head_sha | `2f62e2bc97a345f82e8acae7610836d3a168be47` |
 | ubuntu-latest Job | pending |
 | windows-latest Job | pending |
 
