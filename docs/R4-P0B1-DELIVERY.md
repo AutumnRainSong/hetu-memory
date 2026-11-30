@@ -1,7 +1,7 @@
 # 河图 HeTu · R4 P0-B1 交付报告（Strict QA Fail-closed）
 
 > **分支**：`r4/employee1-continuation`（基 `r4/rebuild@9092059`）
-> **本阶段 Commit**：`P0B1_SHA`（提交后回填，见 §七）
+> **本阶段 Commit**：`1e807a393a074bf818d1aed8b25e3f3bc221dea9`（提交后回填，见 §七）
 > **范围**：**仅修改 `tests/qa-r4/**`**，`src/**` 业务代码零改动（已用 `git diff --stat -- 'src/**'` 证明为空）
 > **授权**：架构审查方批准本轮仅做 P0-B1
 
@@ -196,7 +196,7 @@ R4_QA_STRICT=1 npx vitest run     → Test Files 63 passed (63) ; Tests 385 pass
 
 ### 7.2 Commit SHA
 
-- **P0-B1 Commit**：`P0B1_SHA`（见提交后的 `git log`）
+- **P0-B1 Commit**：`1e807a393a074bf818d1aed8b25e3f3bc221dea9`（见提交后的 `git log`）
 - 分支 `r4/employee1-continuation`，父提交 `dda77dd`（接管报告同步）→ `03d70be`（接管报告）→ `9092059`（员工2 基线，**未改写**）
 
 ### 7.3 GitHub Actions（推送后回填）
