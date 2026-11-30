@@ -231,3 +231,43 @@ expect(await pA.get(byRev('r2'), authA)).not.toBeNull();  // 有效 revision 可
 - ✅ 只处理 P0-B2；`r4/employee1-continuation` 基于 `878aad4`，未 force push、未改写员工2 历史
 
 **本阶段完成，等待架构审查方独立复审。**
+
+---
+
+## 附：复审修订轮（2026-11-30）
+
+### 修订交付
+- 代码 + 专项测试：`5378bc9`
+- 交付报告 HEAD：`5378bc9`（`2d2c1b5` 之后）+ 本附
+- Run **`46371358247`**，head_sha `5378bc9`，**success**
+- ubuntu `141688691589` / windows `141688691864`：均 **64 文件 / 388 通过** / skipped **0** / strict **1**
+
+### 一、新增【共享 Archive 保护】故障注入（时序1 重写）
+- 第2有效节点（同 owner、同 hash、同 archiveRef）：先 `put` 再 `minimize` 成功，形成**已存在的有效 archive 引用**（`blob_refs=1`）。
+- 节点1 minimize CAS 失败后逐条验证：
+  1. 失败节点新增引用被撤销 → archive 引用仍 **1**（不增不减）；
+  2. 第二个节点有效引用仍在；
+  3. `blob_objects.state` 仍 **ACTIVE**（共享不 DELETING）；
+  4. **不产生 cleanup task**（count=0）；
+  5. archive **文件仍存在**；
+  6. 节点2 可 **Revive 成功**（content_state MINIMIZED→FULL）；
+  7. reconcile 后节点2 仍可读、archive 未被删。
+- **使用共享 Archive（非主区 Blob）作为保护判据** —— 满足复审要求。
+
+### 二、Cleanup Worker 认领与 reconcile 实际执行
+- **根因修正**：补偿 `claimForDeletion` worker 原为自定义 `minimize-cas-fail` → 默认 `reconcile(runCleanup→PURGE_WORKER)` 无法立即执行该任务（只能等 5 分钟租约超时），造成「任务被不存在 worker 永久占有」的错觉。
+- **修正**：补偿认领改用 **`PURGE_WORKER`**。时序2 实测：
+  - 归档无引用 → `blob_objects.state=DELETING`；
+  - `blob_cleanup_tasks` 出现 **`status='claimed'`, `claimed_by='purge-worker'`**；
+  - `pA.reconcile()`（即 runCleanup+PURGE_WORKER）→ **archive 物理删除**、任务转 done 并被清除、`filesRemoved≥1`；
+  - 有效 revision r2 仍可读、主区未误删。
+- 明确区分：**真实执行了 reconcile（物理删除发生）**，而非「仅创建任务就声称成功」。
+
+### 三、断言强化
+- 删除 `if(objState)` 放行 → **显式 `expect(objRow).toBeDefined()` + `expect(objRow!.state).toBe('ACTIVE'/'DELETING')`**。
+- 固定 sleep 替换为 **gate-entered 信号**（`gateEntered` promise），保证 B supersede 时 A 已到达屏障。
+- 修正测试注释：gate 在**归档文件写入完成、进入 DB 事务登记之前**暂停 A（与真实时序一致）。
+
+### 测试数
+- 387 → **388**（时序1 重写 + 新增时序2 无共享引用路径；原断言未删减/弱化）。
+- strict / 非 strict 均 64 文件 / 388 通过，skipped **0**。
