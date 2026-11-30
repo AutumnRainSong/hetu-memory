@@ -230,6 +230,10 @@ export function planPurge(db: Db, a: PlanPurgeArgs): PurgePlan {
 
 export interface WorkerLike {
   unlinkIfExists?(ref: string): Promise<'removed' | 'absent'>;
+  /** P0-A：把 canonical 文件原子改名到 claim 隔离的删除目标（返回 'isolated'/'absent'） */
+  isolateForDelete?(ref: string, seq: number, token: string): Promise<'isolated' | 'absent'>;
+  /** P0-A：删除隔离出的 `.del-<seq>-<token>` 文件（仅本 claim 产生，正常写入不会重建） */
+  unlinkTombstone?(ref: string, seq: number, token: string): Promise<'removed' | 'absent'>;
   remove(ref: string): Promise<void>;
 }
 
@@ -288,8 +292,39 @@ export async function runCleanup(
   const result: RunCleanupResult = { attempted: tasks.length, removed: 0, failed: [] };
 
   for (const t of tasks) {
+    // ── P0-A 所有权 + 状态 gate（在物理删除前）──
+    //    旧 Worker A 在「认领后、isolate 前」暂停，B 接管完成并置对象 DELETED、随后同 hash
+    //    重新创建新 generation（对象复活为 ACTIVE）。A 恢复后若执行，必须不误删新 canonical。
+    //    gate：只有当对象仍是 ACTIVE（新 generation 已合法存在/或复活）时，A 才必须放弃 ——
+    //    此时绝不能把新 canonical 隔离/删除。若对象是 DELETING / DELETED / 行缺失，说明
+    //    canonical 交给当前 claim 处理并无复活风险，继续。
+    //    （这不是「unlink 前 token 检查」：即使 A 又暂停，A 的删除目标也被 isolate 约束为
+    //    claim 专用 tombstone，物理上不可能落到新 generation canonical；gate 只防「从未隔离
+    //    的 A」把新 canonical 误隔离成 tombstone。）
+    const revived = db
+      .prepare(
+        `SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'`
+      )
+      .get(t.owner_key, t.blob_ref);
+    if (revived) {
+      // 对象已是 ACTIVE：说明该 canonical 是（复活后的）新 generation 且合法存在 → 本 worker
+      // 不得隔离/删除它。将当前任务置 done（不删文件）；由 reconcile 清理 done 陈旧行。
+      db.prepare(
+        `UPDATE blob_cleanup_tasks SET status='done', updated_at=datetime('now') WHERE seq=?`
+      ).run(t.seq);
+      continue;
+    }
     try {
-      if (blobs.unlinkIfExists) {
+      if (blobs.isolateForDelete && blobs.unlinkTombstone) {
+        // ── P0-A 物理隔离删除协议（消除 stale unlink）──
+        // 1) 原子 rename canonical → `.del-<seq>-<token>`（本 claim 唯一、不可复写），canonical 即刻清空，
+        //    新 generation 只能在 canonical 重建 —— 本 worker 的删除目标永非新 generation 文件。
+        // 2) 只 unlink 自己的 `.del-<seq>-<token>`。
+        const isolated = await blobs.isolateForDelete(t.blob_ref, t.seq, claimToken);
+        if (isolated === 'isolated') {
+          await blobs.unlinkTombstone(t.blob_ref, t.seq, claimToken);
+        }
+      } else if (blobs.unlinkIfExists) {
         // B 组实现：ENOENT → 'absent'（幂等成功），其余错误必须真实上报
         await blobs.unlinkIfExists(t.blob_ref);
       } else {

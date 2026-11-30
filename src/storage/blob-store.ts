@@ -306,4 +306,51 @@ export class BlobStore {
       throw new BlobDeleteError(ref, e);
     }
   }
+  /**
+   * P0-A · isolateForDelete —— 把 canonical 文件原子地改名为「按 claim 隔离」的删除目标。
+   *
+   * 竞态根因：Blob 路径是**内容寻址**的（同 hash → 同路径）。旧 Worker 若直接 unlink 该
+   * canonical 路径，在「任务接管 + 同 hash 重新创建新 generation」后，会误删新文件。
+   *
+   * 方案：删除目标用**每次 claim 唯一且不可复写**的 tombstone 路径 `ref.del-<seq>-<token>`，
+   * 先原子 rename canonical→tombstone，使 canonical 即刻清空（新 generation 只能在 canonical
+   * 重建），再只 unlink tombstone —— 旧 Worker 无论何时恢复、是否失去所有权，它的删除目标
+   * 都是自己的 `.del-<seq>-<token>`，**物理上不可能触及新 generation 的 canonical 文件**。
+   *
+   * @returns 'isolated' 本次完成 rename；'absent' canonical 本就不存在（本次未隔离/从未写入）。
+   *   若 canonical 为 symlink → 抛 BlobPathError（绝不以 tombstoe 掩盖）。其余错误抛 BlobDeleteError。
+   */
+  async isolateForDelete(ref: string, seq: number, token: string): Promise<'isolated' | 'absent'> {
+    const canonicalAbs = await this.secureResolve(ref);
+    const tombRef = `${ref}.del-${seq}-${token}`;
+    const tombAbs = await this.secureResolve(tombRef);
+    try {
+      const st = await lstat(canonicalAbs);
+      if (st.isSymbolicLink()) {
+        throw new BlobPathError(`BLOB_PATH_REJECTED: 拒绝隔离符号链接目标 ${ref}`);
+      }
+      await rename(canonicalAbs, tombAbs);
+      return 'isolated';
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return 'absent'; // 已隔离或从未写入（幂等）
+      if (e instanceof BlobPathError) throw e;
+      throw new BlobDeleteError(ref, e);
+    }
+  }
+
+  /** P0-A · unlinkTombstone —— 删除经 isolateForDelete 隔离出的 `.del-<seq>-<token>` 文件。
+   *  该路径仅由本次 claim 产生，正常写入永远不会重建它，因此任何迟到 worker 删除它都安全。
+   */
+  async unlinkTombstone(ref: string, seq: number, token: string): Promise<'removed' | 'absent'> {
+    const tombRef = `${ref}.del-${seq}-${token}`;
+    const tombAbs = await this.secureResolve(tombRef);
+    try {
+      await unlink(tombAbs);
+      return 'removed';
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return 'absent'; // 幂等
+      throw new BlobDeleteError(ref, e);
+    }
+  }
+
 }
