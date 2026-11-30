@@ -75,10 +75,12 @@ expect(removals.length).toBeLessThanOrEqual(1);
 
 | 项 | 值 |
 |---|---|
-| **Run ID** | `PENDING_RUN_ID` |
-| head_sha | `2f62e2bc97a345f82e8acae7610836d3a168be47` |
-| ubuntu-latest Job | pending |
-| windows-latest Job | pending |
+| **Run ID** | **`46396122070`** |
+| URL | https://github.com/AutumnRainSong/hetu-memory/actions/runs/46396122070 |
+| head_sha | `0600183` |
+| run conclusion | success |
+| ubuntu-latest Job | `141770448288` → success；65 文件 / 392 测试 / skipped 0 / strict✅ |
+| windows-latest Job | `141770447745` → success；65 文件 / 392 测试 / skipped 0 / strict✅ |
 
 P0-A 专项（CI）：`tests/qa-r4/p0a-stale-unlink.spec.ts (4 tests) ✓` 两平台。
 
