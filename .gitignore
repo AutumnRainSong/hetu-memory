@@ -13,3 +13,6 @@ jobs.json
 tmp.json
 up.json
 *.tmp
+qa-full.json
+qa-r4-audit.json
+audit.json
