@@ -24,7 +24,6 @@ import {
   runMigrations,
   tryImport,
   tempDbDir,
-  skipReason,
   refMeta,
   sha256, safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -40,14 +39,14 @@ describe('F-7 · unlink-failure', () => {
 
   it('unlink 失败 → 任务 failed + 对象停留 DELETING；重试成功 → DELETED', async () => {
     if (!lifecycle) {
-      skipReason('F-7', 'blob-lifecycle 未接入，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     const db = new DatabaseSync(c.dbPath);
     runMigrations(db);
     const hasRefs = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
     if (!hasRefs) {
-      skipReason('F-7', '005 未接入，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       db.close();
       return;
     }

@@ -29,8 +29,8 @@ const reg = (over: Partial<Parameters<typeof registerBlobRef>[1]> = {}) =>
   });
 
 describe('A-2 · registerBlobRef', () => {
-  it('新对象：登记为 ACTIVE 并写入 blob_refs', () => {
-    expect(reg({ sizeBytes: 12 })).toEqual({ ok: true });
+  it('新对象：登记为 ACTIVE 并写入 blob_refs（inserted=true）', () => {
+    expect(reg({ sizeBytes: 12 })).toEqual({ ok: true, inserted: true });
     expect(stateOf(db, OK, REF)).toBe('ACTIVE');
     expect(refCountFor(db, OK, REF)).toBe(1);
     const row = db
@@ -59,12 +59,12 @@ describe('A-2 · registerBlobRef', () => {
     expect(refCountFor(db, OK, REF)).toBe(0); // 未登记
   });
 
-  it('DELETED 状态 → 复活为 ACTIVE + 清空 deleted_at，然后登记', () => {
+  it('DELETED 状态 → 复活为 ACTIVE + 清空 deleted_at，然后登记（inserted=true）', () => {
     db.prepare(
       `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash, deleted_at)
        VALUES(?,?,'main','DELETED',?, datetime('now'))`
     ).run(OK, REF, HASH);
-    expect(reg()).toEqual({ ok: true });
+    expect(reg()).toEqual({ ok: true, inserted: true });
     expect(stateOf(db, OK, REF)).toBe('ACTIVE');
     const row = db
       .prepare('SELECT deleted_at FROM blob_objects WHERE owner_key=? AND blob_ref=?')
@@ -73,14 +73,15 @@ describe('A-2 · registerBlobRef', () => {
     expect(refCountFor(db, OK, REF)).toBe(1);
   });
 
-  it('幂等：同一 revision 重复登记不增长引用数', () => {
-    for (let i = 0; i < 3; i++) expect(reg()).toEqual({ ok: true });
+  it('幂等：同一 revision 重复登记不增长引用数（首次 inserted=true，后续 false）', () => {
+    expect(reg()).toEqual({ ok: true, inserted: true });
+    for (let i = 1; i < 3; i++) expect(reg()).toEqual({ ok: true, inserted: false });
     expect(refCountFor(db, OK, REF)).toBe(1);
   });
 
-  it('不同 revision 登记同一 blob → 引用累加（共享引用）', () => {
-    reg({ nodeId: 'n1', revisionId: 'r1' });
-    reg({ nodeId: 'n2', revisionId: 'r2' });
+  it('不同 revision 登记同一 blob → 引用累加（共享引用；各自 inserted=true）', () => {
+    expect(reg({ nodeId: 'n1', revisionId: 'r1' })).toEqual({ ok: true, inserted: true });
+    expect(reg({ nodeId: 'n2', revisionId: 'r2' })).toEqual({ ok: true, inserted: true });
     expect(refCountFor(db, OK, REF)).toBe(2);
   });
 
@@ -103,7 +104,7 @@ describe('A-2 · registerBlobRef', () => {
       kind: 'main',
       contentHash: HASH,
     });
-    expect(r).toEqual({ ok: true });
+    expect(r).toEqual({ ok: true, inserted: true });
     const c = db.prepare('SELECT COUNT(*) c FROM blob_objects').get() as { c: number };
     expect(Number(c.c)).toBe(2); // 两个 owner 各一行
     expect(refCountFor(db, OK, REF)).toBe(1);

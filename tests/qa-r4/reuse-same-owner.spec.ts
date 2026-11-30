@@ -24,7 +24,6 @@ import {
   tryImport,
   hasR4Tables,
   tempDbDir,
-  skipReason,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -41,18 +40,16 @@ describe('F-1 · reuse-same-owner', () => {
     dir = tempDbDir('hetu-qa-r4-f1-');
   });
 
-  it('R4 接入探测：若无 blob_refs 表或 blob-lifecycle 模块则 F-1 整体跳过', () => {
+  it('R4 接入探测：若缺 R4 台账或 blob-lifecycle 则必测场景判为失败', () => {
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-1', `005 表/bob-lifecycle 未接入 (tables=${hasR4Tables(db)}, module=${!!lifecycle})`);
+      expect.fail(`F-1: R4 台账/模块缺失 (tables=${hasR4Tables(db)}, module=${!!lifecycle}) —— 必测场景前置条件不足，判为失败`);
     }
     expect(hasR4Tables(db)).toBe(true);
-    // 断言在此处若失败即表示「确实缺失」→ 但为不污染回归，不在未接入时抛失败：
-    // 上面 skipReason 已打点，因此这里用 if 包裹（跳过语义由后续用例守卫）。
   });
 
   it('同 owner 三 revision 复用同一内容 Hash：blob_refs=3 行、blob_objects 单行、物理单文件', async () => {
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-1', 'R4 blob 台账未接入，跳过');
+      expect.fail('F-1: R4 blob 台账未接入 —— 必测场景前置条件不足，判为失败');
       return;
     }
     const { ownerKey, contentHash, blobRef } = refMeta('ws-1', '共享内容', 'main');

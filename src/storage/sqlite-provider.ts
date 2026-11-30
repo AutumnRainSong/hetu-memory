@@ -13,7 +13,7 @@
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, refCountFor, type ReconcileResult } from './blob-lifecycle.ts';
-import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, recordOrphanForCleanup, registerArchiveForMinimize } from './lifecycle-cas.ts';
+import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
 import {
   type MemoryNode,
   type Edge,
@@ -401,15 +401,38 @@ export class SqliteStorageProvider implements StorageTx {
         const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
         const verdict = assertSingleRow(changes);
         if (!verdict.ok) {
-          // 归档文件已落盘但未被该 revision 引用。仅在引用确实归零（本 blob 无任何有效引用）
-          // 时才登记清理任务，否则该归档仍被其他 revision/节点引用，登记会招致 reconcile 误删。
-          const rc = refCountFor(this.db, ownerKeyFor(row.owner_id), archiveRef);
-          if (rc === 0) {
-            recordOrphanForCleanup(this.db, {
-              ownerKey: ownerKeyFor(row.owner_id),
-              blobRef: archiveRef,
-              kind: 'archive',
-            });
+          // ── 败者 CAS 失败路径（P0-B2 修复）──
+          // registerBlobRef 已在事务内登记 blob_objects(ACTIVE)+blob_refs。此时若直接 return，
+          // withTx 会 COMMIT → 残留一条「不对应有效 MINIMIZED 状态」的虚假 Archive 引用（泄漏）。
+          // 正确处置：
+          //   ① 仅当本次确实**新插入**了该 (owner,ref,revision,kind) 引用（reg.inserted）才撤销，
+          //      否则该引用是他人共享，删除会破坏既有引用。
+          //   ② 撤销后若该 blob 已无任何有效引用（refCountFor==0）→ 原子认领进 DELETING，
+          //      并持久化清理任务（由 reconcile worker 物理删除归档文件）。绝不只是插一条 pending task。
+          //   ③ 若仍有其他 revision 引用该归档，则保留引用、不认领、不删文件。
+          const ownerKey = ownerKeyFor(row.owner_id);
+          if (reg.inserted) {
+            // 撤销本次插入的自引用
+            this.db.prepare(
+              'DELETE FROM blob_refs WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=?'
+            ).run(ownerKey, archiveRef, row.node_id, row.revision_id, 'archive');
+            const rc = refCountFor(this.db, ownerKey, archiveRef);
+            if (rc === 0) {
+              // 原子认领进 DELETING（changes===1 才有效）
+              const claim = this.db
+                .prepare(
+                  `UPDATE blob_objects SET state='DELETING'
+                    WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'
+                      AND NOT EXISTS (SELECT 1 FROM blob_refs WHERE owner_key=? AND blob_ref=?)`
+                )
+                .run(ownerKey, archiveRef, ownerKey, archiveRef);
+              if (Number(claim.changes) === 1) {
+                this.db.prepare(
+                  `INSERT OR IGNORE INTO blob_cleanup_tasks(owner_key, blob_ref, kind, status)
+                   VALUES(?, ?, 'archive', 'pending')`
+                ).run(ownerKey, archiveRef);
+              }
+            }
           }
           return { ok: false, error: 'STATE_CONFLICT' };
         }

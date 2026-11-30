@@ -24,7 +24,6 @@ import {
   runMigrations,
   tryImport,
   tempDbDir,
-  skipReason,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -40,7 +39,7 @@ describe('F-8 · shared-ref-protection', () => {
 
   it('共享 blob：Purge 其一引用 → 另一引用仍持有时不可认领、文件保留', async () => {
     if (!lifecycle) {
-      skipReason('F-8', 'blob-lifecycle 未接入，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     const cl1 = new DatabaseSync(c.dbPath);
@@ -88,7 +87,7 @@ const SHARED = '这一份内容被两个 node 共享，绝不能因其中一个�
 function skipIfNoSchema(db: InstanceType<typeof DatabaseSync>): boolean {
   const hasRefs = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
   if (!hasRefs) {
-    skipReason('F-8', '005 未接入，跳过');
+    expect.fail('R4 mandatory scenario precondition missing - FAIL');
     db.close();
     return false;
   }

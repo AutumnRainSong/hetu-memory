@@ -25,7 +25,6 @@ import {
   runMigrations,
   tryImport,
   tempDbDir,
-  skipReason,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -45,7 +44,7 @@ describe('F-4 · refzero-newref-race', () => {
 
   it('cl1 归零认领后，cl2 登记同 blob 新引用必须 BLOB_BUSY', () => {
     if (!lifecycle) {
-      skipReason('F-4', 'blob-lifecycle 未接入，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     const cl1 = fileDb(c.dbPath);
@@ -55,7 +54,7 @@ describe('F-4 · refzero-newref-race', () => {
       (cl1.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get()),
     ];
     if (!tbls[0]) {
-      skipReason('F-4', '005 未接入（无法在文件库建立 blob 台账），跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       cl1.close();
       return;
     }

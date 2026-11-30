@@ -30,7 +30,6 @@ import {
   afterAll,
   DatabaseSync,
   runMigrations,
-  skipReason,
   hasPreflight,
   rollbackTo,
 } from './_helpers.ts';
@@ -55,7 +54,7 @@ describe('F-14 · preflight-zero-write', () => {
 
   it('preflight 报告两类悬空边 + blocking，且严格零写入', async () => {
     if (!hasPreflight) {
-      skipReason('F-14', 'preflight 模块未交付，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
 
@@ -124,7 +123,7 @@ describe('F-14 · preflight-zero-write', () => {
 
   it('dryRun 走同一 preflight 且零写入（不建 schema_migrations、不应用迁移）', () => {
     if (!hasPreflight) {
-      skipReason('F-14', 'preflight 模块未交付，跳过');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     const fresh = new DatabaseSync(':memory:');

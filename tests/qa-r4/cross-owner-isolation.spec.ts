@@ -28,7 +28,6 @@ import {
   ownerKeyFor,
   runMigrations,
   tempDbDir,
-  skipReason,
   refMeta,
   hasR4Tables, safeRm } from './_helpers.ts';
 
@@ -74,7 +73,7 @@ describe('F-2 · cross-owner-isolation', () => {
 
   it('台账层面：两 owner 各自 blob_objects/blob_refs 存在互不串扰（005 接入后验证）', async () => {
     if (!hasR4Tables(db)) {
-      skipReason('F-2', '005 台账未接入，跳过台账级跨 owner 隔离验证');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     const { ownerKey: okA, contentHash, blobRef: refA } = refMeta('owner-a', SAME, 'main');

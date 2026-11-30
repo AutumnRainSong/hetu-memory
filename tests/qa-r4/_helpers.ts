@@ -332,9 +332,21 @@ export async function writeFull(
 export const byRev = (r: string) => ({ kind: 'revision' as const, revisionId: asRevisionId(r) });
 export const byNode = (n: string) => ({ kind: 'node' as const, nodeId: asNodeId(n) });
 
-/** F-skip 日志打点，便于把「R4 未实现」与「测试自身失败」区分开。 */
+/**
+ * F-skip 打点（R4_QA_STRICT 修正，P0-B1）：
+ *  - 仅当**真正缺失环境/功能前置条件**（不含业务操作失败）时才调用；
+ *  - 严格模式（R4_QA_STRICT=1）下：必测架构场景缺前置条件 = 失败（抛错），杜绝静默通过；
+ *  - 非严格模式：仍抛错（不做 console.warn 放行），避免任何「调用后 return 却计通过」的 Fail-open 通道。
+ *
+ * 禁止把「Purge / Revive / 并发 / 引用一致性等业务操作失败」归类为前置条件缺失——那必须走真实断言。
+ */
 export function skipReason(scenario: string, reason: string): void {
-  console.warn(`[F-skip][${scenario}] R4 未实现: ${reason}`);
+  const strict = process.env.R4_QA_STRICT === '1';
+  const line =
+    `[F-skip][${scenario}] R4 前置条件缺失: ${reason}` +
+    (strict ? '  ← R4_QA_STRICT=1，判为失败' : '');
+  console.warn(line);
+  throw new Error(line); // 任何模式都失败：不留「跳过计通过」通道。真正不可运行用例请用 vitest it.skip/pending。
 }
 
 /**

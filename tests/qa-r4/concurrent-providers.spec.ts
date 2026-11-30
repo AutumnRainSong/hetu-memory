@@ -32,7 +32,6 @@ import {
   authA,
   byNode,
   safeRm,
-  gapOrSkip,
 } from './_helpers.ts';
 
 describe('F-11 · concurrent-providers', () => {
@@ -55,8 +54,8 @@ describe('F-11 · concurrent-providers', () => {
     const has005 =
       !!check.raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
     if (!has005) {
-      // 005 台账不可用时无法断言引用/清理一致性 → 严格模式下视为失败（不假通过）
-      gapOrSkip('F-11', '005 blob_refs 台账不可用，无法验证 Archive 引用与清理任务一致性');
+      // 005 台账不可用 → 必测场景缺失，严格失败（Fail-closed，不假通过）
+      expect.fail('F-11: 005 blob_refs 台账不可用，无法验证 Archive 引用与清理任务一致性');
       check.close();
       return;
     }

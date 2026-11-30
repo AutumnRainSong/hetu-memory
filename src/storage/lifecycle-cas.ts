@@ -101,6 +101,9 @@ export const recordOrphanForCleanup = (
  *    → 留下 1 条指向「仍被赢者引用」的 archive 的 pending 清理任务，
  *    reconcile 会误删该归档 → 数据损坏（F-11 round 0 实测复现此缺陷）。
  *  - sqlite-provider.minimize @ L385 已按本顺序接线（先 registerArchiveForMinimize，再 update）。
+ *
+ * `inserted` 透传 registerBlobRef 的判定（调用方 CAS 失败时按它决定是否撤销本次自引用，
+ * 绝不删除他人共享引用）。
  */
 export const registerArchiveForMinimize = (
   db: Db,
@@ -112,7 +115,7 @@ export const registerArchiveForMinimize = (
     revisionId: string;
   }
 )
-: { ok: boolean; error?: 'BLOB_BUSY' } => {
+: { ok: true; inserted: boolean } | { ok: false; error: 'BLOB_BUSY' } => {
   const res = registerBlobRef(db, {
     ownerKey: args.ownerKey,
     blobRef: args.archiveRef,
@@ -121,5 +124,6 @@ export const registerArchiveForMinimize = (
     kind: 'archive',
     contentHash: args.archiveHash,
   });
-  return res.ok ? { ok: true } : { ok: false, error: 'BLOB_BUSY' };
+  if (!res.ok) return { ok: false, error: 'BLOB_BUSY' };
+  return { ok: true, inserted: res.inserted };
 };

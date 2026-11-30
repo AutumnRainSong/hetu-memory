@@ -24,7 +24,6 @@ import {
   runMigrations,
   tryImport,
   tempDbDir,
-  skipReason,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -44,14 +43,14 @@ describe('F-5 · deleting-write-race', () => {
 
   it('DELETING 后另一 Agent 写同内容 → BLOB_BUSY 且对象不复活', async () => {
     if (!lifecycle) {
-      skipReason('F-5', 'blob-lifecycle 未接入，跳过');
+      expect.fail('F-5: blob-lifecycle 未接入 —— 必测场景前置条件不足，判为失败');
       return;
     }
     const cl1 = fileDb(c.dbPath);
     runMigrations(cl1);
     const hasRefs = cl1.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
     if (!hasRefs) {
-      skipReason('F-5', '005 未接入，无法在文件库建立 blob 台账，跳过');
+      expect.fail('F-5: 005 未接入，无法在文件库建立 blob 台账 —— 必测场景前置条件不足，判为失败');
       cl1.close();
       return;
     }

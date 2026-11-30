@@ -26,7 +26,6 @@ import {
   runMigrations,
   tryImport,
   tempDbDir,
-  skipReason,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -46,14 +45,14 @@ describe('F-6 · crash-recovery', () => {
 
   it('崩溃中断后重新打开并 reconcile → 物理文件清除、对象 DELETED、任务 done', async () => {
     if (!lifecycle) {
-      skipReason('F-6', 'blob-lifecycle 未接入，跳过');
+      expect.fail('F-6: blob-lifecycle 未接入 —— R4 前置条件缺失（严格模式必须失败）');
       return;
     }
     const cl1 = fileDb(c.dbPath);
     runMigrations(cl1);
     const hasRefs = cl1.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
     if (!hasRefs) {
-      skipReason('F-6', '005 未接入，无法建立 blob 台账，跳过');
+      expect.fail('F-6: 005 未接入，无法建立 blob 台账 —— 必测场景缺前置条件，判为失败');
       cl1.close();
       return;
     }

@@ -19,7 +19,7 @@
  */
 import { describe, it, expect, beforeAll } from 'vitest';
 import { DatabaseSync } from '../../src/storage/sqlite.ts';
-import { runMigrations, rollbackTo, schemaHasTable, skipReason, } from './_helpers.ts';
+import { runMigrations, rollbackTo, schemaHasTable, } from './_helpers.ts';
 
 describe('F-9 · migration-004-rollback', () => {
   let db: InstanceType<typeof DatabaseSync>;
@@ -31,7 +31,7 @@ describe('F-9 · migration-004-rollback', () => {
 
   it('blob_cleanup_tasks 存在（005 注册）后，含 pending 任务回滚被拒绝', () => {
     if (!schemaHasTable(db, 'blob_cleanup_tasks')) {
-      skipReason('F-9', '005 未注册 → blob_cleanup_tasks 不存在，004.down 无法检测 pending，场景不可测');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     // 保证 004 已 apply
@@ -66,7 +66,7 @@ describe('F-9 · migration-004-rollback', () => {
 
   it('无未完成任务时 004 可回滚（DOWN DROP purge_blob_marks）', () => {
     if (!schemaHasTable(db, 'blob_cleanup_tasks')) {
-      skipReason('F-9', '005 未注册，跳过回滚成功分支');
+      expect.fail('R4 mandatory scenario precondition missing - FAIL');
       return;
     }
     // 清空未完成任务（把 pending 置 done）

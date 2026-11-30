@@ -22,7 +22,9 @@ export const PURGE_WORKER = 'purge-worker';
 
 // ───────────────────────── A-2 · 登记引用 ─────────────────────────
 
-export type RegisterRefResult = { ok: true } | { ok: false; error: 'BLOB_BUSY' };
+export type RegisterRefResult =
+  | { ok: true; inserted: boolean }
+  | { ok: false; error: 'BLOB_BUSY' };
 
 export interface RegisterBlobRefArgs {
   ownerKey: string;
@@ -40,6 +42,10 @@ export interface RegisterBlobRefArgs {
  *  ① 查 `blob_objects.state`：`DELETING` → `BLOB_BUSY`（不入库、不复活）
  *  ② 确保对象存在且为 ACTIVE（`DELETED` 复活为 ACTIVE；`DELETING` 不复活）
  *  ③ 登记 `blob_refs`；UNIQUE 冲突静默忽略（幂等）
+ *
+ *  `inserted` 返回本次是否真正新增了 (owner,ref,node,revision,kind) 引用行：
+ *   - true  = 本次事务新插入了该引用（调用方在失败路径可只在此时撤销自引，不回滚他人共享引用）；
+ *   - false = 该引用行已存在（幂等命中，不得删除，否则会破坏既有共享引用）。
  */
 export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefResult {
   const row = db
@@ -60,13 +66,15 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
        WHERE blob_objects.state IN ('ACTIVE','DELETED')`
   ).run(args.ownerKey, args.blobRef, args.kind, args.contentHash, args.sizeBytes ?? null);
 
-  // 幂等：同一 (owner, ref, revision, kind) 只有一条
-  db.prepare(
-    `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind)
-     VALUES(?,?,?,?,?)`
-  ).run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+  // 幂等：同一 (owner, ref, revision, kind) 只有一条。changes===1 ⇒ 本次新插入。
+  const ins = db
+    .prepare(
+      `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind)
+       VALUES(?,?,?,?,?)`
+    )
+    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
 
-  return { ok: true };
+  return { ok: true, inserted: Number(ins.changes) === 1 };
 }
 
 /** 引用计数（行数即引用数） */
