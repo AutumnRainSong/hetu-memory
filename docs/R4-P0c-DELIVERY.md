@@ -60,6 +60,28 @@ F 组测试可在调用后正常 `return`，Vitest 仍计为通过 → Fail-open
 | `npm run build` | 通过 |
 | `npm run typecheck` | 通过 |
 
+## GitHub Actions 双平台证据（同一最终 SHA）
+
+- **Commit SHA**：`45689fd58728b150226b176d5c2df788807611bb`
+- **Run ID**：#`46430028522`（`push` on `r4/rebuild`），conclusion=`success`
+
+| 平台 | Job ID | conclusion | 测试 |
+|---|---|---|---|
+| Ubuntu | `141887012089` | success | 376/376（63 files） |
+| Windows | `141887011792` | success | 376/376（63 files） |
+
+两平台全部步骤 success：`npm ci` → `Dependency audit (fail on high/critical)` →
+`lint` → `build` → `typecheck` → `Tests (R4 strict QA gate)`（`R4_QA_STRICT: 1`）。
+
+日志证据（原始 job log）：
+- 两平台 `Tests 376 passed (376)`、`Test Files 63 passed (63)`；
+- **`F-skip` / `F-gap` 计数 = 0**（已无任何跳过/放行日志路径）；
+- F-15 `minimize-supersede`（Windows 2606ms / Ubuntu 234ms）与 F-11 `concurrent-providers`
+  （Windows 2030ms / Ubuntu 174ms）均**明确执行并通过**（非跳过）；
+- Windows 上 `blob-symlink-target / blob-symlink-parent / blob-toctou / blob-isolation / purge-shared`
+  全部通过 → Windows 真实文件系统的 symlink 与 TOCTOU 路径实测有效。
+
+
 ## 178 项基线保留证明
 
 `git diff --diff-filter=D` 为空（**无任何测试文件被删除**）；
