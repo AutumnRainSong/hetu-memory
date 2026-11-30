@@ -12,8 +12,8 @@
  */
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
-import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, refCountFor, type ReconcileResult } from './blob-lifecycle.ts';
-import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, recordOrphanForCleanup, registerArchiveForMinimize } from './lifecycle-cas.ts';
+import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, type ReconcileResult } from './blob-lifecycle.ts';
+import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
 import {
   type MemoryNode,
   type Edge,
@@ -380,17 +380,23 @@ export class SqliteStorageProvider implements StorageTx {
       // ④ 校验归档文件真实存在且 Hash 一致（write/read 已内建符号链接安全解析）
       await this.blobs.readVerified(archiveRef, archiveHash);
 
-      // ⑤ R4-C1：最终状态检查与条件更新在同一事务内，且校验 affected rows。
-      //    先登记归档对象（否则 purge 原子认领找不到 → 归档泄漏）；再 CAS 更新。
+      // ⑤ R4-P0B2：最终状态检查与条件更新在同一事务内，且校验 affected rows。
+      //    **关键修复**：CAS 失败不能只按 refCount 判断，必须先**撤销本次新增的引用**，
+      //    因为 withTx() 对正常返回会 COMMIT —— 若不撤销，之前 registerArchiveForMinimize
+      //    登记的新引用会被一并提交成「幽灵引用」，污染后续 refCountFor / purge retained。
+      //    CAS 失败后的清理必须走**原子认领**（claimForDeletion → DELETING + cleanup task），
+      //    而不是旧实现「SELECT refCount 后再 INSERT pending」的非原子方式。
+      const ownerKeyForRow = ownerKeyFor(row.owner_id);
       return await this.withTx<TxResult>(() => {
         const reg = registerArchiveForMinimize(this.db, {
-          ownerKey: ownerKeyFor(row.owner_id),
+          ownerKey: ownerKeyForRow,
           archiveRef,
           archiveHash,
           nodeId: row.node_id,
           revisionId: row.revision_id,
         });
         if (!reg.ok) return { ok: false, error: 'STATE_CONFLICT' };
+        const newlyInsertedArchiveRef = reg.inserted;
 
         const spec = buildMinimizeUpdate({
           revisionId: row.revision_id,
@@ -401,16 +407,27 @@ export class SqliteStorageProvider implements StorageTx {
         const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
         const verdict = assertSingleRow(changes);
         if (!verdict.ok) {
-          // 归档文件已落盘但未被该 revision 引用。仅在引用确实归零（本 blob 无任何有效引用）
-          // 时才登记清理任务，否则该归档仍被其他 revision/节点引用，登记会招致 reconcile 误删。
-          const rc = refCountFor(this.db, ownerKeyFor(row.owner_id), archiveRef);
-          if (rc === 0) {
-            recordOrphanForCleanup(this.db, {
-              ownerKey: ownerKeyFor(row.owner_id),
+          // ── P0-B2 补偿：只撤销「本次新增」的引用，绝不删共享引用 ──
+          if (newlyInsertedArchiveRef) {
+            // 仅删除 (owner, archiveRef, 本 node, 本 revision) 这一条；幂等命中(共享)则 removed=false
+            removeBlobRef(this.db, {
+              ownerKey: ownerKeyForRow,
               blobRef: archiveRef,
+              nodeId: row.node_id,
+              revisionId: row.revision_id,
               kind: 'archive',
             });
           }
+          // 引用撤销后，若该 archive 对象已无任何有效引用，则通过**原子认领**进入 DELETING
+          // 并持久化 cleanup task（绝不采用「SELECT refCount + 单独 INSERT pending」）。
+          claimForDeletion(this.db, {
+            ownerKey: ownerKeyForRow,
+            blobRef: archiveRef,
+            kind: 'archive',
+            worker: 'minimize-cas-fail',
+          });
+          // claim.ok=false（HAS_REFS / NOT_ACTIVE）是合法结果：仍有其他 revision 引用或
+          // 本对象本就不是 ACTIVE，说明不应删除 —— 静默接受，不视为错误。
           return { ok: false, error: 'STATE_CONFLICT' };
         }
         return { ok: true, revision_id: asRevisionId(row.revision_id) };

@@ -30,7 +30,7 @@ const reg = (over: Partial<Parameters<typeof registerBlobRef>[1]> = {}) =>
 
 describe('A-2 · registerBlobRef', () => {
   it('新对象：登记为 ACTIVE 并写入 blob_refs', () => {
-    expect(reg({ sizeBytes: 12 })).toEqual({ ok: true });
+    expect(reg({ sizeBytes: 12 })).toMatchObject({ ok: true });
     expect(stateOf(db, OK, REF)).toBe('ACTIVE');
     expect(refCountFor(db, OK, REF)).toBe(1);
     const row = db
@@ -64,7 +64,7 @@ describe('A-2 · registerBlobRef', () => {
       `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash, deleted_at)
        VALUES(?,?,'main','DELETED',?, datetime('now'))`
     ).run(OK, REF, HASH);
-    expect(reg()).toEqual({ ok: true });
+    expect(reg()).toMatchObject({ ok: true });
     expect(stateOf(db, OK, REF)).toBe('ACTIVE');
     const row = db
       .prepare('SELECT deleted_at FROM blob_objects WHERE owner_key=? AND blob_ref=?')
@@ -74,7 +74,7 @@ describe('A-2 · registerBlobRef', () => {
   });
 
   it('幂等：同一 revision 重复登记不增长引用数', () => {
-    for (let i = 0; i < 3; i++) expect(reg()).toEqual({ ok: true });
+    for (let i = 0; i < 3; i++) expect(reg()).toMatchObject({ ok: true });
     expect(refCountFor(db, OK, REF)).toBe(1);
   });
 
@@ -103,7 +103,7 @@ describe('A-2 · registerBlobRef', () => {
       kind: 'main',
       contentHash: HASH,
     });
-    expect(r).toEqual({ ok: true });
+    expect(r).toMatchObject({ ok: true });
     const c = db.prepare('SELECT COUNT(*) c FROM blob_objects').get() as { c: number };
     expect(Number(c.c)).toBe(2); // 两个 owner 各一行
     expect(refCountFor(db, OK, REF)).toBe(1);

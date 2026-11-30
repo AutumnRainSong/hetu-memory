@@ -102,6 +102,10 @@ export const recordOrphanForCleanup = (
  *    reconcile 会误删该归档 → 数据损坏（F-11 round 0 实测复现此缺陷）。
  *  - sqlite-provider.minimize @ L385 已按本顺序接线（先 registerArchiveForMinimize，再 update）。
  */
+export type RegisterArchiveResult =
+  | { ok: true; inserted: boolean; preexisting: boolean }
+  | { ok: false; error: 'BLOB_BUSY' };
+
 export const registerArchiveForMinimize = (
   db: Db,
   args: {
@@ -111,8 +115,7 @@ export const registerArchiveForMinimize = (
     nodeId: string;
     revisionId: string;
   }
-)
-: { ok: boolean; error?: 'BLOB_BUSY' } => {
+): RegisterArchiveResult => {
   const res = registerBlobRef(db, {
     ownerKey: args.ownerKey,
     blobRef: args.archiveRef,
@@ -121,5 +124,6 @@ export const registerArchiveForMinimize = (
     kind: 'archive',
     contentHash: args.archiveHash,
   });
-  return res.ok ? { ok: true } : { ok: false, error: 'BLOB_BUSY' };
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, inserted: res.inserted, preexisting: res.preexisting };
 };

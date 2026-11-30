@@ -22,7 +22,9 @@ export const PURGE_WORKER = 'purge-worker';
 
 // ───────────────────────── A-2 · 登记引用 ─────────────────────────
 
-export type RegisterRefResult = { ok: true } | { ok: false; error: 'BLOB_BUSY' };
+export type RegisterRefResult =
+  | { ok: true; inserted: boolean; preexisting: boolean }
+  | { ok: false; error: 'BLOB_BUSY' };
 
 export interface RegisterBlobRefArgs {
   ownerKey: string;
@@ -60,13 +62,17 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
        WHERE blob_objects.state IN ('ACTIVE','DELETED')`
   ).run(args.ownerKey, args.blobRef, args.kind, args.contentHash, args.sizeBytes ?? null);
 
-  // 幂等：同一 (owner, ref, revision, kind) 只有一条
-  db.prepare(
-    `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind)
-     VALUES(?,?,?,?,?)`
-  ).run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+  // 幂等：同一 (owner, ref, revision, kind) 只有一条。
+  // P0-B2：返回 inserted/pre-existing 区分「本次确实新增」vs「幂等命中共享引用」。
+  const ins = db
+    .prepare(
+      `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind)
+       VALUES(?,?,?,?,?)`
+    )
+    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+  const inserted = Number(ins.changes) === 1;
 
-  return { ok: true };
+  return { ok: true, inserted, preexisting: !inserted };
 }
 
 /** 引用计数（行数即引用数） */
@@ -355,4 +361,34 @@ export async function reconcileBlobs(
   db.prepare(`DELETE FROM blob_cleanup_tasks WHERE status='done'`).run();
 
   return { pendingRetry: res.failed.length, filesRemoved: res.removed, hadPending };
+}
+
+// ───────────────────────── P0-B2 补偿辅助 ─────────────────────────
+
+export type RemoveRefResult = { ok: true; removed: boolean } | { ok: false; error: 'BLOB_BUSY' };
+
+/**
+ * 精确撤销一条 Blob 引用（P0-B2，供 Minimize CAS 失败补偿调用）。
+ *
+ * 语义（契约 P0-B2 要求 1-2）：
+ *  - 只按 **(owner_key, blob_ref, node_id, revision_id, kind)** 这一条「本次操作新增」的引用删除；
+ *  - 命中则删除；未命中（幂等命中——引用早已存在，本次并未新建）→ removed=false，不触碰任何行；
+ *  - 绝不触碰 node_id / revision_id 之外的其他引用（共享引用安全）。
+ *
+ * 若调用方已 BEGIN，并入该事务（本函数不开事务）。
+ */
+export function removeBlobRef(db: Db, args: {
+  ownerKey: string;
+  blobRef: string;
+  nodeId: string;
+  revisionId: string;
+  kind: 'main' | 'archive';
+}): RemoveRefResult {
+  const res = db
+    .prepare(
+      `DELETE FROM blob_refs
+        WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=?`
+    )
+    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+  return { ok: true, removed: Number(res.changes) === 1 };
 }
