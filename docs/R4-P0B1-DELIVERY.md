@@ -201,15 +201,29 @@ R4_QA_STRICT=1 npx vitest run     → Test Files 63 passed (63) ; Tests 385 pass
 
 ### 7.3 GitHub Actions（推送后回填）
 
-| 项 | 值 |
+| 项 | 实测值 |
 |---|---|
-| Run ID | `PENDING_RUN_ID` |
-| Workflow | CI（Ubuntu + Windows 矩阵） |
-| ubuntu-latest Job | `PENDING` |
-| windows-latest Job | `PENDING` |
-| 两平台测试数 | 预期 63 文件 / 385 测试（含 `R4_QA_STRICT=1`） |
+| **Run ID** | **`46344127143`** |
+| URL | https://github.com/AutumnRainSong/hetu-memory/actions/runs/46344127143 |
+| Workflow / Event | `CI` / `push`（branch `r4/employee1-continuation`） |
+| head_sha | `2fb63e73118bc791edc143bd202df441c84b6ee9` ✅ |
+| run conclusion | **success** |
+| **ubuntu-latest Job** | `141602357180` → **success**；**63 文件 / 385 测试通过**；**skipped = 0** |
+| **windows-latest Job** | `141602357539` → **success**；**63 文件 / 385 测试通过**；**skipped = 0** |
+| `R4_QA_STRICT` | ✅ 日志确认 `R4_QA_STRICT: 1` 已注入 Test 步骤 |
 
-> 推送后本节将回填真实 Run ID 与 Job 结果，并核对两平台 skipped 统计。
+**两平台 skipped 统计均为 0** —— 证明 385 项全部真实执行，无一条靠 skip 过关。
+
+### 7.4 P0-B1 提交链（本阶段独立 SHA）
+
+| SHA | 说明 |
+|---|---|
+| `1e807a3` | **P0-B1 主改动**：fail-closed 语义（`preconditionMissing` / `notApplicable` / `strictMode`）+ 24 调用点整改 + `strict-mode.spec.ts` 10 项自证 |
+| `596e0b1` | 交付报告回填 commit SHA |
+| `5931e18` | 加固 strict-mode 环境变量恢复（`afterAll` 兜底，防跨文件泄漏） |
+| `2fb63e7` | 清理仓库残留测试产物 JSON（含过期失败数据，避免误导接手者）+ `.gitignore` |
+
+**最终 HEAD**：`2fb63e73118bc791edc143bd202df441c84b6ee9`
 
 ---
 
