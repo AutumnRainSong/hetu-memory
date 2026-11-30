@@ -176,14 +176,17 @@ expect(await pA.blobs!.exists(blobRef)).toBe(true);
 
 ## 六、GitHub Actions（双平台，推送后回填）
 
-| 项 | 值 |
+| 项 | 实测值 |
 |---|---|
-| **Run ID** | `PENDING_RUN_ID` |
-| head_sha | `8b204c55b71c3c3b879235bab8f4888c80cc66e6` |
-| ubuntu-latest Job | `PENDING`（预期 64 文件 / 387 测试） |
-| windows-latest Job | `PENDING`（预期 64 文件 / 387 测试） |
+| **Run ID** | **`46361150536`** |
+| URL | https://github.com/AutumnRainSong/hetu-memory/actions/runs/46361150536 |
+| head_sha | `6455f997...` |
+| run conclusion | **success** |
+| **ubuntu-latest Job** | `141656364967` → success；**64 文件 / 387 测试通过**；**skipped 0** |
+| **windows-latest Job** | `141656364658` → success；**64 文件 / 387 测试通过**；**skipped 0** |
+| `R4_QA_STRICT` | ✅ `R4_QA_STRICT: 1` 已注入 |
 
-> 推送后回填真实 Run ID / Job / skipped 统计。
+**两平台 skipped=0** → 387 项全部真实执行。
 
 ---
 
