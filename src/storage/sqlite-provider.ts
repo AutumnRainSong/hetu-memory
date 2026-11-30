@@ -12,7 +12,7 @@
  */
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
-import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, type ReconcileResult } from './blob-lifecycle.ts';
+import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
 import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
 import {
   type MemoryNode,
@@ -420,11 +420,14 @@ export class SqliteStorageProvider implements StorageTx {
           }
           // 引用撤销后，若该 archive 对象已无任何有效引用，则通过**原子认领**进入 DELETING
           // 并持久化 cleanup task（绝不采用「SELECT refCount + 单独 INSERT pending」）。
+          // P0-B2（复审修正）：补偿认领必须用 **PURGE_WORKER**，而非自定义 worker。
+          // 否则默认 reconcile(runCleanup→PURGE_WORKER) 会因「claimed_by != 本 worker」而
+          // 无法立即执行该任务，只能等 5 分钟租约超时 —— 造成任务被不存在的 worker 占有的错觉。
           claimForDeletion(this.db, {
             ownerKey: ownerKeyForRow,
             blobRef: archiveRef,
             kind: 'archive',
-            worker: 'minimize-cas-fail',
+            worker: PURGE_WORKER,
           });
           // claim.ok=false（HAS_REFS / NOT_ACTIVE）是合法结果：仍有其他 revision 引用或
           // 本对象本就不是 ACTIVE，说明不应删除 —— 静默接受，不视为错误。
