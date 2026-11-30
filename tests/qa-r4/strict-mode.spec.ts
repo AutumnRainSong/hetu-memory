@@ -6,7 +6,7 @@
  *
  * 这是 fail-open 修复的**自证测试**：如果将来有人把 strict 判据改回去，本文件立即红。
  */
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, afterAll, vi } from 'vitest';
 import {
   preconditionMissing,
   strictMode,
@@ -16,10 +16,16 @@ import {
 
 const ORIGINAL = process.env.R4_QA_STRICT;
 
+function restoreEnv(): void {
+  if (ORIGINAL === undefined) delete process.env.R4_QA_STRICT;
+  else process.env.R4_QA_STRICT = ORIGINAL;
+}
+// 兜底：任何退出路径都不得把 R4_QA_STRICT 泄漏给同进程内的其他测试
+afterAll(restoreEnv);
+
 describe('F-B1 · strictMode() 读取环境变量', () => {
   afterEach(() => {
-    if (ORIGINAL === undefined) delete process.env.R4_QA_STRICT;
-    else process.env.R4_QA_STRICT = ORIGINAL;
+    restoreEnv();
   });
 
   it("R4_QA_STRICT='1' → strictMode()===true", () => {
@@ -40,8 +46,7 @@ describe('F-B1 · strictMode() 读取环境变量', () => {
 
 describe('F-B1 · preconditionMissing：前置缺失在 strict 下必须抛错', () => {
   afterEach(() => {
-    if (ORIGINAL === undefined) delete process.env.R4_QA_STRICT;
-    else process.env.R4_QA_STRICT = ORIGINAL;
+    restoreEnv();
     vi.restoreAllMocks();
   });
 
@@ -72,8 +77,7 @@ describe('F-B1 · preconditionMissing：前置缺失在 strict 下必须抛错',
 
 describe('F-B1 · gapOrSkip：业务缺口在 strict 下必须抛错（既有行为回归）', () => {
   afterEach(() => {
-    if (ORIGINAL === undefined) delete process.env.R4_QA_STRICT;
-    else process.env.R4_QA_STRICT = ORIGINAL;
+    restoreEnv();
   });
 
   it('strict → throw', () => {
@@ -104,7 +108,6 @@ describe('F-B1 · 端到端：真实缺失前置时 strict 下用例必须红', 
       threw = true;
     }
     expect(threw).toBe(true);
-    if (ORIGINAL === undefined) delete process.env.R4_QA_STRICT;
-    else process.env.R4_QA_STRICT = ORIGINAL;
+    restoreEnv();
   });
 });

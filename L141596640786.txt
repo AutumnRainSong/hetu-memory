@@ -1,0 +1,428 @@
+﻿2026-11-30T02:40:31.8377751Z Current runner version: '2.338.2'
+2026-11-30T02:40:31.8394824Z ##[group]Runner Image Provisioner
+2026-11-30T02:40:31.8395371Z Hosted Compute Agent
+2026-11-30T02:40:31.8395725Z Version: 20261111.635
+2026-11-30T02:40:31.8396071Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-11-30T02:40:31.8396493Z Build Date: 2026-11-11T01:49:01Z
+2026-11-30T02:40:31.8396870Z Worker ID: {09675a7e-4a60-4f3a-bdec-aad8cc8a646e}
+2026-11-30T02:40:31.8397283Z Region: centralus
+2026-11-30T02:40:31.8397598Z Cloud: Azure
+2026-11-30T02:40:31.8397895Z ##[endgroup]
+2026-11-30T02:40:31.8398654Z ##[group]Operating System
+2026-11-30T02:40:31.8399025Z Microsoft Windows Server 2025
+2026-11-30T02:40:31.8399356Z 10.0.26100
+2026-11-30T02:40:31.8399657Z Datacenter
+2026-11-30T02:40:31.8399947Z ##[endgroup]
+2026-11-30T02:40:31.8400280Z ##[group]Runner Image
+2026-11-30T02:40:31.8400618Z Image: windows-2025-vs2026
+2026-11-30T02:40:31.8400942Z Version: 20261123.321.1
+2026-11-30T02:40:31.8401830Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261123.321/images/windows/Windows2025-VS2026-Readme.md
+2026-11-30T02:40:31.8402764Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261123.321
+2026-11-30T02:40:31.8403311Z ##[endgroup]
+2026-11-30T02:40:31.8403993Z ##[group]GITHUB_TOKEN Permissions
+2026-11-30T02:40:31.8405098Z Contents: read
+2026-11-30T02:40:31.8405400Z Metadata: read
+2026-11-30T02:40:31.8405723Z Packages: read
+2026-11-30T02:40:31.8406041Z ##[endgroup]
+2026-11-30T02:40:31.8407271Z Secret source: Actions
+2026-11-30T02:40:31.8408022Z Cache mode: write
+2026-11-30T02:40:31.8408415Z Prepare workflow directory
+2026-11-30T02:40:31.8663213Z Prepare all required actions
+2026-11-30T02:40:31.8696435Z Getting action download info
+2026-11-30T02:40:32.0799900Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-11-30T02:40:32.1561659Z Download action repository 'actions/setup-node@v4' (SHA:49933ea5288caeca8642d1e84afbd3f7d6820020)
+2026-11-30T02:40:32.3423753Z Complete job name: build-test (windows-latest)
+2026-11-30T02:40:32.4460491Z ##[group]Run actions/checkout@v4
+2026-11-30T02:40:32.4461143Z with:
+2026-11-30T02:40:32.4461378Z   repository: AutumnRainSong/hetu-memory
+2026-11-30T02:40:32.4463747Z   token: ***
+2026-11-30T02:40:32.4463964Z   ssh-strict: true
+2026-11-30T02:40:32.4464189Z   ssh-user: git
+2026-11-30T02:40:32.4464416Z   persist-credentials: true
+2026-11-30T02:40:32.4464669Z   clean: true
+2026-11-30T02:40:32.4464902Z   sparse-checkout-cone-mode: true
+2026-11-30T02:40:32.4465173Z   fetch-depth: 1
+2026-11-30T02:40:32.4465392Z   fetch-tags: false
+2026-11-30T02:40:32.4465621Z   show-progress: true
+2026-11-30T02:40:32.4465849Z   lfs: false
+2026-11-30T02:40:32.4466059Z   submodules: false
+2026-11-30T02:40:32.4466294Z   set-safe-directory: true
+2026-11-30T02:40:32.4466558Z   allow-unsafe-pr-checkout: false
+2026-11-30T02:40:32.4466912Z ##[endgroup]
+2026-11-30T02:40:32.5472891Z Syncing repository: AutumnRainSong/hetu-memory
+2026-11-30T02:40:32.5474027Z ##[group]Getting Git version info
+2026-11-30T02:40:32.5474395Z Working directory is 'D:\a\hetu-memory\hetu-memory'
+2026-11-30T02:40:32.5967439Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-11-30T02:40:32.8734938Z git version 2.56.1.windows.1
+2026-11-30T02:40:32.8773918Z ##[endgroup]
+2026-11-30T02:40:32.8792094Z Temporarily overriding HOME='D:\a\_temp\095929d2-db30-4287-94ba-cb38ce437697' before making global git config changes
+2026-11-30T02:40:32.8800314Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T02:40:32.8801058Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\hetu-memory\hetu-memory
+2026-11-30T02:40:32.9475753Z Deleting the contents of 'D:\a\hetu-memory\hetu-memory'
+2026-11-30T02:40:32.9479914Z ##[group]Initializing the repository
+2026-11-30T02:40:32.9486288Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\hetu-memory\hetu-memory
+2026-11-30T02:40:33.0077539Z Initialized empty Git repository in D:/a/hetu-memory/hetu-memory/.git/
+2026-11-30T02:40:33.0108673Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/AutumnRainSong/hetu-memory
+2026-11-30T02:40:33.0641467Z ##[endgroup]
+2026-11-30T02:40:33.0641989Z ##[group]Disabling automatic garbage collection
+2026-11-30T02:40:33.0648058Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-11-30T02:40:33.0891529Z ##[endgroup]
+2026-11-30T02:40:33.0892286Z ##[group]Setting up auth
+2026-11-30T02:40:33.0900036Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T02:40:33.1142115Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-11-30T02:40:34.3115844Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T02:40:34.3360280Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-11-30T02:40:34.7414942Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T02:40:34.7661951Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-11-30T02:40:35.1595989Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-11-30T02:40:35.1861579Z ##[endgroup]
+2026-11-30T02:40:35.1862059Z ##[group]Fetching the repository
+2026-11-30T02:40:35.1872441Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +596e0b17f1289eb307e1f4d24cdb86c4f21c6f37:refs/remotes/origin/r4/employee1-continuation
+2026-11-30T02:40:36.2061179Z From https://github.com/AutumnRainSong/hetu-memory
+2026-11-30T02:40:36.2061845Z  * [new ref]         596e0b17f1289eb307e1f4d24cdb86c4f21c6f37 -> origin/r4/employee1-continuation
+2026-11-30T02:40:36.2089004Z ##[endgroup]
+2026-11-30T02:40:36.2089367Z ##[group]Determining the checkout info
+2026-11-30T02:40:36.2091378Z ##[endgroup]
+2026-11-30T02:40:36.2099157Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-11-30T02:40:36.2495728Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-11-30T02:40:36.2746581Z ##[group]Checking out the ref
+2026-11-30T02:40:36.2753170Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B r4/employee1-continuation refs/remotes/origin/r4/employee1-continuation
+2026-11-30T02:40:36.3351309Z Switched to a new branch 'r4/employee1-continuation'
+2026-11-30T02:40:36.3403718Z branch 'r4/employee1-continuation' set up to track 'origin/r4/employee1-continuation'.
+2026-11-30T02:40:36.3431916Z ##[endgroup]
+2026-11-30T02:40:36.3773430Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-11-30T02:40:36.4000225Z 596e0b17f1289eb307e1f4d24cdb86c4f21c6f37
+2026-11-30T02:40:36.4328446Z ##[group]Run actions/setup-node@v4
+2026-11-30T02:40:36.4328665Z with:
+2026-11-30T02:40:36.4328788Z   node-version: 22
+2026-11-30T02:40:36.4328934Z   always-auth: false
+2026-11-30T02:40:36.4329055Z   check-latest: false
+2026-11-30T02:40:36.4330838Z   token: ***
+2026-11-30T02:40:36.4331088Z ##[endgroup]
+2026-11-30T02:40:36.5535174Z Found in cache @ C:\hostedtoolcache\windows\node\22.23.5\x64
+2026-11-30T02:40:36.5541884Z (node:2460) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-30T02:40:36.5542276Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-30T02:40:36.5544596Z ##[group]Environment details
+2026-11-30T02:40:40.5950054Z node: v22.23.5
+2026-11-30T02:40:40.5950263Z npm: 10.9.9
+2026-11-30T02:40:40.5950432Z yarn: 1.22.22
+2026-11-30T02:40:40.5951804Z ##[endgroup]
+2026-11-30T02:40:40.6220752Z ##[group]Run npm ci
+2026-11-30T02:40:40.6220947Z [36;1mnpm ci[0m
+2026-11-30T02:40:40.6809439Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:40.6809647Z ##[endgroup]
+2026-11-30T02:40:46.4736412Z 
+2026-11-30T02:40:46.4742568Z added 155 packages, and audited 156 packages in 5s
+2026-11-30T02:40:46.4742874Z 
+2026-11-30T02:40:46.4742986Z 47 packages are looking for funding
+2026-11-30T02:40:46.4743165Z   run `npm fund` for details
+2026-11-30T02:40:46.4744514Z 
+2026-11-30T02:40:46.4744616Z found 0 vulnerabilities
+2026-11-30T02:40:49.1128068Z ##[group]Run npm audit --audit-level=high --registry=https://registry.npmjs.org/
+2026-11-30T02:40:49.1128463Z [36;1mnpm audit --audit-level=high --registry=https://registry.npmjs.org/[0m
+2026-11-30T02:40:49.1188097Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:49.1188414Z ##[endgroup]
+2026-11-30T02:40:49.9812533Z found 0 vulnerabilities
+2026-11-30T02:40:50.0556760Z ##[group]Run npm run lint
+2026-11-30T02:40:50.0556966Z [36;1mnpm run lint[0m
+2026-11-30T02:40:50.0604718Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:50.0604919Z ##[endgroup]
+2026-11-30T02:40:50.5558304Z 
+2026-11-30T02:40:50.5559421Z > hetu-memory@0.1.0 lint
+2026-11-30T02:40:50.5559947Z > eslint src tests
+2026-11-30T02:40:50.5560165Z 
+2026-11-30T02:40:53.9201764Z ##[group]Run npm run build
+2026-11-30T02:40:53.9201970Z [36;1mnpm run build[0m
+2026-11-30T02:40:53.9253146Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:53.9253349Z ##[endgroup]
+2026-11-30T02:40:54.3747708Z 
+2026-11-30T02:40:54.3748232Z > hetu-memory@0.1.0 build
+2026-11-30T02:40:54.3748634Z > tsc -p tsconfig.json --noEmit
+2026-11-30T02:40:54.3749040Z 
+2026-11-30T02:40:55.4400001Z ##[group]Run npm run typecheck
+2026-11-30T02:40:55.4400223Z [36;1mnpm run typecheck[0m
+2026-11-30T02:40:55.4448946Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:55.4449154Z ##[endgroup]
+2026-11-30T02:40:55.8785014Z 
+2026-11-30T02:40:55.8785719Z > hetu-memory@0.1.0 typecheck
+2026-11-30T02:40:55.8786184Z > tsc -p tsconfig.typetest.json --noEmit
+2026-11-30T02:40:55.8786395Z 
+2026-11-30T02:40:56.9167192Z ##[group]Run npm test
+2026-11-30T02:40:56.9167362Z [36;1mnpm test[0m
+2026-11-30T02:40:56.9214286Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-11-30T02:40:56.9214482Z env:
+2026-11-30T02:40:56.9214588Z   R4_QA_STRICT: 1
+2026-11-30T02:40:56.9214697Z ##[endgroup]
+2026-11-30T02:40:57.3588923Z 
+2026-11-30T02:40:57.3589577Z > hetu-memory@0.1.0 test
+2026-11-30T02:40:57.3589809Z > vitest run
+2026-11-30T02:40:57.3589883Z 
+2026-11-30T02:40:57.7313911Z 
+2026-11-30T02:40:57.7315668Z [1m[30m[46m RUN [49m[39m[22m [36mv5.1.1 [39m[90mD:/a/hetu-memory/hetu-memory[39m
+2026-11-30T02:40:57.7315984Z 
+2026-11-30T02:40:57.9664949Z (node:1956) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:57.9665370Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:57.9875411Z (node:4072) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:57.9876120Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:57.9876671Z (node:4308) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:57.9877175Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:58.1450821Z  [32m✓[39m tests/e2e/r3-auth-edge-dryrun.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+2026-11-30T02:40:58.3126201Z  [32m✓[39m tests/e2e/r3-security.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 234[2mms[22m[39m
+2026-11-30T02:40:58.3240830Z (node:9024) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:58.3246736Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:58.4349791Z (node:8524) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:58.4350257Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:58.4815949Z  [32m✓[39m tests/migrations/002-rev4-safety.spec.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 38[2mms[22m[39m
+2026-11-30T02:40:58.6107753Z (node:1412) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:58.6108395Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:58.8129389Z  [32m✓[39m tests/e2e/multi-agent-security.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 201[2mms[22m[39m
+2026-11-30T02:40:58.9334188Z (node:7008) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:58.9334604Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:40:59.4371152Z  [32m✓[39m tests/storage/provider.spec.ts [2m([22m[2m34 tests[22m[2m)[22m[33m 1357[2mms[22m[39m
+2026-11-30T02:40:59.4371796Z    [32m✓[39m M1-B · 持久化与并发 [2m(3)[22m
+2026-11-30T02:40:59.4372234Z      [33m[2m✓[22m[39m 文件数据库重启后数据仍在[33m 314[2mms[22m[39m
+2026-11-30T02:40:59.4372773Z      [33m[2m✓[22m[39m 两个独立连接同库 CAS：同一 expectedRevision 只有第一个成功（跨连接一致性）[33m 382[2mms[22m[39m
+2026-11-30T02:40:59.4373324Z      [33m[2m✓[22m[39m 跨连接：第二条 CAS 成功的链式翻转不产生双链尾[33m 386[2mms[22m[39m
+2026-11-30T02:40:59.5592847Z (node:1996) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:40:59.5593284Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.3433423Z  [32m✓[39m tests/storage/lifecycle-concurrent.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 1408[2mms[22m[39m
+2026-11-30T02:41:00.3434432Z    [32m✓[39m C-5 · 两个独立 Provider 连接同一文件库 · Minimize 并发 [2m(2)[22m
+2026-11-30T02:41:00.3435117Z      [33m[2m✓[22m[39m 同时 minimize 同一 CURRENT/FULL revision → 恰好一个成功，另一个 STATE_CONFLICT[33m 442[2mms[22m[39m
+2026-11-30T02:41:00.3438111Z      [33m[2m✓[22m[39m 真实 Provider minimize 并发：CAS 修复后恰好一个成功、一个 STATE_CONFLICT[33m 368[2mms[22m[39m
+2026-11-30T02:41:00.3438930Z    [32m✓[39m C-5 · 两个独立 Provider 连接同一文件库 · Revive 并发 [2m(1)[22m
+2026-11-30T02:41:00.3439523Z      [33m[2m✓[22m[39m 同时 revive 同一 MINIMIZED revision → 恰好一个成功，另一个 STATE_CONFLICT[33m 596[2mms[22m[39m
+2026-11-30T02:41:00.4076468Z  [32m✓[39m tests/storage/lifecycle-orphan.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 846[2mms[22m[39m
+2026-11-30T02:41:00.4076942Z    [32m✓[39m C-4 · Minimize 失败孤儿归档登记 [2m(2)[22m
+2026-11-30T02:41:00.4077527Z      [33m[2m✓[22m[39m DB 最终 CAS 冲突（changes===0）→ 归档文件落盘但仍登记清理任务[33m 374[2mms[22m[39m
+2026-11-30T02:41:00.4077892Z      [33m[2m✓[22m[39m changes===1 时不会误登记孤儿（file I/O 已回滚成功，无孤儿）[33m 470[2mms[22m[39m
+2026-11-30T02:41:00.4696844Z (node:2844) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.4697470Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.4802542Z  [32m✓[39m tests/storage/lifecycle-cas-unit.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-11-30T02:41:00.4945592Z  [32m✓[39m tests/storage/lifecycle-cross.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 2171[2mms[22m[39m
+2026-11-30T02:41:00.4946633Z    [32m✓[39m C-6 · Revive×Purge [2m(2)[22m
+2026-11-30T02:41:00.4967942Z      [33m[2m✓[22m[39m Revive 目标已被 Purge → PURGED_FINAL（PURGED_FINAL 语义）[33m 466[2mms[22m[39m
+2026-11-30T02:41:00.4971607Z      [33m[2m✓[22m[39m Purge 提交后，CAS Revive 最终 UPDATE 必须报 STATE_CONFLICT（不误报成功）[33m 557[2mms[22m[39m
+2026-11-30T02:41:00.4973369Z    [32m✓[39m C-6 · Minimize×Supersede 交叉并发 [2m(2)[22m
+2026-11-30T02:41:00.4991079Z      [33m[2m✓[22m[39m Minimize 进行中 Supersede 发生 → 最终只有一个成功，状态一致[33m 351[2mms[22m[39m
+2026-11-30T02:41:00.4998432Z      [33m[2m✓[22m[39m CAS 终局：minimize 与 supersede 基于同一 expectedRevision 竞争，恰好一个能对 CURRENT 生效[33m 512[2mms[22m[39m
+2026-11-30T02:41:00.5564633Z (node:1260) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.5565518Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.6125514Z  [32m✓[39m tests/storage/purge-plan.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 39[2mms[22m[39m
+2026-11-30T02:41:00.6358641Z (node:8500) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.6365569Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.6555368Z (node:5252) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.6556309Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.7209855Z  [32m✓[39m tests/migrations/002-rollback-immutability.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 82[2mms[22m[39m
+2026-11-30T02:41:00.7758671Z  [32m✓[39m tests/storage/purge-cleanup.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 108[2mms[22m[39m
+2026-11-30T02:41:00.7873199Z  [32m✓[39m tests/qa-r4/regression-inventory.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-11-30T02:41:00.8886120Z (node:2396) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.8887040Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.9156152Z  [32m✓[39m tests/qa-r4/preflight-zero-write.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-11-30T02:41:00.9415562Z (node:8632) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.9416404Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.9473247Z (node:4384) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:00.9474139Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:00.9820928Z  [32m✓[39m tests/storage/blob-claim.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 32[2mms[22m[39m
+2026-11-30T02:41:01.0492704Z (node:7636) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.0493858Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.1193208Z (node:6148) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.1193858Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.1248519Z  [32m✓[39m tests/migrations/002-scope.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 73[2mms[22m[39m
+2026-11-30T02:41:01.1741012Z  [32m✓[39m tests/storage/purge-shared.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 52[2mms[22m[39m
+2026-11-30T02:41:01.2460646Z  [32m✓[39m tests/qa-r4/lifecycle-cross.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[33m 302[2mms[22m[39m
+2026-11-30T02:41:01.2815088Z (node:5740) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.2815981Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.3149498Z (node:1748) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.3150108Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.3404588Z  [32m✓[39m tests/migrations/002-legacy-upgrade.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+2026-11-30T02:41:01.3951465Z (node:2380) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.3952216Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.4549768Z  [32m✓[39m tests/storage/purge-reconcile.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 58[2mms[22m[39m
+2026-11-30T02:41:01.4892942Z (node:6352) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.4893818Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.5024360Z  [32m✓[39m tests/qa-r4/main-archive-consistency.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+2026-11-30T02:41:01.6015314Z (node:5552) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.6017112Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.6289647Z (node:8520) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.6473465Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.6474442Z  [32m✓[39m tests/migrations/preflight-consistency.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 16[2mms[22m[39m
+2026-11-30T02:41:01.6607084Z  [32m✓[39m tests/qa-r4/cross-owner-isolation.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 58[2mms[22m[39m
+2026-11-30T02:41:01.7860857Z (node:3428) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.7861509Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.7869736Z (node:9168) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:01.7870319Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:01.8262472Z  [32m✓[39m tests/migrations/004-rollback.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 36[2mms[22m[39m
+2026-11-30T02:41:01.8982162Z  [32m✓[39m tests/storage/purge-cross-owner.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 110[2mms[22m[39m
+2026-11-30T02:41:02.0439990Z (node:5044) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:02.0440410Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:02.1105056Z  [32m✓[39m tests/qa-r4/symlink-race.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 65[2mms[22m[39m
+2026-11-30T02:41:02.2510857Z 洛书包语义校验失败:
+2026-11-30T02:41:02.2511501Z  - supersedes 边跨逻辑记忆：rev_X_3(mem_01ABC) → rev_X_2(mem_OTHER)
+2026-11-30T02:41:02.2747285Z  [32m✓[39m tests/qa-r4/concurrent-providers.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 991[2mms[22m[39m
+2026-11-30T02:41:02.2748173Z    [32m✓[39m F-11 · concurrent-providers [2m(1)[22m
+2026-11-30T02:41:02.2748955Z      [33m[2m✓[22m[39m 两独立 Provider 并发 minimize 同一 node → 每轮恰一个成功，最终状态/引用/清理一致（12 轮）[33m 978[2mms[22m[39m
+2026-11-30T02:41:02.4066261Z 洛书包语义校验失败:
+2026-11-30T02:41:02.4067069Z  - supersedes 方向/序号非法：rev_X_3(seq=1) 应大于 rev_X_2(seq=5)
+2026-11-30T02:41:02.4602895Z (node:7580) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:02.4618138Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:02.4667967Z  [32m✓[39m tests/qa-r4/reuse-same-owner.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 14[2mms[22m[39m
+2026-11-30T02:41:02.5627312Z 洛书包校验失败:
+2026-11-30T02:41:02.5627828Z  - /nodes/0/scope/visibility must be equal to constant
+2026-11-30T02:41:02.5628221Z  - /nodes/0/scope must match "then" schema
+2026-11-30T02:41:02.5663968Z 洛书包语义校验失败:
+2026-11-30T02:41:02.5664535Z  - supersedes 方向/序号非法：rev_X_2(seq=2) 应大于 rev_X_3(seq=3)
+2026-11-30T02:41:02.5664933Z  - supersedes 边存在环（起点 rev_X_3）
+2026-11-30T02:41:02.6320793Z (node:4700) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:02.6322141Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:02.6415372Z  [32m✓[39m tests/migrations/preflight-edges.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-11-30T02:41:02.7157763Z 洛书包校验失败:
+2026-11-30T02:41:02.7175419Z  - /nodes/0/scope/project_id must be string
+2026-11-30T02:41:02.7177329Z  - /nodes/0/scope must match "then" schema
+2026-11-30T02:41:02.7205678Z 洛书包校验失败:
+2026-11-30T02:41:02.7205999Z  - /nodes/1/stub_summary must be string
+2026-11-30T02:41:02.7206321Z  - /nodes/1 must match "then" schema
+2026-11-30T02:41:02.8109856Z (node:788) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:02.8110679Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:02.8731169Z 洛书包校验失败:
+2026-11-30T02:41:02.8731638Z  - /nodes/0/scope/agent_id must be string
+2026-11-30T02:41:02.8732052Z  - /nodes/0/scope must match "then" schema
+2026-11-30T02:41:02.8865478Z 洛书包校验失败:
+2026-11-30T02:41:02.8867814Z  - /nodes/0/minimized_blob_ref must match pattern "^archive/.+"
+2026-11-30T02:41:02.8874375Z  - /nodes/0 must match "then" schema
+2026-11-30T02:41:02.8875146Z  - /nodes/0/minimized_blob_ref must match pattern "^archive/.+"
+2026-11-30T02:41:02.8899254Z  [32m✓[39m tests/scope/scope-contract.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 74[2mms[22m[39m
+2026-11-30T02:41:03.0379597Z 洛书包语义校验失败:
+2026-11-30T02:41:03.0380533Z  - mem_01ABC: visibility=shared_list 但 shared_with 为空
+2026-11-30T02:41:03.0566615Z (node:6248) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.0567775Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:03.0785459Z  [32m✓[39m tests/migrations/preflight-basic.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 19[2mms[22m[39m
+2026-11-30T02:41:03.1933134Z 洛书包校验失败:
+2026-11-30T02:41:03.1933850Z  - /nodes/0/scope/visibility must be equal to constant
+2026-11-30T02:41:03.1934392Z  - /nodes/0/scope must match "then" schema
+2026-11-30T02:41:03.2481994Z (node:2492) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.2482808Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:03.3377507Z 洛书包语义校验失败:
+2026-11-30T02:41:03.3387290Z  - supersedes 边的 to=rev_NOT_EXIST 不是包内 revision_id（应为 RevisionId 语义）
+2026-11-30T02:41:03.3501584Z 洛书包校验失败:
+2026-11-30T02:41:03.3502059Z  - /edges/0/type must be equal to one of the allowed values
+2026-11-30T02:41:03.3503896Z  - /edges/0 must NOT have additional properties
+2026-11-30T02:41:03.3508316Z  - /edges/0 must match exactly one schema in oneOf
+2026-11-30T02:41:03.4735590Z 洛书包语义校验失败:
+2026-11-30T02:41:03.4736068Z  - link 边的 from=mem_NOT_EXIST 不是包内 node_id（应为 NodeId 语义）
+2026-11-30T02:41:03.4757511Z  [32m✓[39m tests/luoshu/semantic.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1507[2mms[22m[39m
+2026-11-30T02:41:03.6169016Z (node:6328) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.6169683Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:03.6210585Z 洛书包语义校验失败:
+2026-11-30T02:41:03.6210875Z  - 重复 revision: mem_01ABC/3
+2026-11-30T02:41:03.6211187Z  - 重复 revision_id: rev_01ABC_3
+2026-11-30T02:41:03.6232372Z  [32m✓[39m tests/luoshu/schema.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[33m 1386[2mms[22m[39m
+2026-11-30T02:41:03.7369799Z (node:2088) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.7370416Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:03.7472271Z  [32m✓[39m tests/migrations/preflight-blocking.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-11-30T02:41:03.8598596Z  [32m✓[39m tests/qa-r4/crash-recovery.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 610[2mms[22m[39m
+2026-11-30T02:41:03.8599296Z    [32m✓[39m F-6 · crash-recovery [2m(1)[22m
+2026-11-30T02:41:03.8599696Z      [33m[2m✓[22m[39m 崩溃中断后重新打开并 reconcile → 物理文件清除、对象 DELETED、任务 done[33m 605[2mms[22m[39m
+2026-11-30T02:41:03.8693744Z (node:3276) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.8694244Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:03.9773165Z (node:6476) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:03.9773719Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:04.0066088Z  [32m✓[39m tests/storage/blob-register.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 27[2mms[22m[39m
+2026-11-30T02:41:04.1305312Z (node:5096) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:04.1306004Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:04.8305425Z  [32m✓[39m tests/qa-r4/write-vs-purge.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[33m 699[2mms[22m[39m
+2026-11-30T02:41:04.8305837Z    [32m✓[39m F-13 · write-vs-purge [2m(2)[22m
+2026-11-30T02:41:04.8306185Z      [33m[2m✓[22m[39m purge-first → 原引用清零（物理文件可被清理，无悬空新引用）[33m 478[2mms[22m[39m
+2026-11-30T02:41:04.9439270Z (node:5436) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:04.9439868Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.0006307Z  [32m✓[39m tests/qa-r4/shared-ref-protection.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 1130[2mms[22m[39m
+2026-11-30T02:41:05.0006924Z    [32m✓[39m F-8 · shared-ref-protection [2m(1)[22m
+2026-11-30T02:41:05.0007450Z      [33m[2m✓[22m[39m 共享 blob：Purge 其一引用 → 另一引用仍持有时不可认领、文件保留[33m 1124[2mms[22m[39m
+2026-11-30T02:41:05.1139045Z (node:2164) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:05.1139496Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.1199211Z [90mstderr[2m | tests/qa-r4/strict-mode.spec.ts[2m > [22m[2mF-B1 · gapOrSkip：业务缺口在 strict 下必须抛错（既有行为回归）[2m > [22m[2mstrict → throw
+2026-11-30T02:41:05.1199791Z [22m[39m[F-gap][F-11] 契约要求的行为未满足（非"未实现"）: 两 Provider 均成功  ← R4_QA_STRICT=1，判为失败
+2026-11-30T02:41:05.1199983Z 
+2026-11-30T02:41:05.1200312Z [90mstderr[2m | tests/qa-r4/strict-mode.spec.ts[2m > [22m[2mF-B1 · gapOrSkip：业务缺口在 strict 下必须抛错（既有行为回归）[2m > [22m[2m非 strict → 放行
+2026-11-30T02:41:05.1200743Z [22m[39m[F-gap][F-11] 契约要求的行为未满足（非"未实现"）: 两 Provider 均成功  ← 已放行（设置 R4_QA_STRICT=1 可阻断）
+2026-11-30T02:41:05.1200894Z 
+2026-11-30T02:41:05.1217968Z  [32m✓[39m tests/qa-r4/strict-mode.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-11-30T02:41:05.2325300Z (node:6016) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:05.2326095Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.2602357Z  [32m✓[39m tests/migrations/preflight-wiring.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 25[2mms[22m[39m
+2026-11-30T02:41:05.3140773Z  [32m✓[39m tests/qa-r4/unlink-failure.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 1695[2mms[22m[39m
+2026-11-30T02:41:05.3141397Z    [32m✓[39m F-7 · unlink-failure [2m(1)[22m
+2026-11-30T02:41:05.3141974Z      [33m[2m✓[22m[39m unlink 失败 → 任务 failed + 对象停留 DELETING；重试成功 → DELETED[33m 1691[2mms[22m[39m
+2026-11-30T02:41:05.3902878Z (node:8488) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:05.3903483Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.4952655Z  [32m✓[39m tests/storage/blob-isolation.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+2026-11-30T02:41:05.6123417Z (node:3420) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:05.6123833Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.6219309Z  [32m✓[39m tests/qa-r4/migration-004-rollback.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-11-30T02:41:05.7610285Z  [32m✓[39m tests/storage/blob-symlink-parent.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 28[2mms[22m[39m
+2026-11-30T02:41:05.8767076Z (node:8412) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:05.8770999Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:05.8999894Z  [32m✓[39m tests/storage/blob-schema.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+2026-11-30T02:41:05.9077160Z  [32m✓[39m tests/qa-r4/refzero-newref-race.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 962[2mms[22m[39m
+2026-11-30T02:41:05.9078191Z    [32m✓[39m F-4 · refzero-newref-race [2m(1)[22m
+2026-11-30T02:41:05.9079059Z      [33m[2m✓[22m[39m cl1 归零认领后，cl2 登记同 blob 新引用必须 BLOB_BUSY[33m 958[2mms[22m[39m
+2026-11-30T02:41:06.0328550Z (node:1968) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:06.0329197Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:06.0575899Z  [32m✓[39m tests/migrations/migrate.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 22[2mms[22m[39m
+2026-11-30T02:41:06.1309821Z  [32m✓[39m tests/qa-r4/deleting-write-race.spec.ts [2m([22m[2m1 test[22m[2m)[22m[33m 739[2mms[22m[39m
+2026-11-30T02:41:06.1310486Z    [32m✓[39m F-5 · deleting-write-race [2m(1)[22m
+2026-11-30T02:41:06.1311303Z      [33m[2m✓[22m[39m DELETING 后另一 Agent 写同内容 → BLOB_BUSY 且对象不复活[33m 734[2mms[22m[39m
+2026-11-30T02:41:06.2237906Z  [32m✓[39m tests/storage/blob-toctou.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 195[2mms[22m[39m
+2026-11-30T02:41:06.2434517Z  [32m✓[39m tests/storage/blob-remove-errors.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 34[2mms[22m[39m
+2026-11-30T02:41:06.3811638Z (node:8772) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:06.3816835Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:06.4083200Z  [32m✓[39m tests/api/isolation.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 20[2mms[22m[39m
+2026-11-30T02:41:06.5482190Z  [32m✓[39m tests/storage/blob-symlink-target.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 265[2mms[22m[39m
+2026-11-30T02:41:06.5664238Z  [32m✓[39m tests/storage/blob-root-realpath.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 203[2mms[22m[39m
+2026-11-30T02:41:06.5823977Z  [32m✓[39m tests/storage/blob-atomic.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 66[2mms[22m[39m
+2026-11-30T02:41:06.6889848Z (node:1904) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:06.6891973Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:06.7016065Z  [32m✓[39m tests/qa-r4/api-isolation-runtime.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-11-30T02:41:06.7221449Z  [32m✓[39m tests/storage/blob-namespace.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-11-30T02:41:06.7470243Z  [32m✓[39m tests/matrix/fixture.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 9[2mms[22m[39m
+2026-11-30T02:41:06.8583618Z (node:7972) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:06.8584711Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:06.8823751Z (node:3296) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:06.8834513Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:06.8863488Z  [32m✓[39m tests/api/factory.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 29[2mms[22m[39m
+2026-11-30T02:41:06.8917069Z  [32m✓[39m tests/types/branded-ids.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-11-30T02:41:06.9082885Z  [32m✓[39m tests/api/maintenance-shape.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+2026-11-30T02:41:07.0275161Z (node:2032) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:07.0275871Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:07.0424756Z  [32m✓[39m tests/migrations/preflight-contract.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+2026-11-30T02:41:07.0440762Z (node:2896) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+2026-11-30T02:41:07.0441988Z (Use `node --trace-warnings ...` to show where the warning was created)
+2026-11-30T02:41:07.0523861Z  [32m✓[39m tests/smoke.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-11-30T02:41:07.0640253Z  [32m✓[39m tests/api/service-shape.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 17[2mms[22m[39m
+2026-11-30T02:41:07.0690083Z 
+2026-11-30T02:41:07.0694339Z [2m Test Files [22m [1m[32m63 passed[39m[22m[90m (63)[39m
+2026-11-30T02:41:07.0696664Z [2m      Tests [22m [1m[32m385 passed[39m[22m[90m (385)[39m
+2026-11-30T02:41:07.0697042Z [2m   Start at [22m 02:40:57
+2026-11-30T02:41:07.0700331Z [2m   Duration [22m 9.33s[2m (tests 89%, import 6%, transform 5%, worker 1%)[22m
+2026-11-30T02:41:07.0710945Z 
+2026-11-30T02:41:07.0711445Z [2m    Isolate [22m [33m63 workers spawned[39m[2m · ~108ms startup each (spawn + environment, per file)[22m
+2026-11-30T02:41:07.0712081Z [2m            [22m [2mat least ~2.15s faster with [22m[33misolate: false[39m[2m — reuses workers across files instead of one per file[22m
+2026-11-30T02:41:07.0712352Z 
+2026-11-30T02:41:07.1806792Z Post job cleanup.
+2026-11-30T02:41:07.2794597Z (node:6904) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-11-30T02:41:07.2795055Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-11-30T02:41:07.3032819Z Post job cleanup.
+2026-11-30T02:41:07.4127048Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-11-30T02:41:07.4380768Z git version 2.56.1.windows.1
+2026-11-30T02:41:07.4427085Z Temporarily overriding HOME='D:\a\_temp\92112db2-db0e-4e6c-9b20-d12b0e7cb052' before making global git config changes
+2026-11-30T02:41:07.4427690Z Adding repository directory to the temporary git global config as a safe directory
+2026-11-30T02:41:07.4433754Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\hetu-memory\hetu-memory
+2026-11-30T02:41:07.4694087Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-11-30T02:41:07.4953925Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-11-30T02:41:07.8878846Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-11-30T02:41:07.9092907Z http.https://github.com/.extraheader
+2026-11-30T02:41:07.9121568Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-11-30T02:41:07.9371279Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-11-30T02:41:08.3084466Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-11-30T02:41:08.3332703Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-11-30T02:41:08.7510126Z Cleaning up orphan processes
+2026-11-30T02:41:08.7579139Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/setup-node@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

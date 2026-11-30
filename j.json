@@ -1,0 +1,253 @@
+{
+  "total_count": 2,
+  "jobs": [
+    {
+      "id": 141596640786,
+      "run_id": 46342331229,
+      "workflow_name": "CI",
+      "head_branch": "r4/employee1-continuation",
+      "run_url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/actions/runs/46342331229",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOV2NB1M8AAAAg99FGEg",
+      "head_sha": "596e0b17f1289eb307e1f4d24cdb86c4f21c6f37",
+      "url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/actions/jobs/141596640786",
+      "html_url": "https://github.com/AutumnRainSong/hetu-memory/actions/runs/46342331229/job/141596640786",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-30T02:40:29Z",
+      "started_at": "2026-11-30T02:40:31Z",
+      "completed_at": "2026-11-30T02:41:10Z",
+      "name": "build-test (windows-latest)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-30T02:40:31Z",
+          "completed_at": "2026-11-30T02:40:32Z"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-30T02:40:32Z",
+          "completed_at": "2026-11-30T02:40:36Z"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-11-30T02:40:36Z",
+          "completed_at": "2026-11-30T02:40:40Z"
+        },
+        {
+          "name": "Run npm ci",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-11-30T02:40:40Z",
+          "completed_at": "2026-11-30T02:40:49Z"
+        },
+        {
+          "name": "Dependency audit (fail on high/critical)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-11-30T02:40:49Z",
+          "completed_at": "2026-11-30T02:40:50Z"
+        },
+        {
+          "name": "Run npm run lint",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-11-30T02:40:50Z",
+          "completed_at": "2026-11-30T02:40:53Z"
+        },
+        {
+          "name": "Run npm run build",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-11-30T02:40:53Z",
+          "completed_at": "2026-11-30T02:40:55Z"
+        },
+        {
+          "name": "Type contract tests (branded ids)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-11-30T02:40:55Z",
+          "completed_at": "2026-11-30T02:40:56Z"
+        },
+        {
+          "name": "Tests (R4 strict QA gate)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-11-30T02:40:56Z",
+          "completed_at": "2026-11-30T02:41:07Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-11-30T02:41:07Z",
+          "completed_at": "2026-11-30T02:41:07Z"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-11-30T02:41:07Z",
+          "completed_at": "2026-11-30T02:41:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-11-30T02:41:08Z",
+          "completed_at": "2026-11-30T02:41:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/check-runs/141596640786",
+      "labels": [
+        "windows-latest"
+      ],
+      "runner_id": 1000000096,
+      "runner_name": "GitHub Actions 1000000096",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 141596641072,
+      "run_id": 46342331229,
+      "workflow_name": "CI",
+      "head_branch": "r4/employee1-continuation",
+      "run_url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/actions/runs/46342331229",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOV2NB1M8AAAAg99FHMA",
+      "head_sha": "596e0b17f1289eb307e1f4d24cdb86c4f21c6f37",
+      "url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/actions/jobs/141596641072",
+      "html_url": "https://github.com/AutumnRainSong/hetu-memory/actions/runs/46342331229/job/141596641072",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-30T02:40:29Z",
+      "started_at": "2026-11-30T02:40:31Z",
+      "completed_at": "2026-11-30T02:40:50Z",
+      "name": "build-test (ubuntu-latest)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-30T02:40:32Z",
+          "completed_at": "2026-11-30T02:40:32Z"
+        },
+        {
+          "name": "Run actions/checkout@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-30T02:40:32Z",
+          "completed_at": "2026-11-30T02:40:33Z"
+        },
+        {
+          "name": "Run actions/setup-node@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-11-30T02:40:33Z",
+          "completed_at": "2026-11-30T02:40:34Z"
+        },
+        {
+          "name": "Run npm ci",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-11-30T02:40:34Z",
+          "completed_at": "2026-11-30T02:40:38Z"
+        },
+        {
+          "name": "Dependency audit (fail on high/critical)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-11-30T02:40:38Z",
+          "completed_at": "2026-11-30T02:40:38Z"
+        },
+        {
+          "name": "Run npm run lint",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-11-30T02:40:38Z",
+          "completed_at": "2026-11-30T02:40:40Z"
+        },
+        {
+          "name": "Run npm run build",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-11-30T02:40:40Z",
+          "completed_at": "2026-11-30T02:40:41Z"
+        },
+        {
+          "name": "Type contract tests (branded ids)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-11-30T02:40:41Z",
+          "completed_at": "2026-11-30T02:40:42Z"
+        },
+        {
+          "name": "Tests (R4 strict QA gate)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-11-30T02:40:42Z",
+          "completed_at": "2026-11-30T02:40:48Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-11-30T02:40:48Z",
+          "completed_at": "2026-11-30T02:40:48Z"
+        },
+        {
+          "name": "Post Run actions/checkout@v4",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-11-30T02:40:48Z",
+          "completed_at": "2026-11-30T02:40:48Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-11-30T02:40:48Z",
+          "completed_at": "2026-11-30T02:40:48Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/AutumnRainSong/hetu-memory/check-runs/141596641072",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000000097,
+      "runner_name": "GitHub Actions 1000000097",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    }
+  ]
+}
