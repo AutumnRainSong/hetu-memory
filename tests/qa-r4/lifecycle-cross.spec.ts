@@ -27,7 +27,6 @@ import {
   asRevisionId,
   runMigrations,
   tempDbDir,
-  skipReason,
   scopeOf,
   node,
   authA,
@@ -79,14 +78,19 @@ describe('F-12 · lifecycle-cross', () => {
       p.purge(asNodeId('m2'), authA, 'user-request', { expectedRevision: asRevisionId('r2b') }),
     ]);
 
+    // P0-B1 修复：这里原先用 skipReason 把「purge 未成功」当成可跳过，属**业务失败伪装成 skip**（fail-open）。
+    // 正确语义：并发编排中两者谁先提交都可能（revive 可能合法先赢），因此**不要求 purge 必成功**；
+    // 但一旦 purge 未成功，就**不可能**出现「purge 后 revive 必须失败」的结论 —— 此时该用例
+    // 没有验证到目标不变量，必须显式失败而不是静默通过。
     if (!purge.ok) {
-      skipReason('F-12', 'purge 未成功（可能被并发 revive 抢先改状态），跳过 revive×purge 断言');
-      p.close();
-      return;
+      expect(
+        purge.ok,
+        `F-12: purge 未能提交（${JSON.stringify(purge)}），本用例的核心不变量「Purge 之后任何 Revive 必须失败」` +
+          `无法被验证。并发编排允许 revive 先赢，但测试不能因此静默通过。`
+      ).toBe(true);
     }
-    // 并发编排里两者谁先提交都可能（revive 先赢 → 它会合法成功）。真正的不变量是：
-    // **Purge 提交之后，任何后续 Revive 必须失败**。因此这里做一次确定性的“后置 revive”断言，
-    // 而不是强行要求并发里 revive 失败（那会误报）。
+    // 真正的不变量：**Purge 提交之后，任何后续 Revive 必须失败**。
+    // 因此这里做一次确定性的“后置 revive”断言，而不是强行要求并发里 revive 失败（那会误报）。
     void revive;
     const afterPurge = await p.revive(asRevisionId('r2b'), authA, { expectedRevision: asRevisionId('r2b') });
     expect(afterPurge.ok).toBe(false);

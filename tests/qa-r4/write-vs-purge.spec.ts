@@ -17,7 +17,7 @@ import { BlobStore } from '../../src/storage/blob-store.ts';
 import { runMigrations } from '../../src/storage/migrate.ts';
 import { asContentHash, asNodeId, asRevisionId } from '../../src/storage/types.ts';
 import {
-  tempDbDir, safeRm, scopeOf, node, authA, refMeta, tryImport, skipReason,
+  tempDbDir, safeRm, scopeOf, node, authA, refMeta, tryImport, preconditionMissing,
 } from './_helpers.ts';
 
 describe('F-13 · write-vs-purge', () => {
@@ -33,7 +33,7 @@ describe('F-13 · write-vs-purge', () => {
     const hasRefs = p1.raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='blob_refs'").get();
     const lifecycle = await tryImport<{ default?: unknown }>('../../src/storage/blob-lifecycle.ts');
     if (!hasRefs || !lifecycle) {
-      skipReason('F-13', '005/引用台账未接入，跳过');
+      preconditionMissing('F-13', '005/引用台账未接入，跳过');
       p1.close();
       return;
     }

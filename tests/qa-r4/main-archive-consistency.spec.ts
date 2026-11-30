@@ -24,7 +24,7 @@ import {
   tryImport,
   hasR4Tables,
   tempDbDir,
-  skipReason,
+  preconditionMissing,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -43,7 +43,7 @@ describe('F-3 · main-archive-consistency', () => {
 
   it('main 与 archive 各自独立登记引用，互不串扰', () => {
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-3', '005 台账 / blob-lifecycle 未接入，跳过');
+      preconditionMissing('F-3', '005 台账 / blob-lifecycle 未接入，跳过');
       return;
     }
     const content = 'main-archive 一致性内容';
@@ -71,7 +71,7 @@ describe('F-3 · main-archive-consistency', () => {
 
   it('main 引用归零可被独立认领；archive 引用仍在时不受影响', () => {
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-3', '005 台账 / blob-lifecycle 未接入，跳过');
+      preconditionMissing('F-3', '005 台账 / blob-lifecycle 未接入，跳过');
       return;
     }
     const content = 'main-archive 清理一致性';

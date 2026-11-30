@@ -332,9 +332,46 @@ export async function writeFull(
 export const byRev = (r: string) => ({ kind: 'revision' as const, revisionId: asRevisionId(r) });
 export const byNode = (n: string) => ({ kind: 'node' as const, nodeId: asNodeId(n) });
 
-/** F-skip 日志打点，便于把「R4 未实现」与「测试自身失败」区分开。 */
-export function skipReason(scenario: string, reason: string): void {
-  console.warn(`[F-skip][${scenario}] R4 未实现: ${reason}`);
+// ── P0-B1 · Fail-closed 语义（R4 strict gate）────────────────────────
+
+/** 是否处于 R4 严格门禁模式（CI 必须设置 R4_QA_STRICT=1）。 */
+export const strictMode = (): boolean => process.env.R4_QA_STRICT === '1';
+
+/**
+ * **前置条件缺失**（测试环境无法建立，例如 005 表不存在 / 模块未交付）。
+ *
+ * P0-B1 修复要点：旧 `skipReason()` 只 `console.warn` 然后由调用方 `return`，
+ * 在 `R4_QA_STRICT=1` 下**依然会 pass** —— 这是真实 fail-open。
+ *
+ * 新语义：
+ *  - strict 模式（CI）：**抛错，测试必须失败**。R4 强制验收场景缺前置不得静默通过。
+ *  - 非 strict（本地探索）：仅告警并返回 false，调用方 `return` 跳过。
+ *
+ * 注意：**业务行为失败**（断言不成立）绝不允许走本函数 —— 必须用 `expect` 断言失败。
+ * 真正「不适用」的用例请使用 Vitest 原生 `it.skip('...原因...')`，不要用本函数。
+ *
+ * @returns 恒为 false，便于 `if (!preconditionMissing(...)) return;` 的既有写法。
+ */
+export function preconditionMissing(scenario: string, reason: string): false {
+  const line = `[F-precondition][${scenario}] 前置条件缺失: ${reason}`;
+  if (strictMode()) {
+    throw new Error(`${line} ← R4_QA_STRICT=1 强制失败（强制验收场景缺前置不得静默通过）`);
+  }
+  console.warn(`${line} ← 非严格模式放行（正式 CI 必须 R4_QA_STRICT=1）`);
+  return false;
+}
+
+/**
+ * @deprecated 语义已收敛为 {@link preconditionMissing}。保留导出仅为既有调用点兼容；
+ * **strict 模式下同样会抛错**，因此不存在任何裸跳过路径。
+ */
+export const skipReason = preconditionMissing;
+
+/** 真正「不适用」：必须使用 Vitest 原生 `it.skip` 并写明原因，禁止走辅助函数静默跳过。 */
+export function notApplicable(scenario: string, reason: string): never {
+  throw new Error(
+    `[F-notApplicable][${scenario}] 真正不适用的用例必须使用 it.skip('原因 ...')：${reason}`
+  );
 }
 
 /**

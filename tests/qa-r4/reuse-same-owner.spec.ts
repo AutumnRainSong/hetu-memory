@@ -24,7 +24,7 @@ import {
   tryImport,
   hasR4Tables,
   tempDbDir,
-  skipReason,
+  preconditionMissing,
   refMeta,
   safeRm } from './_helpers.ts';
 import type * as lifecycleT from '../../src/storage/blob-lifecycle.ts';
@@ -41,18 +41,22 @@ describe('F-1 · reuse-same-owner', () => {
     dir = tempDbDir('hetu-qa-r4-f1-');
   });
 
-  it('R4 接入探测：若无 blob_refs 表或 blob-lifecycle 模块则 F-1 整体跳过', () => {
+  it('R4 接入探测：blob_refs 表与 blob-lifecycle 模块必须存在（strict 下缺失即失败）', () => {
+    // P0-B1：原实现「skipReason 打点 + expect 断言」在非 strict 下会先打点再断言失败，
+    // 语义含混；strict 下则 preconditionMissing 直接抛错，断言根本走不到。
+    // 现在统一为：前置缺失 → preconditionMissing（strict 抛错/非 strict 跳过）；
+    // 前置齐全 → 正常断言通过。
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-1', `005 表/bob-lifecycle 未接入 (tables=${hasR4Tables(db)}, module=${!!lifecycle})`);
+      preconditionMissing('F-1', `005 表/blob-lifecycle 未接入 (tables=${hasR4Tables(db)}, module=${!!lifecycle})`);
+      return;
     }
     expect(hasR4Tables(db)).toBe(true);
-    // 断言在此处若失败即表示「确实缺失」→ 但为不污染回归，不在未接入时抛失败：
-    // 上面 skipReason 已打点，因此这里用 if 包裹（跳过语义由后续用例守卫）。
+    expect(lifecycle).not.toBeNull();
   });
 
   it('同 owner 三 revision 复用同一内容 Hash：blob_refs=3 行、blob_objects 单行、物理单文件', async () => {
     if (!hasR4Tables(db) || !lifecycle) {
-      skipReason('F-1', 'R4 blob 台账未接入，跳过');
+      preconditionMissing('F-1', 'R4 blob 台账未接入');
       return;
     }
     const { ownerKey, contentHash, blobRef } = refMeta('ws-1', '共享内容', 'main');
