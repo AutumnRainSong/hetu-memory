@@ -1,4 +1,4 @@
-# 河图 HeTu · R4 P0-A 最终架构设计 v2.4.0（rev2 · 一次性闭环整改 · 待架构复核）
+# 河图 HeTu · R4 P0-A 最终架构设计 v2.4.0（rev3 · 复审意见 C-E 一次性闭环 · 待架构复核）
 
 > **审查基线**：分支 `r4/employee1-continuation`；复核 HEAD = `525fe25782dafe27d896e9d2a498a941028f3531`（父 `d06cdc4`）；本地与远端一致。
 > **本轮动作**：针对架构复审意见 + 两轮独立审查（对抗/可行性）的一次性跨模块整改。**只设计、不施工**；未改 `src/**`、未创建 Migration 006、未动 P0-B2/R3、未合 main、未开 M1-C。
@@ -78,13 +78,17 @@ UPDATE blob_objects
    AND state='WRITING' AND reserve_token=:oldTok
    AND quarantine_reason IS NULL
    AND unixepoch('now') - reserve_at >= :lease;      -- EXPIRED
+--   ★每步都须 changes===1；步骤①=1 才继续；任一 0 则整事务 ROLLBACK 放弃
 -- ② gen+1 → 新 WRITING（新 token）
 UPDATE blob_objects
    SET gen=gen+1, state='WRITING', reserve_token=:newTok, reserve_at=unixepoch('now')
  WHERE owner_key=:ok AND blob_ref=:ref AND state='DELETING';
--- ③ 持久化旧代 Cleanup Task（gen 捕获为旧值；task.gen 与对象当前 gen 无关）
-INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status, claim_token, claimed_at, created_at, updated_at)
-VALUES(:ok, :ref, :kind, :oldGen, 'claimed', 'takeover-<ts>-<rnd>', unixepoch('now'), ...);
+--   ★步骤② changes===1；（否则 ROLLBACK）
+-- ③ 持久化旧代 Cleanup Task：只以 **pending** 入库（不虚构 claimed / 无 claim_token），
+--    由真正 Worker 后续经 runCleanup 领取才置 claimed。若无 worker 接单，任务保持 pending（可被领取），
+--    不得把无主工作写成 claimed。 ✓009 [SQL-REPRO]
+INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status, claim_token, claimed_at, created_at, updated_at, terminal_reason)
+VALUES(:ok, :ref, :kind, :oldGen, 'pending', NULL, NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ..., NULL);
 ```
 **双进程判据**：以上均须 `BEGIN IMMEDIATE`；若两进程同时接管，写锁使第二个 `BEGIN IMMEDIATE` 等待（设 busy_timeout）或失败关闭，重读 `reserve_token/state` 后 `changes` 判定——只有一个能把旧 `WRITING` 翻 DELETING（其余 `changes=0` 放弃）。
 
@@ -95,6 +99,7 @@ UPDATE blob_objects
  WHERE owner_key=:ok AND blob_ref=:ref AND gen=:gen AND kind=:kind
    AND state='WRITING' AND reserve_token=:tok AND content_hash=:hash
    AND quarantine_reason IS NULL
+   AND reserve_at = :handle_reserve_at                 -- ★精确身份：与 WritingHandle 记录的 reserve_at 逐位一致
    AND reserve_at <= unixepoch('now') + :grace         -- 非未来超余量
    AND reserve_at >  unixepoch('now') - :lease;        -- 未过期（reserve_at<=now+GRACE 且 >now-LEASE）
 ```
@@ -120,7 +125,12 @@ UPDATE blob_objects
 ## 2. Reservation / Token / 时间（P0-B）
 
 ### 2.1 时间契约
-- 存储 `reserve_at INTEGER`（Unix 秒），写入唯一入口 `unixepoch('now')`；CHECK `typeof(reserve_at)='integer'`。
+- 存储 `reserve_at INTEGER`（Unix 秒），写入唯一入口 `unixepoch('now')`；CHECK：
+```sql
+CHECK( (state <> 'WRITING' OR reserve_at IS NOT NULL)   -- WRITING 必须非 NULL
+   AND (reserve_at IS NULL OR typeof(reserve_at)='integer') )  -- 非 NULL 必须是真实 INTEGER
+```
+**SQLite TEXT/INTEGER affinity 实测**：把 epoch 值写入 `claimed_at TEXT` 列会得到 `typeof='text'`（即使 `CAST AS INTEGER` 也是 text）；而**重建/新增 INTEGER-affinity 列**得到 `typeof='integer'`。因此 006 必须重建列或新增 INTEGER 列，不能靠 CAST 更新原 TEXT 列（见 §6.1，此 CHECK 强制真实类型）。[SQL-REPRO `%TEMP%` timeaffinity]
 - 常量 `RESERVE_LEASE_SECONDS=600`、`CLEANUP_LEASE_SECONDS=300`、`GRACE=5`，单源绑定。
 - 判定（全路径唯一）：
 ```
@@ -147,23 +157,28 @@ QUARANTINE : reserve_at IS NULL OR reserve_at<=0 OR elapsed< -GRACE
 
 ## 3. Generation-aware Blob Reference（P0-C + P0-B2）
 
-### 3.1 registerBlobRef（rev2 修 C2 二义）
+### 3.1 registerBlobRef（rev3 修：同一写事务 + kind/hash 校验 + preexisting 全身份）
+> 状态读取、引用登记、冲突核验在**同一 `BEGIN IMMEDIATE`**（复审三.3）。对象 `kind` 与 `content_hash` 必须在登记时显式核对（复审三.1）。
 ```sql
--- ① 显式状态门（保留现行 blob-lifecycle.ts:47-51 的 BLOB_BUSY 语义，但 rev2 补上 DELETED→BLOB_BUSY）
-SELECT state, gen FROM blob_objects WHERE owner_key=:ok AND blob_ref=:ref;
---    state='DELETING' 或无行 → BLOB_BUSY（对象正在删/从未建）
---    state='DELETED'  → BLOB_BUSY（已删对象不可被新引用复活）   ← rev2 新增
---    state='ACTIVE'  → 继续 INSERT..SELECT
+BEGIN IMMEDIATE;
+-- ① 显式状态门 + kind/hash 校验（不只看 state）
+SELECT state, gen, kind, content_hash FROM blob_objects
+ WHERE owner_key=:ok AND blob_ref=:ref;
+--   state='DELETING' 或无行 → BLOB_BUSY；state='DELETED' → BLOB_BUSY（不可复活）
+--   kind <> :wanted_kind 或 content_hash <> :wanted_hash → fail-closed 隔离（不幂等）
+--   state='ACTIVE' 且 kind/hash 匹配 → 继续
 -- ② 登记（写 gen）
 INSERT INTO blob_refs(owner_key,blob_ref,node_id,revision_id,kind,gen)
 SELECT :ok,:ref,:nid,:rid,:kind, o.gen FROM blob_objects o
  WHERE o.owner_key=:ok AND o.blob_ref=:ref AND o.state='ACTIVE'
 ON CONFLICT(owner_key,blob_ref,revision_id,kind) DO NOTHING;
 -- ③ 判定
---    changes===1 → inserted(新引用入库)
---    changes===0 → 二次查既有引用：SELECT gen FROM blob_refs WHERE (owner,ref,rev,kind)
---        若行存在且 existing.gen === object.gen → preexisting（完整一致）
---        若行存在但 gen !== object.gen             → POS_GEN_MISMATCH → 隔离（不得幂等成功）
+--   changes===1 → inserted（新引用入库）
+--   changes===0 → 二次查既有引用：
+--     SELECT gen, node_id, revision_id, kind FROM blob_refs WHERE (owner,ref,rev,kind);
+--     ✓ 行存在 且 existing.gen===object.gen 且 node_id/revision_id/kind 逐项一致 → preexisting（完整一致）  复审三.2
+--     ✗ 行存在但任一身份字段不一致 → fail-closed 隔离（POS_GEN_MISMATCH / POS_ID_MISMATCH），**不得**静默幂等
+COMMIT;
 ```
 **[SQL-REPRO 反例]**：对象 ACTIVE 首登 → inserted=1；同 tuple 重登 → changes=0、既有 gen=3==obj→preexisting；对象 DELETING → `.prepare` 也无行、changes=0，但显式状态门判定 `BLOB_BUSY` —— **rev2 用独立状态门区分，避免 `changes=0` 二义**。
 
@@ -173,7 +188,7 @@ ON CONFLICT(owner_key,blob_ref,revision_id,kind) DO NOTHING;
 ### 3.3 Minimize / Revive
 - Minimize：commit archive gen → `registerBlobRef(owner, archiveRef, revisionId, 'archive', gen)` → CAS（EXISTS `r.revision_id=nodes.revision_id AND r.node_id=nodes.node_id AND r.kind='archive' AND r.gen=:genA AND o.state='ACTIVE'`）。失败 `TransactionAbort`；仅 WritingHandle abort，ReuseHandle 不删共享。
 - Revive：按 archive ref 的 `blob_refs.gen` 读 path(genA)；再对 main 建新写权（复用则 ReuseHandle）。
-- **P0-B2 不弱化**：inserted/preexisting、共享引用保护（claim 的 `NOT EXISTS refs WHERE blob_ref=:ref`）、CAS 失败补偿（只删 inserted 引用）全保留；[codex 逐条确认 registerBlobRef 写 gen 不破坏 inserted/preexisting]。
+- **P0-B2 不弱化**：inserted/preexisting、共享引用保护（claim 的 `NOT EXISTS refs WHERE blob_ref=:ref`）、CAS 失败补偿（只删 inserted 引用）全保留；[codex 逐条确认 registerBlobRef 写 gen 不破坏 inserted/preexisting]。`removeBlobRef` **按实际新增引用的 gen 精确删除**（`WHERE owner,ref,node,rev,kind,gen`）复审三.4。
 
 ---
 
@@ -206,7 +221,8 @@ UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked'
   - (e) 目录旧 gen 文件但对象 DELETED/无行 → Scanner
 - **superseded 终态（rev2 新增，修复 rev1 无实现的 done）**：
 ```sql
--- 前提：worker 已对 path(task.gen) 做 unlink 并对 ENOENT 幂等处理（未确认删除不得 done）
+-- 前提：worker 已对 path(task.gen) 做 unlink 且返回 'removed' 或 ENOENT（幂等成功）——
+--        未确认物理删除/ENOENT 不得进入终态（unlink 失败保留为 failed，间隔重试）
 UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded'
  WHERE seq=:seq AND claim_token=:ct AND status='claimed' AND gen=:taskgen
    AND EXISTS(SELECT 1 FROM blob_objects o
@@ -227,6 +243,7 @@ UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded'
 | 文件 gen > DB 当前 gen | gen>obj.gen | 隔离上报 |
 | 临时文件残留 | `.u-*`/legacy | 按 age/归属清 |
 | 文件名不规范 | splitFile 抛 | 隔离 |
+| Scanner 建孤儿 task | 用 `INSERT OR IGNORE INTO blob_cleanup_tasks(owner,ref,gen,kind,...,status='pending')` + 新 partial index | **幂等**：若该 (owner,ref,gen,kind) pending 已存在则 `changes=0`，不再重复触发 UNIQUE 冲突 [SQL-REPRO dup changes=0] |
 | EACCES/EIO/symlink | 分层检查 | 隔离，不删 |
 **未知文件绝不自动删；无法证明归属进隔离/人工对账。**
 **启动恢复 + 持续 Reconcile 契约**：Scanner 启动时全盘对账一次，之后按周期增量对账；确保旧 writer 迟到发布的旧代文件最终能被重新发现并清（§4.3 各孤儿行）。
@@ -247,14 +264,16 @@ UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded'
 ### 6.1 006（rev2 D 组闭环）
 - **blob_objects 重建**（改 CHECK 加 `WRITING` + 加列；主键不变 `(owner_key,blob_ref)`；`PRAGMA table_info` 复验 PK）。`gen INTEGER NOT NULL DEFAULT 0 CHECK(typeof(gen)='integer' AND gen>=0)`；`reserve_at INTEGER CHECK(typeof(reserve_at)='integer')`；`quarantine_reason TEXT`。
 - **blob_refs ADD COLUMN gen**（唯一键不变）；**blob_cleanup_tasks ADD COLUMN gen** + `terminal_reason`（seq/AUTOINCREMENT 保留 [SQL-REPRO]）。
-- **时间协议统一为 epoch**：006 内回填
+- **时间协议统一为 epoch（复审二.1~4）**：⚠**不得仅 CAST 更新原 TEXT-affinity 列**——`typeof()` 实测 CAST 后仍是 `text`（见 §2.1），整数会被存成 `"1796255626"` 或 `"… .0"`，与 `unixepoch` 比较失效。故 006 采取：
+  - **方案A（推荐）重建 `blob_cleanup_tasks`**，`claimed_at INTEGER` 声明（INTEGER affinity）+ 逐行 `CAST(strftime('%s',...) AS INTEGER)` 回填 → `typeof()='integer'` [SQL-REPRO]。
+  - 或 **方案B** `ALTER TABLE ADD COLUMN claimed_at_epoch INTEGER`，新列按 `CAST(strftime('%s',...))` 填，旧列留存仅供审计。[SQL-REPRO 新 INTEGER 列 typeof=integer]
+  - **迁移前检查历史 claimed_at**：`strftime('%s', claimed_at) IS NULL`（无法解析）或 `claimed_at IS NULL` 的 Task：**不得留下永久无法接管的 claimed**——统一置 `status='failed', last_error='unparseable-claim-timestamp'` 并 `retry_count+1`，使它们回到可领取池（配合 §4.1 认领 pending/failed）；能解析的才回填 epoch。claim lease 一律整数算术 `unixepoch('now')-claimed_at >= :cleanup_lease`。
+- **索引（复审二.5/6）**：**明确 `DROP INDEX idx_cleanup_active`（旧 `(owner_key,blob_ref)`）**；新建部分唯一索引
   ```sql
-  -- 旧 claimed_at TEXT(ISO) → INTEGER epoch
-  UPDATE blob_cleanup_tasks
-     SET claimed_at = CAST(strftime('%s', claimed_at) AS INTEGER)
-   WHERE claimed_at IS NOT NULL;
+  CREATE UNIQUE INDEX idx_cleanup_active_v6
+    ON blob_cleanup_tasks(owner_key, blob_ref, gen) WHERE status IN ('pending','claimed','failed');
   ```
-  claim lease 改用整数算术 `unixepoch('now') - claimed_at >= :cleanup_lease`，**不与 TEXT 混比**。[SQL-REPRO: `strftime('%s',iso)` 对 005 默认 ISO 正确解析]
+  [SQL-REPRO: `(owner,ref,gen)` 下 gen=0/gen=1 两代 pending 并存 OK，`seq` 连续保留]
 - **Runner**：`migrate.ts` 连接加 `PRAGMA busy_timeout=5000`；`BEGIN` 改 `BEGIN IMMEDIATE`；取得写锁后**重读 `schema_migrations`** 防双进程重复。[SQL-REPRO: 无 busy 时 B 的 BEGIN IMMEDIATE→locked]
 - **Down 拒绝**（对象/引用/任务三层面 gen 一致）：`blob_objects.gen>0 OR blobs WRITING OR reserve_token NOT NULL OR quarantine_reason NOT NULL` / `blob_refs.gen>0` / `blob_cleanup_tasks.gen>0` / 未完 task / 文件系统未登记 `.gN` → `MIGRATION_ABORTED`。回填与新写入同事务，避免 DEFAULT 0 被当「0=全部」复权。
 
@@ -322,9 +341,45 @@ T1 Schema（006 重建/回填 epoch/Runner IMMEDIATE）/ T2 BlobStore（错误�
 双平台门禁：Ubuntu+Windows 真实 emit build；T-56/R/C/F/G/L 全组；19 反例自动化；断电/OS 崩溃列为后续专项（本轮不承诺）。
 
 ## 11. 批准条件与结论
-rev2 已闭环架构复审 A–E 全部 + 两轮对抗审查 7 个反例。P0 不变量逐一闭合（世代单调、旧 writer 无法覆盖新代、旧 worker 无法误删、旧引用不指向新代、cleanup 不提前完成、quarantine 旧凭据失效、migration 可靠串行化、fs 错误不误判 Missing、P0-B2 不削弱）。**结论：`READY FOR ARCHITECTURE REVIEW`**（不代表已批准源码开发）。
+rev2 已闭环架构复审 A–E 全部 + 两轮对抗审查 7 个反例。P0 不变量逐一闭合（世代单调、旧 writer 无法覆盖新代、旧 worker 无法误删、旧引用不指向新代、cleanup 不提前完成、quarantine 旧凭据失效、migration 可靠串行化、fs 错误不误判 Missing、P0-B2 不削弱）。**结论：`READY FOR ARCHITECTURE REVIEW`**（rev3；不代表已批准源码开发）。
 
 ## 12. 证据索引
 - SQL-REPRO（`%TEMP%`、node:sqlite 3.51.3、Node 24 / Windows）：commit 时间边界 0/540/599/600/660/-3/-120/NULL 全表；takeover 隔离行 BLOCKED；superseded changes=1；register changes 二义（预状态门区分）；claimed_at ISO→epoch 回填；两连接 BEGIN IMMEDIATE locked；seq 保留。
 - SOURCE：blob-store.ts:63-64,121-131,188-191,246-253,267-274；blob-lifecycle.ts:46-76,104-140,180-227,260-355,396,415-429；blob-refs/cleanup_tasks migrations/005:13-52；migrate.ts:116,186；preflight.ts:139-148；factory.ts:26,40；sqlite-provider.ts:326-335,391-435,411-431。
 - Linux/断电/OS 档全部 UNVERIFIED（仅文档/契约）。
+
+---
+
+## 13. 验证与交付（复审五）
+
+- **置信度**：不再用未经校准的概率。改用 `VERIFIED / PARTIALLY VERIFIED / INFERENCE / UNVERIFIED`。
+- 每个 P0 结论附 `SOURCE`（源码路径+行号）或 `SQL-REPRO`（可复现命令 + 环境 `node:sqlite 3.51.3 / Node 24 / Windows` + 原始输出）；仓库外独立探针**不计为 HeTu 源码测试**。
+- Linux、断电、OS 崩溃未实测 → 一律 `UNVERIFIED`（已接受风险，非已闭环）。
+- 本轮冻结 `src/**`、Migration 006 实际创建、所有生产实现；仅 docs。
+
+## 14. rev3 关键修正对照（一次性、不细分版本）
+
+| 复审条 | rev2 | rev3 |
+|---|---|---|
+| 一.1 reserve_at 类型 | 写 `typeof='integer'` 但未处理 affinity | **CHECK `(state<>'WRITING' OR reserve_at NOT NULL) AND (reserve_at IS NULL OR typeof='integer')`**；+ [SQL-REPRO] TEXT 列存 epoch 得 text |
+| 一.3 commit 身份 | 窗口校验 | **+ `AND reserve_at = :handle_reserve_at` 精确身份**（保留 Lease+GRACE 窗口） |
+| 一.4 takeover | 单步 changes | 每步 `changes===1`、全事务；隔离排除 |
+| 一.5 人工恢复 | 只清标记 | 明确协议：撤旧写权→处理旧 gen 文件/Task→新 gen+新 token；**不得只清标记** |
+| 一.6 身份契约统一 | 部分 | 首写/正常/复用/接管/过期回收/人工恢复同一契约 |
+| 二.1-4 claimed_at | CAST 更新 | **重建 INTEGER 列或新增 INTEGER 列**（CAST 无效 [REPRO]）；无法解析/NULL → failed+retry 回池 |
+| 二.5-6 索引 | 未细 | **DROP 旧 `idx_cleanup_active`**、新 partial `(owner,ref,gen)` [REPRO 多代并存] |
+| 二.8 Scanner 幂等 | 未细 | `INSERT OR IGNORE` + partial index → 重复 changes=0 [REPRO] |
+| 二.9 接管旧 gen Task | 虚构 claimed | **pending 入库（无 token）**，由真正 worker 领取 [REPRO] |
+| 二.10 旧代 done | 前提描述 | **unlink 返回 removed/ENOENT 才进 done/superseded**；失败留 failed 重试 |
+| 三.1 register 校验 kind/hash | 只 state | 状态门 + `kind`/`content_hash` 显式核对，fail-closed |
+| 三.2 preexisting 身份 | 只 gen | 校验 gen+node_id+revision_id+kind，任一不符隔离 |
+| 三.3 同一事务 | 分离 | 状态读+登记+冲突核验**同一 BEGIN IMMEDIATE** |
+| 三.4 removeBlobRef | 无 gen | **按实际新增 gen 精确删除** |
+| 三.5 claimForDeletion | 无 expected_gen | **expected_gen 纳入对象 CAS** |
+| 三.6 planPurge | 捕获元组 | (ref,gen,kind) 原样传 Cleanup Task |
+
+## 15. rev3 证据索引追加（SQL-REPRO，`%TEMP%/timeaffinity.mjs`, 3.51.3）
+- CAST 更新 TEXT-affinity `claimed_at` → `typeof='text'`；直接赋整数到 TEXT 列 → `typeof='text'`（甚至 `"… .0"`）。
+- 重建 INTEGER-affinity 列 → `typeof='integer'`；新增 INTEGER 列回填 → `typeof='integer'`。
+- `reserve_at` CHECK：ACTIVE+NULL OK、WRITING+NULL 拒绝、INTEGER 存储 OK；TEXT 进 INTEGER 列被 affinity 强行转 INT（故 CHECK 兜底）。
+- partial `(owner,ref,gen)` 两代 pending 并存 OK、seq 连续；重复 `INSERT OR IGNORE` orphan changes=0。
