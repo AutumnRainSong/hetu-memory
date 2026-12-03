@@ -1,0 +1,43 @@
+
+== V01 DDL 状态约束 ==
+  OK   V01a 首写WRITING(tok+at)
+  OK   V01b reserve_at typeof=integer
+  OK   V01c WRITING无token->拒
+  OK   V01d ACTIVE带token/at->拒
+  OK   V01e gen=-1->拒
+
+== V02/V03 Takeover ==
+  OK   V02a takeover① changes=1(仅接管者)
+  OK   V02b takeover①清 token/at
+  OK   V02c takeover② gen+1+新token
+  OK   V03 旧writer接管后commit changes=0
+
+== V04 registerBlobRef 外层事务 ==
+  OK   V04 register 在外层BEGIN内执行(未嵌套BEGIN)
+  OK   V04b 嵌套BEGIN被拒
+
+== V05/V06 ==
+  OK   V06a 重建后新插seq>历史
+  OK   V06b 其它表sequence不受影响
+
+== V07 ==
+  OK   V07 claimed异常->failed
+  OK   V07 pending保留
+  OK   V07 done保留/不回池
+
+== V08/V09 ==
+  OK   V08 pending立即认领+RETURNING全身份
+  OK   V08b 竞争者拿不到(同对象已领)
+  OK   V09 当前代 task 完成后对象可置 DELETED
+
+== V10 Scanner kind 冲突 ==
+  OK   V10a 同(ok,ref,gen)异kind->被唯一索引吞(changes=0)
+  OK   V10b 回查识别 kind 冲突(fail-closed, 非静默幂等)
+
+== V11 Migration rollback ==
+  OK   V11 迁移中途失败 rollback 后无残留(无 mid_should_fail 列变更可验证, 且迁移标记撤销)
+
+== V12 Down Migration 阻断 ==
+  OK   V12 Down: 有 WRITING/gen>0 时阻断(=1)
+
+======== RESULT: 23 OK / 0 FAIL ========
