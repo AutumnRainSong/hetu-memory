@@ -1,9 +1,9 @@
-# 河图 HeTu · R4 P0-A 最终架构设计 v2.4.0（rev3 · 复审意见 C-E 一次性闭环 · 待架构复核）
+# 河图 HeTu · R4 P0-A 最终架构设计 v2.4.0（rev4 · 复审补充意见集中闭环 · 待架构复核）
 
-> **审查基线**：分支 `r4/employee1-continuation`；复核 HEAD = `525fe25782dafe27d896e9d2a498a941028f3531`（父 `d06cdc4`）；本地与远端一致。
-> **本轮动作**：针对架构复审意见 + 两轮独立审查（对抗/可行性）的一次性跨模块整改。**只设计、不施工**；未改 `src/**`、未创建 Migration 006、未动 P0-B2/R3、未合 main、未开 M1-C。
-> **取代**：本文 rev2 取代 rev1；被 `DESC` 的旧决策一律失效。v2.2.5~v2.3.0 中冲突条款同样作废。
-> **证据标注**：`SOURCE`(已读源+行号)｜`SQL-REPRO`(独立 SQLite 3.51.3 实测原始输出)｜`INFERENCE`｜`UNVERIFIED`。仓库外实验非 HeTu 测试。
+> **审查基线**：分支 `r4/employee1-continuation`；**当前审查提交 = `4d61c56fa5d06ec6ba87197e39a1248d2aaf96d9`，父提交 = `09d8486dd9e52e955bf3f899eaf676611af4f4f3`**；本地与远端一致。
+> **本轮动作**：针对架构复审补充意见（Reservation/Schema、Migration 006、Cleanup、Reference、文件系统边界、证据交付）的一次性集中闭环。**只设计、不施工**；未改 `src/**`、未创建 Migration 006、未动 P0-B2/R3、未合 main、未开 M1-C。
+> **取代**：本文 rev4 取代 rev1/rev2/rev3；被 `DESC` 的旧决策一律失效。v2.2.5~v2.3.0 冲突条款作废。
+> **证据标注**：`VERIFIED`(源码+行号或 SQL-REPRO 原始输出)｜`PARTIALLY VERIFIED`｜`INFERENCE`｜`UNVERIFIED`。仓库外 SQLite 独立探针**不计为 HeTu 源码测试**。
 
 ---
 
@@ -195,7 +195,7 @@ COMMIT;
 ## 4. Cleanup Worker · 无 Tombstone · Scanner（P0-D）
 
 ### 4.1 所有权与 fencing（C-1 + 终态世代分支）
-- 领取谓词（事务内）收窄：pending/failed + `claimed_at` 超期接管；**去掉 `claimed_by=?` 立即重领**；进程并发互斥。
+- **统一认领协议：`pending → Worker claim → unlink → terminal`**：所有来源（①Purge 认领 ②接管旧 gen ③Scanner 孤儿 ④失败重试）都先以 **`pending`** 落库（无 claim_token/claimed_at），再由 `runCleanup` 统一领取置 `claimed`。**`pending` 可被立即领取**（不受移除 `claimed_by` 自领后 300s 影响）[VERIFIED / SQL-REPRO]；超期 `claimed`（integer epoch 判定）由他人接管。
 - **fencing（每条终态更新都带）**：
 ```sql
 -- 当前世代 task 成功（对象仍 DELETING + gen=task.gen 才置 DELETED）
@@ -223,12 +223,13 @@ UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked'
 ```sql
 -- 前提：worker 已对 path(task.gen) 做 unlink 且返回 'removed' 或 ENOENT（幂等成功）——
 --        未确认物理删除/ENOENT 不得进入终态（unlink 失败保留为 failed，间隔重试）
-UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded'
- WHERE seq=:seq AND claim_token=:ct AND status='claimed' AND gen=:taskgen
+UPDATE blob_cleanup_tasks AS t
+   SET status='done', terminal_reason='superseded'
+ WHERE t.seq=:seq AND t.claim_token=:ct AND t.status='claimed' AND t.gen=:taskgen
    AND EXISTS(SELECT 1 FROM blob_objects o
-              WHERE o.owner_key=tasks.owner_key AND o.blob_ref=tasks.blob_ref AND o.gen<>tasks.gen);
+              WHERE o.owner_key=t.owner_key AND o.blob_ref=t.blob_ref AND o.gen<>t.gen);
 ```
-**[SQL-REPRO]** 对象 `gen=1 WRITING`、task `gen=0`：superseded 分支 `changes=1`、对象行不动——**旧代 task 不依赖对象 DELETING，能收敛**。
+**[VERIFIED / SQL-REPRO]** 对象 `gen=1 WRITING`、task `gen=0`：changes=1、对象行不动。**旧写法 `tasks.` 引用未声明别名 → 实测 `no such column`，已修为子查询用同表 `t` 自关联**。
 - **rev1 该分支在 rev1 里不存在**（反例 C/D）；rev2 补上，杜绝旧 task 永久 claimed 死锁。
 
 ### 4.3 Scanner（B8 新行）
@@ -265,8 +266,8 @@ UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded'
 - **blob_objects 重建**（改 CHECK 加 `WRITING` + 加列；主键不变 `(owner_key,blob_ref)`；`PRAGMA table_info` 复验 PK）。`gen INTEGER NOT NULL DEFAULT 0 CHECK(typeof(gen)='integer' AND gen>=0)`；`reserve_at INTEGER CHECK(typeof(reserve_at)='integer')`；`quarantine_reason TEXT`。
 - **blob_refs ADD COLUMN gen**（唯一键不变）；**blob_cleanup_tasks ADD COLUMN gen** + `terminal_reason`（seq/AUTOINCREMENT 保留 [SQL-REPRO]）。
 - **时间协议统一为 epoch（复审二.1~4）**：⚠**不得仅 CAST 更新原 TEXT-affinity 列**——`typeof()` 实测 CAST 后仍是 `text`（见 §2.1），整数会被存成 `"1796255626"` 或 `"… .0"`，与 `unixepoch` 比较失效。故 006 采取：
-  - **方案A（推荐）重建 `blob_cleanup_tasks`**，`claimed_at INTEGER` 声明（INTEGER affinity）+ 逐行 `CAST(strftime('%s',...) AS INTEGER)` 回填 → `typeof()='integer'` [SQL-REPRO]。
-  - 或 **方案B** `ALTER TABLE ADD COLUMN claimed_at_epoch INTEGER`，新列按 `CAST(strftime('%s',...))` 填，旧列留存仅供审计。[SQL-REPRO 新 INTEGER 列 typeof=integer]
+  - **唯一方案A（弃 B）：重建 `blob_cleanup_tasks`**，`claimed_at INTEGER` 声明（INTEGER affinity）+ 逐行 `CAST(strftime('%s',...) AS INTEGER)` 回填 → `typeof()='integer'` [VERIFIED / SQL-REPRO]。
+  - **保留 `sqlite_sequence` 历史高水位**：重建流程 = ①`ALTER TABLE x RENAME TO x_dep` ②建 `x_v6`(INTEGER claimed_at) ③copy ④`DROP x_dep` ⑤`ALTER x_v6 RENAME TO x` ⑥`UPDATE sqlite_sequence SET seq=<迁移前高水位> WHERE name='x'`。**`ALTER TABLE ... RENAME` 会把 sqlite_sequence 条目名改成临时新名**，必须显式写回旧高水位，否则 AUTOINCREMENT 会从 1 重启复用历史 seq。[VERIFIED / SQL-REPRO，含「清空记录但 sqlite_sequence 仍有历史高水位」复现，迁移后新插入 seq>历史不复用]
   - **迁移前检查历史 claimed_at**：`strftime('%s', claimed_at) IS NULL`（无法解析）或 `claimed_at IS NULL` 的 Task：**不得留下永久无法接管的 claimed**——统一置 `status='failed', last_error='unparseable-claim-timestamp'` 并 `retry_count+1`，使它们回到可领取池（配合 §4.1 认领 pending/failed）；能解析的才回填 epoch。claim lease 一律整数算术 `unixepoch('now')-claimed_at >= :cleanup_lease`。
 - **索引（复审二.5/6）**：**明确 `DROP INDEX idx_cleanup_active`（旧 `(owner_key,blob_ref)`）**；新建部分唯一索引
   ```sql
@@ -383,3 +384,28 @@ rev2 已闭环架构复审 A–E 全部 + 两轮对抗审查 7 个反例。P0 �
 - 重建 INTEGER-affinity 列 → `typeof='integer'`；新增 INTEGER 列回填 → `typeof='integer'`。
 - `reserve_at` CHECK：ACTIVE+NULL OK、WRITING+NULL 拒绝、INTEGER 存储 OK；TEXT 进 INTEGER 列被 affinity 强行转 INT（故 CHECK 兜底）。
 - partial `(owner,ref,gen)` 两代 pending 并存 OK、seq 连续；重复 `INSERT OR IGNORE` orphan changes=0。
+---
+
+## 16. rev4 关键修正对照（一次性，不细分版本）
+
+| 复审补充 | rev3 → rev4 |
+|---|---|
+| 一.1 reserve_at CHECK + state 一致性 | 正式 DDL 同时约束 WRITING⟹token+at、非 WRITING⟹NULL、INTEGER [SQL-REPRO]: WRITING(tok,at)通过 / WRITING无at拒 / ACTIVE带token拒 / COMMIT→ACTIVE+NULL通过 |
+| 一.6 takeover 撤销旧 reservation | 第①步改 `SET reserve_token=NULL, reserve_at=NULL` 再 gen+1 [SQL-REPRO t1/t2 changes 均1] |
+| 二.3 superseded Task SQL 别名 bug | 修复 `tasks.` 未声明 → 子查询自关联 `t.owner_key/t.blob_ref`,实测 changes=1 [SQL-REPRO] |
+| 二.4 claimed_at 唯一方案 | **弃 B**：唯一「重建」+ `sqlite_sequence` 高水位写回 [SQL-REPRO: 迁移后新插入 seq>历史不复用] |
+| 二.6 未知解析 claimed → failed | migration 转 failed+last_error+retry [SQL-REPRO revoked] |
+| 四.3 registerBlobRef 事务所有权 | **不在外层 withTx 内再开 BEGIN**；只复用外层事务 [SOURCE sqlite-provider withTx:101] |
+| 三.1 统一认领协议 | pending→Worker claim→unlink→terminal；所有来源先落 pending 可立即领 [SQL-REPRO] |
+| 五.7 sqlite_sequence | 保留历史高水位，清空记录不复用 seq |
+| 顶基线 | 修正为审查提交 4d61c56 / 父 09d8486 |
+
+## 17. rev4 证据索引追加（SQL-REPRO，`%TEMP%`, node:sqlite 3.51.3 / Node 24 / Windows）
+- reserve_at CHECK 反例：WRITING(tok,at)通过、WRITING无at拒、ACTIVE带token拒、COMMIT→ACTIVE+NULL通过。
+- takeover t1/t2 每步 changes=1；同步清旧 token/at。
+- superseded UPDATE（修正别名后）changes=1。
+- 重建迁移：`ALTER RENAME` 改 sqlite_sequence 名 → 需 `UPDATE sqlite_sequence` 写回高水位；清空记录后新插入 seq>历史不复用。
+- 无法解析 claimed→failed 回池；pending 即时被 runCleanup 领取（无 300s 等待）。
+
+## 18. UNVERIFIED（如实保留，不冒充已闭环）
+- Linux 实测、断电/OS 崩溃档、叶子 symlink 的安全文件句柄级防护（Linux/Windows）——待实施后双平台验证，非本轮。
