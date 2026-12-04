@@ -14,15 +14,39 @@ function makeProvider(): SqliteStorageProvider {
 }
 
 describe('D-1 · MaintenanceApi 接口形状', () => {
-  it('createStorage 返回的 maintenance 满足 MaintenanceApi 的全部方法签名', async () => {
+  it('createStorage 返回的 maintenance 满足 MaintenanceApi 的受信维护方法签名', async () => {
     const sp = makeProvider();
     try {
       const { maintenance } = createStorage(sp);
       const m: MaintenanceApi = maintenance; // 编译期：必须满足接口
-      const keys = ['unsafeInternalGet', 'reconcile', 'close', 'blobRef', 'dangerousRawForTests'];
+      const keys = ['unsafeInternalGet', 'reconcile', 'close', 'blobRef'];
       for (const k of keys) {
         expect(typeof (m as Record<string, unknown>)[k]).toBe('function');
       }
+    } finally {
+      sp.close();
+    }
+  });
+
+  it('生产装配默认不暴露 dangerousRawForTests（T6 运行边界）', async () => {
+    const sp = makeProvider();
+    try {
+      const { maintenance } = createStorage(sp);
+      expect('dangerousRawForTests' in maintenance).toBe(false);
+      expect((maintenance as Record<string, unknown>).dangerousRawForTests).toBeUndefined();
+    } finally {
+      sp.close();
+    }
+  });
+
+  it('显式 createStorage({exposeRawForTests:true}) 才暴露原始句柄（仅测试/迁移）', async () => {
+    const sp = makeProvider();
+    try {
+      const { maintenance } = createStorage(sp, { exposeRawForTests: true });
+      expect('dangerousRawForTests' in maintenance).toBe(true);
+      const raw = maintenance.dangerousRawForTests!();
+      const row = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='nodes'").get() as { name: string } | undefined;
+      expect(row?.name).toBe('nodes');
     } finally {
       sp.close();
     }
@@ -36,18 +60,6 @@ describe('D-1 · MaintenanceApi 接口形状', () => {
       expect(h).toBeDefined();
       expect(typeof h.ref).toBe('string');
       expect(h.inArchive).toBe(false);
-    } finally {
-      sp.close();
-    }
-  });
-
-  it('maintenance.dangerousRawForTests 返回可执行 SQL 的原始句柄（迁移/测试用）', async () => {
-    const sp = makeProvider();
-    try {
-      const { maintenance } = createStorage(sp);
-      const raw = maintenance.dangerousRawForTests();
-      const row = raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='nodes'").get() as { name: string } | undefined;
-      expect(row?.name).toBe('nodes');
     } finally {
       sp.close();
     }

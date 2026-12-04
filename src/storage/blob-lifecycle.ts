@@ -162,6 +162,14 @@ export interface ClaimArgs {
  * 若提供 expectedGen，则仅在 `gen=expectedGen AND state='ACTIVE'` 时认领（gen-aware CAS）。
  */
 export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
+  // 若未显式给出 expectedGen，则以对象当前 gen 为准（gen-aware，防止 gen>0 对象被按 gen0 误认领）。
+  const gen = c.expectedGen ?? (() => {
+    const o = db
+      .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+      .get(c.ownerKey, c.blobRef) as { gen: number } | undefined;
+    return o ? Number(o.gen) : 0;
+  })();
+
   const sql =
     `UPDATE blob_objects SET state='DELETING'
         WHERE owner_key=:owner AND blob_ref=:ref AND state='ACTIVE'
@@ -169,7 +177,6 @@ export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
           AND NOT EXISTS (
             SELECT 1 FROM blob_refs WHERE owner_key=:owner AND blob_ref=:ref AND gen=:refgen
           )`;
-  const gen = c.expectedGen ?? 0;
   const res = db
     .prepare(sql)
     .run({ owner: c.ownerKey, ref: c.blobRef, refgen: gen });
@@ -522,10 +529,11 @@ export type RemoveRefResult = { ok: true; removed: boolean } | { ok: false; erro
 /**
  * 精确撤销一条 Blob 引用（P0-B2，供 Minimize CAS 失败补偿调用）。
  *
- * 语义（契约 P0-B2 要求 1-2）：
- *  - 只按 **(owner_key, blob_ref, node_id, revision_id, kind)** 这一条「本次操作新增」的引用删除；
- *  - 命中则删除；未命中（幂等命中——引用早已存在，本次并未新建）→ removed=false，不触碰任何行；
- *  - 绝不触碰 node_id / revision_id 之外的其他引用（共享引用安全）。
+ * 语义（契约 P0-B2 要求 1-2；复审三.4 / T4）：
+ *  - 只按 **(owner_key, blob_ref, node_id, revision_id, kind, gen)** 这一条「本次操作新增」
+ *    的引用删除（gen 是引用身份的一部分，精确到世代，避免误删其他世代的共享引用）；
+ *  - 命中则删除；未命中（幂等命中）→ removed=false，不触碰任何行；
+ *  - 绝不触碰其他 node_id/revision_id/gen 的共享引用。
  *
  * 若调用方已 BEGIN，并入该事务（本函数不开事务）。
  */
@@ -535,12 +543,20 @@ export function removeBlobRef(db: Db, args: {
   nodeId: string;
   revisionId: string;
   kind: 'main' | 'archive';
+  gen?: number;
 }): RemoveRefResult {
+  // gen 缺省时解析对象当前 gen（保证按实际新增引用的 gen 精确删除）。
+  const gen = args.gen ?? (() => {
+    const o = db
+      .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+      .get(args.ownerKey, args.blobRef) as { gen: number } | undefined;
+    return o ? Number(o.gen) : 0;
+  })();
   const res = db
     .prepare(
       `DELETE FROM blob_refs
-        WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=?`
+        WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=? AND gen=?`
     )
-    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind, gen);
   return { ok: true, removed: Number(res.changes) === 1 };
 }

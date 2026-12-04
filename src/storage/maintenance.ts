@@ -30,6 +30,7 @@ export interface MaintenanceApi {
   /** 返回主区 blob 定位（维护路径 / 归档 / 恢复用；不向不可信调用方暴露） */
   blobRef(ownerId: string, hash: ContentHash): Promise<BlobHandle>;
 
-  /** 原始 SQLite 句柄（仅供测试 / 深度运维 / 迁移使用，切勿外泄） */
-  dangerousRawForTests(): InstanceType<typeof DatabaseSync>;
+  /** 原始 SQLite 句柄（仅测试 / 深度运维 / 迁移时，经 createStorage({exposeRawForTests:true}) 显式暴露；
+   *  生产装配路径不产生，切勿外泄） */
+  dangerousRawForTests?(): InstanceType<typeof DatabaseSync>;
 }

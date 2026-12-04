@@ -19,11 +19,20 @@ export interface StorageHandles {
   readonly maintenance: MaintenanceApi;
 }
 
+export interface CreateStorageOptions {
+  /** 仅测试/深度运维：显式开启后才在 maintenance 上暴露原始 SQLite 句柄。
+   *  默认关闭 —— 生产装配路径**不产生** dangerousRawForTests（T6 运行边界）。 */
+  exposeRawForTests?: boolean;
+}
+
 /**
  * 从底层 SqliteStorageProvider 构造互斥的 service / maintenance 两个封装对象。
  * 每个方法用绑定闭包转接到底层实例；不把 provider 本身放入返回结构。
+ *
+ * `exposeRawForTests` 只在显式开启时把 `dangerousRawForTests` 挂到 maintenance；
+ * 生产装配（默认）不产生该字段，杜绝裸句柄从 Host 装配层泄漏。
  */
-export function createStorage(provider: SqliteStorageProvider): StorageHandles {
+export function createStorage(provider: SqliteStorageProvider, opts: CreateStorageOptions = {}): StorageHandles {
   const service: StorageProvider = {
     get: (ref, auth, opts) => provider.get(ref, auth, opts),
     put: (node, edges, outbox, auth, cas) => provider.put(node, edges, outbox, auth, cas),
@@ -37,8 +46,12 @@ export function createStorage(provider: SqliteStorageProvider): StorageHandles {
     reconcile: () => provider.reconcile(),
     close: () => provider.close(),
     blobRef: (ownerId, hash) => provider.blobRef(ownerId, hash),
-    dangerousRawForTests: () => provider.raw,
   };
+
+  // T6：仅显式开启时暴露 raw（否则生产装配无该字段）。
+  if (opts.exposeRawForTests) {
+    maintenance.dangerousRawForTests = () => provider.raw;
+  }
 
   Object.freeze(service);
   Object.freeze(maintenance);
