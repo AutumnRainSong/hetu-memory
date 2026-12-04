@@ -163,12 +163,13 @@ describe('P0-B2 · Minimize × putWithRevision 跨 Provider CAS 失败补偿', (
     const objState = pA.raw.prepare('SELECT state FROM blob_objects WHERE owner_key=? AND blob_ref=?').get(ownerKey, archiveRef) as { state: string } | undefined;
     expect(objState).toBeDefined();
     expect(objState!.state).toBe('DELETING');
-    const task = pA.raw.prepare("SELECT status, claimed_by FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=?").get(ownerKey, archiveRef) as { status: string; claimed_by: string } | undefined;
+    const task = pA.raw.prepare("SELECT status, claimed_by FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=?").get(ownerKey, archiveRef) as { status: string; claimed_by: string | null } | undefined;
     expect(task).toBeDefined();
-    expect(task!.status).toBe('claimed');
-    expect(task!.claimed_by).toBe('purge-worker');
+    // 统一协议（契约 §4.1 / A9）：所有来源先落 pending（无 claim identity），由真正 Worker 领取置 claimed
+    expect(task!.status).toBe('pending');
+    expect(task!.claimed_by).toBeNull();
 
-    // 任务可被默认 reconcile 实际执行（claimed_by==purge-worker → runCleanup 领取谓词可续跑）
+    // pending 任务可被默认 reconcile 实际执行（runCleanup 领取 pending 后物理删除）
     expect(await pA.blobs!.exists(archiveRef)).toBe(true);
     const res = await pA.reconcile();
     expect(await pA.blobs!.exists(archiveRef)).toBe(false); // 物理删除

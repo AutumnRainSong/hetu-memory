@@ -33,7 +33,7 @@ function seedDeleting(ref: string, status = 'pending', claimedBy: string | null 
   ).run(OK, ref, HASH);
   db.prepare(
     `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, status, claimed_by, claimed_at)
-     VALUES(?,?,'main',?,?, datetime('now'))`
+     VALUES(?,?,'main',?,?, unixepoch('now'))`
   ).run(OK, ref, status, claimedBy);
 }
 
@@ -74,7 +74,7 @@ describe('A-6 · reconcileBlobs 补偿', () => {
     await blobs.write(REF, 'x');
     seedDeleting(REF, 'claimed', 'crashed-worker');
     db.prepare(
-      `UPDATE blob_cleanup_tasks SET claimed_at=datetime('now','-30 minutes') WHERE blob_ref=?`
+      `UPDATE blob_cleanup_tasks SET claimed_at=unixepoch('now')-1800 WHERE blob_ref=?`
     ).run(REF);
 
     const res = await reconcileBlobs(db, blobs, { limit: 10 });

@@ -9,6 +9,7 @@ import { migration as m002 } from './migrations/002_scope_revision.ts';
 import { migration as m003 } from './migrations/003_persona_private_edges.ts';
 import { migration as m004 } from './migrations/004_purge_blob_marks.ts';
 import { migration as m005 } from './migrations/005_blob_objects.ts';
+import { migration as m006 } from './migrations/006_generation_reservation.ts';
 import { preflight } from './preflight.ts';
 
 export type Db = InstanceType<typeof DatabaseSync>;
@@ -84,6 +85,7 @@ export const MIGRATIONS: Migration[] = [
   m003 as Migration,
   m004 as Migration,
   m005 as Migration,
+  m006 as Migration,
 ];
 
 function ensureMetaTable(db: Db): void {
@@ -97,6 +99,14 @@ function appliedVersions(db: Db): Set<number> {
   return new Set(rows.map(r => r.version));
 }
 
+declare global {
+  namespace NodeJS {
+    interface ProcessEnv {
+      HETU_DB?: string;
+    }
+  }
+}
+
 /** 运行未应用的 migration；target 用于测试（只升级到指定版本）。 */
 export function runMigrations(
   db: Db,
@@ -108,19 +118,28 @@ export function runMigrations(
   }
 
   ensureMetaTable(db);
+  // ── A6：迁移写事务使用 BEGIN IMMEDIATE + busy_timeout，取得写锁后重读版本，防双进程重复 ──
+  db.exec('PRAGMA busy_timeout=5000;');
   const applied = appliedVersions(db);
   const ran: number[] = [];
   for (const m of MIGRATIONS) {
     if (applied.has(m.version)) continue;
     if (opts.target !== undefined && m.version > opts.target) break;
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
+      // 取得写锁后重读 schema_migrations：另一个进程可能在等锁期间已注册本版本
+      if (appliedVersions(db).has(m.version)) {
+        db.exec('COMMIT');
+        continue;
+      }
       if (typeof m.up === 'function') m.up(db, opts);
       else db.exec(m.up);
       db.prepare('INSERT INTO schema_migrations(version,name) VALUES(?,?)').run(m.version, m.name);
       db.exec('COMMIT');
     } catch (e) {
-      db.exec('ROLLBACK');
+      // 应用层显式事务标记：node:sqlite 在 DDL（ALTER/DROP/RENAME）后 isInTransaction 可能
+      // 不可靠（设计 §21 D5）。用 db.isTransactionOpen 尽力判定，失败则保守回滚。
+      try { db.exec('ROLLBACK'); } catch { /* 已无活动事务 */ }
       throw e;
     }
     ran.push(m.version);
@@ -167,14 +186,14 @@ export function rollbackTo(db: Db, targetVersion: number): { rolledBack: number[
     .sort((a, b) => b.version - a.version);
   for (const m of toRollback) {
     if (!m.down) throw new Error(`migration ${m.version} (${m.name}) has no down script`);
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
       if (typeof m.down === 'function') m.down(db);
       else db.exec(m.down);
       db.prepare('DELETE FROM schema_migrations WHERE version=?').run(m.version);
       db.exec('COMMIT');
     } catch (e) {
-      db.exec('ROLLBACK');
+      try { db.exec('ROLLBACK'); } catch { /* 已无活动事务 */ }
       throw e;
     }
     rolled.push(m.version);

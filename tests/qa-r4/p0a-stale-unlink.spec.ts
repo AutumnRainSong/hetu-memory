@@ -78,7 +78,7 @@ describe('P0-A · Cleanup Worker stale unlink 安全（隔离删除协议）', (
     resetTaskPending(A, seq);
     const tokenA = 'tok-stale-A';
     A.db.prepare(
-      `UPDATE blob_cleanup_tasks SET status='claimed', claim_token=?, claimed_by='workerA', claimed_at=datetime('now','-10 minutes') WHERE seq=?`
+      `UPDATE blob_cleanup_tasks SET status='claimed', claim_token=?, claimed_by='workerA', claimed_at=unixepoch('now')-600 WHERE seq=?`
     ).run(tokenA, seq);
     // canonical 存在
     expect(await A.blobs.exists(ref)).toBe(true);

@@ -4,16 +4,17 @@ import { DatabaseSync } from '../../src/storage/sqlite.ts';
 import { runMigrations, rollbackTo, MIGRATIONS } from '../../src/storage/migrate.ts';
 import { preflight } from '../../src/storage/preflight.ts';
 
-describe('E6 — Migration 005 已在 MIGRATIONS 数组注册并可用', () => {
-  it('MIGRATIONS 含版本 5（blob-objects-and-cleanup）', () => {
-    expect(MIGRATIONS.map(m => m.version)).toEqual([1, 2, 3, 4, 5]);
+describe('E6 — Migration 005/006 已在 MIGRATIONS 数组注册并可用', () => {
+  it('MIGRATIONS 含版本 5 与 6', () => {
+    expect(MIGRATIONS.map(m => m.version)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(MIGRATIONS[4].name).toBe('blob-objects-and-cleanup');
+    expect(MIGRATIONS[5].name).toBe('generation-reservation');
   });
 
-  it('全新库 runMigrations 应用全部 5 个迁移', () => {
+  it('全新库 runMigrations 应用全部 6 个迁移', () => {
     const db = new DatabaseSync(':memory:');
     const { applied } = runMigrations(db);
-    expect(applied).toEqual([1, 2, 3, 4, 5]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
       .map(r => r.name);
     for (const t of ['blob_objects', 'blob_refs', 'blob_cleanup_tasks'])
@@ -21,7 +22,7 @@ describe('E6 — Migration 005 已在 MIGRATIONS 数组注册并可用', () => {
     // 全部应用后 pending 为空、无阻断
     const p = preflight(db, {});
     expect(p.pendingVersions).toEqual([]);
-    expect(p.appliedVersions).toEqual([1, 2, 3, 4, 5]);
+    expect(p.appliedVersions).toEqual([1, 2, 3, 4, 5, 6]);
     db.close();
   });
 

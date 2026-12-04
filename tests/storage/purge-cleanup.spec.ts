@@ -30,7 +30,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-/** 造一个「已认领、待物理删除」的对象 + 任务行 */
+/** 造一个「已认领、待物理删除」的对象 + 任务行（claimed_at 为 INTEGER epoch 语义） */
 function seedDeleting(ref: string, status = 'claimed', worker = PURGE_WORKER): number {
   db.prepare(
     `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash)
@@ -40,7 +40,7 @@ function seedDeleting(ref: string, status = 'claimed', worker = PURGE_WORKER): n
     db
       .prepare(
         `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, status, claimed_by, claimed_at)
-         VALUES(?,?,'main',?,?, datetime('now'))`
+         VALUES(?,?,'main',?,?, unixepoch('now'))`
       )
       .run(OK, ref, status, worker).lastInsertRowid
   );
@@ -143,7 +143,7 @@ describe('A-5 · runCleanup 阶段二', () => {
     await blobs.write(ref, CONTENT);
     seedDeleting(ref, 'claimed', 'crashed-worker');
     db.prepare(
-      `UPDATE blob_cleanup_tasks SET claimed_at=datetime('now','-10 minutes') WHERE blob_ref=?`
+      `UPDATE blob_cleanup_tasks SET claimed_at=unixepoch('now')-600 WHERE blob_ref=?`
     ).run(ref);
     const res = await runCleanup(db, blobs, { limit: 10 });
     expect(res.attempted).toBe(1);

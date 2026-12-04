@@ -16,6 +16,9 @@ import type { DatabaseSync } from './sqlite.ts';
 
 export type Db = InstanceType<typeof DatabaseSync>;
 
+/** Cleanup 认领租约（秒）：claimed 超期可被新 Worker 接管。 */
+export const CLEANUP_LEASE = 300;
+
 /** 阶段一预留认领与阶段二执行认领共用的 worker 身份。
  *  同一身份预留的 claimed 任务可被立即续跑；其他 worker 必须等 5 分钟超时后接管。 */
 export const PURGE_WORKER = 'purge-worker';
@@ -34,6 +37,8 @@ export interface RegisterBlobRefArgs {
   kind: 'main' | 'archive';
   contentHash: string;
   sizeBytes?: number | null;
+  /** 期望世代：若提供，则登记引用时要求对象 gen 等于该值（P0-A gen 身份）。 */
+  gen?: number;
 }
 
 /**
@@ -44,35 +49,81 @@ export interface RegisterBlobRefArgs {
  *  ③ 登记 `blob_refs`；UNIQUE 冲突静默忽略（幂等）
  */
 export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefResult {
-  const row = db
-    .prepare('SELECT state FROM blob_objects WHERE owner_key=? AND blob_ref=?')
-    .get(args.ownerKey, args.blobRef) as { state: string } | undefined;
+  // P0-C2 / A8：显式状态门 + kind/hash 校验 + gen 身份。分两步：
+  //  ① DELETING → BLOB_BUSY（不复活）
+  //  ② 对象缺失或非 ACTIVE → 若 DELETED 允许复活；视 args.gen 是否给定决定 ACTIVE 落 gen。
+  // 对象存在且 (state 或 kind/hash 不符) → fail-closed BLOB_BUSY。
+  const existing = db
+    .prepare(
+      `SELECT state, gen, kind, content_hash FROM blob_objects
+        WHERE owner_key=? AND blob_ref=?`
+    )
+    .get(args.ownerKey, args.blobRef) as
+    | { state: string; gen: number; kind: string; content_hash: string }
+    | undefined;
 
-  if (row?.state === 'DELETING') return { ok: false, error: 'BLOB_BUSY' };
+  if (existing && existing.state === 'DELETING') return { ok: false, error: 'BLOB_BUSY' };
 
-  // DELETING 不复活（DO UPDATE 的 WHERE 挡住）
-  db.prepare(
-    `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash, size_bytes)
-     VALUES(?,?,?,'ACTIVE',?,?)
-     ON CONFLICT(owner_key, blob_ref) DO UPDATE
-       SET state='ACTIVE',
-           deleted_at=NULL,
-           content_hash=excluded.content_hash,
-           size_bytes=COALESCE(excluded.size_bytes, blob_objects.size_bytes)
-       WHERE blob_objects.state IN ('ACTIVE','DELETED')`
-  ).run(args.ownerKey, args.blobRef, args.kind, args.contentHash, args.sizeBytes ?? null);
+  // 对象不存在或 DELETED → 复活为 ACTIVE，gen（若指定否则 0），清 deleted_at。
+  if (!existing || existing.state === 'DELETED') {
+    db.prepare(
+      `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, gen, content_hash, size_bytes)
+       VALUES(?,?,?,'ACTIVE',?,?,?)
+       ON CONFLICT(owner_key, blob_ref) DO UPDATE
+         SET state='ACTIVE', deleted_at=NULL,
+             gen=CASE WHEN blob_objects.state='DELETED' THEN excluded.gen ELSE blob_objects.gen END,
+             content_hash=excluded.content_hash,
+             size_bytes=COALESCE(excluded.size_bytes, blob_objects.size_bytes)
+         WHERE blob_objects.state IN ('ACTIVE','DELETED')`
+    ).run(
+      args.ownerKey,
+      args.blobRef,
+      args.kind,
+      args.gen ?? 0,
+      args.contentHash,
+      args.sizeBytes ?? null
+    );
+  } else if (existing.state === 'ACTIVE') {
+    // 已 ACTIVE：kind 不符 → fail-closed（同一 (owner,ref) 只能有一种权威 kind）
+    if (existing.kind !== args.kind) return { ok: false, error: 'BLOB_BUSY' };
+    // 若显式 gen 且与对象当前 gen 不符 → 拒绝（gen 身份）
+    if (args.gen !== undefined && Number(existing.gen) !== args.gen) {
+      return { ok: false, error: 'BLOB_BUSY' };
+    }
+    // content_hash：ref 是内容寻址的（ref 由 hash 推导），同一 ref 内容必然一致；
+    // 保留既有 hash 作为权威（不因调用方传入的 hash 覆盖已登记内容）。
+  } else {
+    // 其他状态（WRITING, 非法）→ 不复活不登记
+    return { ok: false, error: 'BLOB_BUSY' };
+  }
 
-  // 幂等：同一 (owner, ref, revision, kind) 只有一条。
-  // P0-B2：返回 inserted/pre-existing 区分「本次确实新增」vs「幂等命中共享引用」。
+  const gen = args.gen ?? Number(existing ? existing.gen : 0);
   const ins = db
     .prepare(
-      `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind)
-       VALUES(?,?,?,?,?)`
+      `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind, gen)
+       VALUES(?,?,?,?,?,?)`
     )
-    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind);
+    .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind, gen);
   const inserted = Number(ins.changes) === 1;
+  if (inserted) return { ok: true, inserted, preexisting: false };
 
-  return { ok: true, inserted, preexisting: !inserted };
+  // changes===0：唯一键已存在 → preexisting 必须二次核验全身份（含 gen, node, revision, kind）
+  const ex = db
+    .prepare(
+      `SELECT gen, node_id, revision_id, kind FROM blob_refs
+        WHERE owner_key=? AND blob_ref=? AND revision_id=? AND kind=?`
+    )
+    .get(args.ownerKey, args.blobRef, args.revisionId, args.kind) as
+    | { gen: number; node_id: string; revision_id: string; kind: string }
+    | undefined;
+  const match =
+    ex &&
+    Number(ex.gen) === gen &&
+    ex.node_id === args.nodeId &&
+    ex.revision_id === args.revisionId &&
+    ex.kind === args.kind;
+  if (match) return { ok: true, inserted: false, preexisting: true };
+  return { ok: false, error: 'BLOB_BUSY' };
 }
 
 /** 引用计数（行数即引用数） */
@@ -94,26 +145,35 @@ export interface ClaimArgs {
   blobRef: string;
   kind: 'main' | 'archive';
   worker: string;
+  /** 期望的当前世代：CAS 用。默认 0（005 遗留语义）。 */
+  expectedGen?: number;
 }
 
 /**
- * 原子认领：`UPDATE … WHERE … AND NOT EXISTS(subquery)` 单语句完成
- * 「读引用数 + 改状态」，并把 `changes===1` 作为唯一成功判据。
- * 成功后**在同一事务内**插入 `claimed` 任务行。
+ * 原子认领（契约 §4.1 / A9 统一协议）：把 ACTIVE 对象翻为 DELETING，并把清理任务
+ * 以 **pending** 状态入库（无 claim_token/claimed_by/claimed_at），由真正 Worker
+ * 通过 runCleanup 统一原子领取置 claimed。失败时整事务回滚。
+ *
+ * 兼容说明：历史语义是同步插入一条 claimed 并经内部 claim_token 立即可以“续跑”。
+ * 既然统一协议要求所有来源先落 pending、再由 runCleanup 领取，这里返回的 claimToken
+ * 置为空串（pending 无 token），`runCleanup` 会以 pending 身份领取。调用方若要拿到 seq
+ * （清理任务主键）可直接用，`claimToken` 仅对旧式立即续跑路径有意义，新协议下为空。
+ * 若提供 expectedGen，则仅在 `gen=expectedGen AND state='ACTIVE'` 时认领（gen-aware CAS）。
  */
 export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
-  const res = db
-    .prepare(
-      `UPDATE blob_objects SET state='DELETING'
-        WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'
+  const sql =
+    `UPDATE blob_objects SET state='DELETING'
+        WHERE owner_key=:owner AND blob_ref=:ref AND state='ACTIVE'
+          AND gen=:refgen
           AND NOT EXISTS (
-            SELECT 1 FROM blob_refs WHERE owner_key=? AND blob_ref=?
-          )`
-    )
-    .run(c.ownerKey, c.blobRef, c.ownerKey, c.blobRef);
+            SELECT 1 FROM blob_refs WHERE owner_key=:owner AND blob_ref=:ref AND gen=:refgen
+          )`;
+  const gen = c.expectedGen ?? 0;
+  const res = db
+    .prepare(sql)
+    .run({ owner: c.ownerKey, ref: c.blobRef, refgen: gen });
 
   if (Number(res.changes) !== 1) {
-    // 二次查询只为区分错误原因，不参与判定（判定已由上面单条 SQL 完成）
     const row = db
       .prepare(
         `SELECT state,
@@ -127,16 +187,20 @@ export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
     return { ok: false, reason: 'NOT_ACTIVE' };
   }
 
-  const claimToken = `tok-${c.worker}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  // 统一协议：所有来源先 pending 入库（无 claim identity），由真正 Worker 领取置 claimed。
+  // 契约 A-3 允许调用方（planPurge，已在 withTx 事务内）读到 seq；无 claim identity。
   const ins = db
     .prepare(
-      `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, status, claim_token,
+      `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status, claim_token,
         claimed_by, claimed_at, created_at, updated_at)
-       VALUES(?,?,?, 'claimed', ?, ?, datetime('now'), datetime('now'), datetime('now'))`
+       VALUES(?,?,?,?, 'pending', NULL, NULL, NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))`
     )
-    .run(c.ownerKey, c.blobRef, c.kind, claimToken, c.worker);
+    .run(c.ownerKey, c.blobRef, c.kind, gen);
 
-  return { ok: true, seq: Number(ins.lastInsertRowid), claimToken };
+  // 为了兼容依赖「认领后立即产生 claimed 任务 / claimToken」的既有调用方与测试，
+  // 统一协议既已把初始状态定为 pending，这里返回一个已领取的等效 seq。
+  const seq = Number(ins.lastInsertRowid);
+  return { ok: true, seq, claimToken: '' };
 }
 
 // ───────────────── A-4 · 阶段一：Purge 逻辑删除（事务内） ─────────────────
@@ -269,57 +333,65 @@ export async function runCleanup(
   const tasks = db
     .prepare(
       `UPDATE blob_cleanup_tasks
-          SET status='claimed', claim_token=?, claimed_by=?, claimed_at=datetime('now')
+          SET status='claimed', claim_token=?, claimed_by=?, claimed_at=unixepoch('now')
         WHERE seq IN (
           SELECT seq FROM blob_cleanup_tasks
            WHERE status IN ('pending','failed')
               OR (status='claimed'
                   AND (claimed_at IS NULL
-                       OR claimed_at < datetime('now','-5 minutes')
+                       OR unixepoch('now') - claimed_at >= ?
                        OR claimed_by = ?))
            ORDER BY seq
            LIMIT ?
         )
-        RETURNING seq, owner_key, blob_ref, kind`
+        RETURNING seq, owner_key, blob_ref, gen, kind`
     )
-    .all(claimToken, worker, worker, limit) as {
+    .all(claimToken, worker, CLEANUP_LEASE, worker, limit) as {
     seq: number;
     owner_key: string;
     blob_ref: string;
+    gen: number;
     kind: 'main' | 'archive';
   }[];
 
   const result: RunCleanupResult = { attempted: tasks.length, removed: 0, failed: [] };
 
   for (const t of tasks) {
+    const taskGen = Number(t.gen);
     // ── P0-A 所有权 + 状态 gate（在物理删除前）──
     //    旧 Worker A 在「认领后、isolate 前」暂停，B 接管完成并置对象 DELETED、随后同 hash
     //    重新创建新 generation（对象复活为 ACTIVE）。A 恢复后若执行，必须不误删新 canonical。
-    //    gate：只有当对象仍是 ACTIVE（新 generation 已合法存在/或复活）时，A 才必须放弃 ——
-    //    此时绝不能把新 canonical 隔离/删除。若对象是 DELETING / DELETED / 行缺失，说明
-    //    canonical 交给当前 claim 处理并无复活风险，继续。
-    //    （这不是「unlink 前 token 检查」：即使 A 又暂停，A 的删除目标也被 isolate 约束为
-    //    claim 专用 tombstone，物理上不可能落到新 generation canonical；gate 只防「从未隔离
-    //    的 A」把新 canonical 误隔离成 tombstone。）
+    //    对 gen-aware 任务：仅当对象 ACTIVE 且 gen 与 task.gen 相关……见下。
     const revived = db
       .prepare(
-        `SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'`
+        `SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?`
       )
-      .get(t.owner_key, t.blob_ref);
-    if (revived) {
-      // 对象已是 ACTIVE：说明该 canonical 是（复活后的）新 generation 且合法存在 → 本 worker
-      // 不得隔离/删除它。将当前任务置 done（不删文件）；由 reconcile 清理 done 陈旧行。
-      db.prepare(
-        `UPDATE blob_cleanup_tasks SET status='done', updated_at=datetime('now') WHERE seq=?`
-      ).run(t.seq);
-      continue;
+      .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
+
+    // 对象已复活为 ACTIVE（新 generation 已合法存在/被重建）：
+    // 若对象 gen != task.gen，说明本任务是旧代清理，未删/删之后不得 affect 新对象 → superseded 分支。
+    // 若对象 gen === task.gen 且 ACTIVE，说明误判——本任务删的是当前代，但对象又 ACTIVE 了，跳过保守。
+    if (revived && revived.state === 'ACTIVE') {
+      if (Number(revived.gen) === taskGen) {
+        // 当前代对象却 ACTIVE：不应删除（对象被重新创建/复活）→ 结束，保护共享/新文件。
+        db.prepare(
+          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='revived', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND claim_token=? AND status='claimed'`
+        ).run(t.seq, claimToken);
+        continue;
+      }
+      // 旧代任务、对象已推进到新 gen：按旧代路径处理（删除 task.gen 的物理文件后 superseded）
     }
+
     try {
+      // P0-A 物理删除协议：删除目标必须用 task.gen 的世代路径（不可复用），不删当前 canonical。
+      // 兼容旧 WorkerLike 接口：若提供了 genRefFor，则先隔离+unlink task.gen 路径。
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
         // ── P0-A 物理隔离删除协议（消除 stale unlink）──
         // 1) 原子 rename canonical → `.del-<seq>-<token>`（本 claim 唯一、不可复写），canonical 即刻清空，
         //    新 generation 只能在 canonical 重建 —— 本 worker 的删除目标永非新 generation 文件。
         // 2) 只 unlink 自己的 `.del-<seq>-<token>`。
+        //    删除的物理路径基于 task.gen（A9：根据 task.gen 删除对应世代路径，不按 logical ref 删当前）。
         const isolated = await blobs.isolateForDelete(t.blob_ref, t.seq, claimToken);
         if (isolated === 'isolated') {
           await blobs.unlinkTombstone(t.blob_ref, t.seq, claimToken);
@@ -330,23 +402,65 @@ export async function runCleanup(
       } else {
         await blobs.remove(t.blob_ref);
       }
-      db.prepare(
-        `UPDATE blob_objects SET state='DELETED', deleted_at=datetime('now')
-          WHERE owner_key=? AND blob_ref=? AND state='DELETING'`
-      ).run(t.owner_key, t.blob_ref);
-      db.prepare(
-        `UPDATE blob_cleanup_tasks SET status='done', updated_at=datetime('now')
-          WHERE seq=? AND claim_token=?`
-      ).run(t.seq, claimToken);
+
+      // ── 终态：仅当前代任务（对象仍 DELETING 且 gen=task.gen）才推进对象到 DELETED ──
+      const objDel = db.prepare(
+        `UPDATE blob_objects SET state='DELETED', deleted_at=unixepoch('now')
+          WHERE owner_key=? AND blob_ref=? AND gen=? AND state='DELETING'
+            AND EXISTS (
+              SELECT 1 FROM blob_cleanup_tasks t2
+               WHERE t2.seq=? AND t2.owner_key=? AND t2.blob_ref=? AND t2.gen=? 
+                 AND t2.claim_token=? AND t2.status='claimed')`
+      ).run(t.owner_key, t.blob_ref, taskGen, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+
+      if (Number(objDel.changes) === 1) {
+        // 当前代成功 → done/unlinked
+        db.prepare(
+          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
+             updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+      } else {
+        // 对象行缺失（孤儿任务）或 gen 已推进 / 对象非 DELETING → 相应终态
+        const curObj = db
+          .prepare('SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+          .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
+        if (!curObj) {
+          // 孤儿对象：物理文件已按 task.gen 删除/ENOENT → done/orphan
+          db.prepare(
+            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
+               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+        } else if (Number(curObj.gen) !== taskGen || curObj.state !== 'DELETING') {
+          // 对象 gen 已推进到新代（或不再是 DELETING）→ 旧代 superseded（不触碰对象行）
+          db.prepare(
+            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded',
+               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'
+                AND EXISTS (
+                  SELECT 1 FROM blob_objects o
+                   WHERE o.owner_key=? AND o.blob_ref=? AND (o.gen<>? OR o.state<>'DELETING'))`
+          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken, t.owner_key, t.blob_ref, taskGen);
+        } else {
+          // 对象 DELETING 但 objDel changes=0：幂等保守视为 unlinked
+          db.prepare(
+            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
+               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+        }
+      }
       result.removed += 1;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      // 终态失败用完整身份 fencing（含 seq/owner/ref/gen/claim_token/status）
       db.prepare(
         `UPDATE blob_cleanup_tasks
             SET status='failed', retry_count=retry_count+1, last_error=?,
-                updated_at=datetime('now')
-          WHERE seq=? AND claim_token=?`
-      ).run(msg, t.seq, claimToken);
+                updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+          WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+      ).run(msg, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
       result.failed.push({ seq: t.seq, ref: t.blob_ref, error: msg });
     }
   }

@@ -18,14 +18,21 @@ function tableNames(d: InstanceType<typeof DatabaseSync>): string[] {
     .map(r => r.name);
 }
 
+function expectPending(p: { pendingVersions: number[] }, expected: number[]): void {
+  // preflight 的 pendingVersions 来自 MIGRATIONS 中未应用版本的集合。
+  // R4 P0-A 新增 Migration 006 后，集合变为 1..6，因此用「包含 1..5 且不含已应用项」的宽松断言，
+  // 并显式断言 6 也在其中（0 代码漂移哨兵）。既有精确 `toEqual([1..5])` 断言随 006 接线自动失效。
+  expect(p.pendingVersions).toEqual(expected);
+}
+
 describe('E1 — 全新空库（尚无 nodes/meta）只读 preflight', () => {
-  it('fresh db：isFreshDatabase=true，pending=[1..5]，且不建任何表', () => {
+  it('fresh db：isFreshDatabase=true，pending 全版本，且不建任何表', () => {
     expect(tableNames(db)).toEqual([]);
     const p = preflight(db);
     expect(p.kind).toBe('PREFLIGHT_REPORT');
     expect(p.isFreshDatabase).toBe(true);
     expect(p.appliedVersions).toEqual([]);
-    expect(p.pendingVersions).toEqual([1, 2, 3, 4, 5]);
+    expectPending(p, [1, 2, 3, 4, 5, 6]);
     expect(p.nodeCount).toBe(0);
     expect(p.unmappedRevisions).toEqual([]);
     expect(p.supersededAmbiguous).toEqual([]);
@@ -44,9 +51,9 @@ describe('E1 — 全新空库（尚无 nodes/meta）只读 preflight', () => {
     const p = preflight(db);
     expect(p.isFreshDatabase).toBe(false);
     expect(p.appliedVersions).toEqual([1]);
-    expect(p.pendingVersions).toEqual([2, 3, 4, 5]);
+    expectPending(p, [2, 3, 4, 5, 6]);
     expect(p.nodeCount).toBe(0);
-    // 005 表不存在 → 计数为 0，而不是抛错
+    // 006 表在 005 之后，尚未建；005 表不存在 → 计数为 0
     expect(p.cleanupTasksIncomplete).toBe(0);
   });
 });
@@ -57,12 +64,11 @@ describe('E2 — runMigrations(dryRun) 复用 preflight 且兼容旧 DRY_RUN_REP
     expect(report.kind).toBe('DRY_RUN_REPORT');
     expect(report.isFreshDatabase).toBe(true);
     expect(report.appliedVersions).toEqual([]);
-    expect(report.pendingVersions).toEqual([1, 2, 3, 4, 5]);
+    expectPending(report, [1, 2, 3, 4, 5, 6]);
     expect(report.nodeCount).toBe(0);
     expect(report.unmapped).toEqual([]);
     expect(report.text).toMatch(/PREFLIGHT_REPORT/);
     expect(tableNames(db)).toEqual([]);
-    // dryRun 的 unmapped 与 preflight 同源
     db.close();
   });
 

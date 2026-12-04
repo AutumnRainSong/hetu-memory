@@ -65,7 +65,7 @@ describe('F-6 · crash-recovery', () => {
     lifecycle.registerBlobRef(cl1, { ownerKey, blobRef, nodeId: 'mA', revisionId: 'rA1', kind: 'main', contentHash });
     await blobs.write(blobRef, 'crash-content');
     expect(await blobs.exists(blobRef)).toBe(true);
-    // ② 归零 + 认领 → DELETING + claimed 任务
+    // ② 归零 + 认领 → DELETING + pending 任务（统一协议：先 pending，再由 worker 领取置 claimed）
     cl1.prepare('DELETE FROM blob_refs WHERE owner_key=? AND blob_ref=?').run(ownerKey, blobRef);
     const claim = lifecycle.claimForDeletion(cl1, { ownerKey, blobRef, kind: 'main', worker: 'W' });
     expect(claim.ok).toBe(true);
@@ -73,7 +73,7 @@ describe('F-6 · crash-recovery', () => {
     const task = cl1.prepare('SELECT status FROM blob_cleanup_tasks WHERE seq=?').get(
       claim.ok && 'seq' in claim ? claim.seq : 0
     ) as { status: string };
-    expect(task.status).toBe('claimed');
+    expect(task.status).toBe('pending');
     // ③ 模拟崩溃：不执行 unlink、直接关闭连接（物理文件仍在）
     cl1.close();
 

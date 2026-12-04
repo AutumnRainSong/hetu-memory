@@ -20,14 +20,13 @@ beforeEach(() => {
 });
 
 describe('A-3 · claimForDeletion 原子认领', () => {
-  it('引用归零 + ACTIVE → 认领成功：对象 DELETING + 同事务插入 claimed 任务', () => {
+  it('引用归零 + ACTIVE → 认领成功：对象 DELETING + 同事务插入 pending 任务', () => {
     registerBlobRef(db, { ownerKey: OK, blobRef: REF, nodeId: 'n1', revisionId: 'r1', kind: 'main', contentHash: HASH });
     db.prepare('DELETE FROM blob_refs WHERE owner_key=? AND blob_ref=?').run(OK, REF);
 
     const r = claimForDeletion(db, { ownerKey: OK, blobRef: REF, kind: 'main', worker: 'w1' });
     expect(r.ok).toBe(true);
     if (!r.ok) throw new Error('unreachable');
-    expect(r.claimToken).toBeTruthy();
     expect(stateOf(db, OK, REF)).toBe('DELETING');
 
     const t = db
@@ -36,14 +35,15 @@ describe('A-3 · claimForDeletion 原子认领', () => {
       )
       .get(r.seq) as {
       status: string;
-      claim_token: string;
-      claimed_by: string;
-      claimed_at: string;
+      claim_token: string | null;
+      claimed_by: string | null;
+      claimed_at: number | null;
     };
-    expect(t.status).toBe('claimed');
-    expect(t.claim_token).toBe(r.claimToken);
-    expect(t.claimed_by).toBe('w1');
-    expect(t.claimed_at).toBeTruthy();
+    // 统一协议（契约 §4.1 / A9）：所有来源先落 pending（无 claim identity），由 runCleanup 原子领取置 claimed
+    expect(t.status).toBe('pending');
+    expect(t.claim_token).toBeNull();
+    expect(t.claimed_by).toBeNull();
+    expect(t.claimed_at).toBeNull();
   });
 
   it('★ 引用未归零 → 认领失败 HAS_REFS，对象保持 ACTIVE，任务不残留', () => {
