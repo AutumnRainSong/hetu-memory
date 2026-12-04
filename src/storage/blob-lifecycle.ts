@@ -38,67 +38,56 @@ export interface RegisterBlobRefArgs {
   kind: 'main' | 'archive';
   contentHash: string;
   sizeBytes?: number | null;
-  /** 期望世代：若提供，则登记引用时要求对象 gen 等于该值（P0-A gen 身份）。 */
-  gen?: number;
 }
 
 /**
- * 登记一个 blob 引用（契约 §4.2）。若调用方已 BEGIN，则并入该事务（本函数不开事务）。
+ * 登记一个 blob 引用（契约 §4.2 / A8 / T4）。若调用方已 BEGIN，则并入该事务（本函数不开事务）。
  *
- *  ① 查 `blob_objects.state`：`DELETING` → `BLOB_BUSY`（不入库、不复活）
- *  ② 确保对象存在且为 ACTIVE（`DELETED` 复活为 ACTIVE；`DELETING` 不复活）
- *  ③ 登记 `blob_refs`；UNIQUE 冲突静默忽略（幂等）
+ *  gen 身份：`blob_refs.gen` 恒等于对象的实际 `blob_objects.gen`，本函数**绝不写入或推进 gen**
+ *  （gen 唯一推进入口是 `reserveGeneration`；这里只从对象行读取实际 gen，保持单调不损坏）。
+ *  - DELETING → BLOB_BUSY（不入库、不复活）
+ *  - 对象缺失 → 建 ACTIVE（gen 由列 DEFAULT 0 决定）
+ *  - DELETED → 复活为 ACTIVE（**保留既有 gen 高水位**，不重置为 0）
+ *  - ACTIVE → kind 不符 fail-closed
  */
 export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefResult {
-  // P0-C2 / A8：显式状态门 + kind/hash 校验 + gen 身份。分两步：
-  //  ① DELETING → BLOB_BUSY（不复活）
-  //  ② 对象缺失或非 ACTIVE → 若 DELETED 允许复活；视 args.gen 是否给定决定 ACTIVE 落 gen。
-  // 对象存在且 (state 或 kind/hash 不符) → fail-closed BLOB_BUSY。
   const existing = db
     .prepare(
-      `SELECT state, gen, kind, content_hash FROM blob_objects
+      `SELECT state, gen, kind FROM blob_objects
         WHERE owner_key=? AND blob_ref=?`
     )
     .get(args.ownerKey, args.blobRef) as
-    | { state: string; gen: number; kind: string; content_hash: string }
+    | { state: string; gen: number; kind: string }
     | undefined;
 
   if (existing && existing.state === 'DELETING') return { ok: false, error: 'BLOB_BUSY' };
 
-  // 对象不存在或 DELETED → 复活为 ACTIVE，gen（若指定否则 0），清 deleted_at。
   if (!existing || existing.state === 'DELETED') {
+    // 建/复活为 ACTIVE；不写 gen（新对象走 DEFAULT 0，DELETED 复活保留既有高水位 gen）。
     db.prepare(
-      `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, gen, content_hash, size_bytes)
-       VALUES(?,?,?,'ACTIVE',?,?,?)
+      `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash, size_bytes)
+       VALUES(?,?,?,'ACTIVE',?,?)
        ON CONFLICT(owner_key, blob_ref) DO UPDATE
          SET state='ACTIVE', deleted_at=NULL,
-             gen=CASE WHEN blob_objects.state='DELETED' THEN excluded.gen ELSE blob_objects.gen END,
              content_hash=excluded.content_hash,
              size_bytes=COALESCE(excluded.size_bytes, blob_objects.size_bytes)
          WHERE blob_objects.state IN ('ACTIVE','DELETED')`
-    ).run(
-      args.ownerKey,
-      args.blobRef,
-      args.kind,
-      args.gen ?? 0,
-      args.contentHash,
-      args.sizeBytes ?? null
-    );
+    ).run(args.ownerKey, args.blobRef, args.kind, args.contentHash, args.sizeBytes ?? null);
   } else if (existing.state === 'ACTIVE') {
     // 已 ACTIVE：kind 不符 → fail-closed（同一 (owner,ref) 只能有一种权威 kind）
     if (existing.kind !== args.kind) return { ok: false, error: 'BLOB_BUSY' };
-    // 若显式 gen 且与对象当前 gen 不符 → 拒绝（gen 身份）
-    if (args.gen !== undefined && Number(existing.gen) !== args.gen) {
-      return { ok: false, error: 'BLOB_BUSY' };
-    }
-    // content_hash：ref 是内容寻址的（ref 由 hash 推导），同一 ref 内容必然一致；
-    // 保留既有 hash 作为权威（不因调用方传入的 hash 覆盖已登记内容）。
   } else {
-    // 其他状态（WRITING, 非法）→ 不复活不登记
+    // WRITING / 其它非法状态 → 不复活不登记
     return { ok: false, error: 'BLOB_BUSY' };
   }
 
-  const gen = args.gen ?? Number(existing ? existing.gen : 0);
+  // 读取对象实际 gen（唯一事实来源；不从调用方注入 gen）。
+  const obj = db
+    .prepare('SELECT gen, kind FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+    .get(args.ownerKey, args.blobRef) as { gen: number; kind: string } | undefined;
+  if (!obj || obj.kind !== args.kind) return { ok: false, error: 'BLOB_BUSY' };
+  const gen = Number(obj.gen);
+
   const ins = db
     .prepare(
       `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind, gen)

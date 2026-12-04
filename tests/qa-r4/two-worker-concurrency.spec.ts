@@ -235,6 +235,8 @@ describe('R4 · P0-A · 两个独立 Cleanup Worker 并发', () => {
 
     // 同 hash 重新创建新 generation（对象复活 ACTIVE gen=1 + 物理新 canonical）。
     await A.blobs.write(ref, content);
+    // 先推进对象到 gen=1（模拟新 generation），再登记引用 —— 引用 gen 恒等于对象实际 gen。
+    A.db.prepare(`UPDATE blob_objects SET gen=1 WHERE owner_key=? AND blob_ref=?`).run(OK, ref);
     const reg = registerBlobRef(A.db, {
       ownerKey: OK,
       blobRef: ref,
@@ -242,7 +244,6 @@ describe('R4 · P0-A · 两个独立 Cleanup Worker 并发', () => {
       revisionId: 'r2',
       kind: 'main',
       contentHash: sha256(content),
-      gen: 1,
     });
     expect(reg.ok).toBe(true);
     expect(refCountFor(A.db, OK, ref)).toBe(1);
