@@ -130,6 +130,23 @@ export class BlobStore {
     return `workspaces/${ownerKeyFor(ownerId)}/archive/${hex.slice(0, 2)}/${hex}`;
   }
 
+  /** genRefFor(logicalRef, gen)：物理路径唯一入口（P0-A §1.1 / 任务书 D）。
+   *  gen=0 → 原 canonical 路径（无后缀）；gen>0 → `<logicalRef>.g<gen>`。
+   *  gen 单调递增、永不复用；同一 ref 的不同世代物理路径不相交。 */
+  static genRefFor(logicalRef: string, gen: number): string {
+    const g = Number(gen);
+    if (g === 0) return logicalRef;
+    if (g < 0 || !Number.isFinite(g)) {
+      throw new BlobPathError(`BLOB_GEN_INVALID: 非法世代 ${gen}`);
+    }
+    return `${logicalRef}.g${g}`;
+  }
+
+  /** 实例方法别名：删除/写入某个世代时计算对应物理路径。 */
+  genRefFor(logicalRef: string, gen: number): string {
+    return BlobStore.genRefFor(logicalRef, gen);
+  }
+
   /** 词法检查：相对引用不得逃逸（不含符号链接解析）。基于 realRootPath 判定。 */
   resolve(ref: string): string {
     if (!ref || isAbsolute(ref)) throw new BlobPathError(`BLOB_PATH_REJECTED: 非法引用 ${ref}`);

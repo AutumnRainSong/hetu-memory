@@ -13,6 +13,7 @@
  *  - 只有持有 `claim_token` 的 worker 能推进 DELETING→DELETED 与任务终态。
  */
 import type { DatabaseSync } from './sqlite.ts';
+import { BlobStore } from './blob-store.ts';
 
 export type Db = InstanceType<typeof DatabaseSync>;
 
@@ -384,23 +385,25 @@ export async function runCleanup(
     }
 
     try {
-      // P0-A 物理删除协议：删除目标必须用 task.gen 的世代路径（不可复用），不删当前 canonical。
-      // 兼容旧 WorkerLike 接口：若提供了 genRefFor，则先隔离+unlink task.gen 路径。
+      // ── P0-A 物理删除协议（A9）：删除目标必须用 task.gen 的世代路径（不可复用）──
+      //    当前代（task.gen === 对象 gen）unlink `genRefFor(logicalRef, task.gen)` 后把对象置 DELETED；
+      //    旧代任务（task.gen < 对象 gen）只能 unlink 自己 gen 的物理文件，绝不触碰新 canonical。
+      const genPath = BlobStore.genRefFor(t.blob_ref, taskGen);
+
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
-        // ── P0-A 物理隔离删除协议（消除 stale unlink）──
-        // 1) 原子 rename canonical → `.del-<seq>-<token>`（本 claim 唯一、不可复写），canonical 即刻清空，
-        //    新 generation 只能在 canonical 重建 —— 本 worker 的删除目标永非新 generation 文件。
-        // 2) 只 unlink 自己的 `.del-<seq>-<token>`。
-        //    删除的物理路径基于 task.gen（A9：根据 task.gen 删除对应世代路径，不按 logical ref 删当前）。
-        const isolated = await blobs.isolateForDelete(t.blob_ref, t.seq, claimToken);
+        // P0-A 物理隔离删除协议：按 task.gen 的世代路径删；canonical（gen0）就是 logicalRef 本身。
+        const isolated = await blobs.isolateForDelete(genPath, t.seq, claimToken);
         if (isolated === 'isolated') {
-          await blobs.unlinkTombstone(t.blob_ref, t.seq, claimToken);
+          await blobs.unlinkTombstone(genPath, t.seq, claimToken);
+        }
+        // 若 task.gen>0：同时在 canonical（logicalRef，gen0）上无动作（它是别的世代）。当前代 gen0 即 canonical。
+        if (taskGen === 0 && isolated === 'absent') {
+          // canonical 本就不存在 → ENOENT 幂等成功，object 仍按下面推进
         }
       } else if (blobs.unlinkIfExists) {
-        // B 组实现：ENOENT → 'absent'（幂等成功），其余错误必须真实上报
-        await blobs.unlinkIfExists(t.blob_ref);
+        await blobs.unlinkIfExists(genPath);
       } else {
-        await blobs.remove(t.blob_ref);
+        await blobs.remove(genPath);
       }
 
       // ── 终态：仅当前代任务（对象仍 DELETING 且 gen=task.gen）才推进对象到 DELETED ──
