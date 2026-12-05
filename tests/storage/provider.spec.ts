@@ -8,7 +8,7 @@
  *  - P1-G：reconcile 清理节点/两类边/覆盖层/Outbox
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
@@ -432,8 +432,8 @@ describe('P0-C · Minimize / Revive 真实内容闭环', () => {
     await sp.minimize(asNodeId('m1'), authA, { expectedRevision: asRevisionId('r1') });
     const minimized = await sp.get(byRev('r1'), authA);
 
-    // 篡改归档文件
-    await blobs.write(minimized!.minimized_blob_ref!, '被篡改的内容');
+    // 篡改归档文件：经 BlobStore 外直接改写底层文件（模拟 bit-rot/带外篡改）
+    writeFileSync(join(blobRoot, minimized!.minimized_blob_ref!), '被篡改的内容');
 
     const r = await sp.revive(asRevisionId('r1'), authA, { expectedRevision: asRevisionId('r1') });
     expect(r.ok).toBe(false);

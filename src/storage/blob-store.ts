@@ -14,15 +14,14 @@ import {
   writeFile,
   unlink,
   realpath,
-  access,
   lstat,
   rename,
+  open,
+  link,
 } from 'node:fs/promises';
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync, realpathSync, constants } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, isAbsolute, normalize } from 'node:path';
-
-const BENIGN_RENAME_CODES = new Set(['EPERM', 'EEXIST']);
 
 export class BlobPathError extends Error {
   readonly code = 'PERMISSION_DENIED';
@@ -58,6 +57,49 @@ export class BlobDeleteError extends Error {
     super(`BLOB_DELETE_FAILED: ${ref}`);
     this.name = 'BlobDeleteError';
   }
+}
+
+/** 文件系统 I/O / 权限错误（非 ENOENT）：EACCES/EPERM/EIO/ENOTDIR/EISDIR 等，保留真实 errno。 */
+export class BlobIoError extends Error {
+  readonly code = 'BLOB_IO_ERROR' as const;
+  readonly errnoCode: string | null;
+  constructor(
+    readonly ref: string,
+    readonly cause: unknown
+  ) {
+    super(`BLOB_IO_ERROR: ${ref} (${(cause as { code?: string })?.code ?? 'unknown'})`);
+    this.name = 'BlobIoError';
+    this.errnoCode = (cause as { code?: string })?.code ?? null;
+  }
+}
+
+/** no-replace 发布冲突：目标已存在且内容不同。 */
+export class BlobConflictError extends Error {
+  readonly code = 'BLOB_CONFLICT' as const;
+  constructor(readonly ref: string) {
+    super(`BLOB_CONFLICT: 目标已存在且内容不同 ${ref}`);
+    this.name = 'BlobConflictError';
+  }
+}
+
+/** 文件系统不支持安全发布原语（hard-link / no-replace）→ 失败关闭，绝不降级覆盖。 */
+export class BlobUnsupportedError extends Error {
+  readonly code = 'BLOB_UNSUPPORTED' as const;
+  constructor(
+    readonly ref: string,
+    readonly cause?: unknown
+  ) {
+    super(`BLOB_UNSUPPORTED: 文件系统不支持安全发布 ${ref}`);
+    this.name = 'BlobUnsupportedError';
+  }
+}
+
+/** 将 errno 分类到 BlobStore 语义错误：ENOENT→Missing；ELOOP→Path(安全)；其余→Io。 */
+function toBlobError(ref: string, e: unknown): Error {
+  const code = (e as { code?: string })?.code;
+  if (code === 'ENOENT') return new BlobMissingError(`ARCHIVE_MISSING: 文件不存在 ${ref}`);
+  if (code === 'ELOOP') return new BlobPathError(`BLOB_PATH_REJECTED: 符号链接循环 ${ref}`);
+  return new BlobIoError(ref, e);
 }
 
 export const sha256 = (buf: Buffer | string): string =>
@@ -210,48 +252,76 @@ export class BlobStore {
     return abs;
   }
 
-  /** B-5 原子写：临时文件 + rename 替换。
-   *  - tmp 写成功后、rename 前再次 secureResolve（缩小父目录被替换的 TOCTOU 窗口）
-   *  - rename 前检查目标：若已存在且为符号链接 → 拒绝（B-2，绝不覆盖外部文件）
-   *  - 失败清理 tmp；返回内容 sha256。 */
+  /** B-5 / T2 原子 no-replace 发布：临时文件 + 临时内容 Hash 校验 + `fs.link` 硬链接发布。
+   *  目标已存在时绝不覆盖；同内容 → alreadySame 幂等，异内容 → BlobConflictError。
+   *  不支持 hard-link / 跨设备 / 权限受限 → BlobUnsupportedError（失败关闭，不回退 rename）。
+   *  失败清理 tmp；返回内容 sha256。 */
   async writeAtomic(ref: string, content: Buffer | string): Promise<string> {
     const abs = await this.secureResolve(ref);
-    await mkdir(dirname(abs), { recursive: true });
     const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    const hash = sha256(buf);
+    await mkdir(dirname(abs), { recursive: true });
+    await this.secureResolve(ref); // publish 前复检父目录
     const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     try {
       await writeFile(tmp, buf);
-      await this.secureResolve(ref); // rename 前再次校验父目录（缩小 TOCTOU）
+      // 校验临时文件完整内容（防半写）
+      const tmpHash = sha256(await readFile(tmp));
+      if (tmpHash !== hash) throw new BlobIoError(ref, new Error('临时文件内容 Hash 校验失败'));
+
+      // 拒绝覆盖符号链接目标（第一道，绝不把 symlink 当普通文件 link 上）
       try {
         const st = await lstat(abs);
         if (st.isSymbolicLink()) {
           throw new BlobPathError(`BLOB_PATH_REJECTED: 拒绝覆盖符号链接目标 ${ref}`);
         }
-      } catch (e: any) {
+      } catch (e) {
         if (e instanceof BlobPathError) throw e;
-        if (e?.code !== 'ENOENT') throw e; // 其它 lstat 错误 → 不掩盖
+        if ((e as { code?: string })?.code !== 'ENOENT') throw toBlobError(ref, e);
       }
-      try {
-        await rename(tmp, abs); // 原子替换
-      } catch (e: any) {
-        if (BENIGN_RENAME_CODES.has(e?.code)) {
-          // Windows 对已存在目标 rename 可能 EPERM/EEXIST（并发下尤甚）。
-          // 我们刚才已确认目标为普通文件/不存在：并发核对是否已被同内容写入，
-          // 若是则吞掉（幂等成功），否则真实上报，避免留下半成品。
-          const now = await readFile(abs).catch(() => null);
-          if (Buffer.isBuffer(now) && sha256(now) === sha256(buf)) {
-            await unlink(tmp).catch(() => {});
-            return sha256(buf);
-          }
-          throw new BlobDeleteError(ref, e);
-        }
-        throw e;
-      }
-      return sha256(buf);
+
+      await this.publishNoReplace(tmp, abs, ref, hash);
+      return hash;
     } catch (e) {
       await unlink(tmp).catch(() => {});
       throw e;
     }
+  }
+
+  /** T2 · no-replace 原子发布：hard-link tmp→final（同卷原子，绝不覆盖）。 */
+  private async publishNoReplace(
+    tmpAbs: string,
+    finalAbs: string,
+    ref: string,
+    hash: string
+  ): Promise<void> {
+    try {
+      await link(tmpAbs, finalAbs);
+    } catch (e) {
+      const code = (e as { code?: string })?.code;
+      if (code === 'EEXIST') {
+        // 目标已存在：内容寻址下读取比对；同哈希→幂等 alreadySame，异哈希→明确冲突。
+        const existing = await readFile(finalAbs).catch(() => null);
+        if (existing && sha256(existing) === hash) {
+          await unlink(tmpAbs).catch(() => {});
+          return;
+        }
+        throw new BlobConflictError(ref);
+      }
+      if (
+        code === 'EXDEV' ||
+        code === 'ENOTSUP' ||
+        code === 'EOPNOTSUPP' ||
+        code === 'EINVAL' ||
+        code === 'EPERM'
+      ) {
+        // 不支持 hard-link / 跨设备 / 权限受限 → 失败关闭，绝不降级为覆盖 rename。
+        throw new BlobUnsupportedError(ref, e);
+      }
+      throw toBlobError(ref, e);
+    }
+    // 建立硬链接后移除临时名，保留 final。
+    await unlink(tmpAbs).catch(() => {});
   }
 
   /** B-5 兼容别名：write = writeAtomic（保留现有调用方语义） */
@@ -259,13 +329,28 @@ export class BlobStore {
     return this.writeAtomic(ref, content);
   }
 
-  /** 读取内容；不存在抛 BlobMissingError；读前做符号链接安全解析 */
+  /** T2 · 安全句柄读取：同一 fd 完成类型检查（拒 symlink/目录）+ 读取 + Hash，关闭句柄。
+   *  不存在 → BlobMissingError；ELOOP → BlobPathError(安全)；其余非 ENOENT → BlobIoError。 */
   async read(ref: string): Promise<Buffer> {
     const abs = await this.secureResolve(ref);
+    let fh;
     try {
-      return await readFile(abs);
-    } catch {
-      throw new BlobMissingError(`ARCHIVE_MISSING: 归档文件不存在 ${ref}`);
+      fh = await open(abs, constants.O_RDONLY | constants.O_NOFOLLOW);
+    } catch (e) {
+      throw toBlobError(ref, e);
+    }
+    try {
+      const st = await fh.stat();
+      if (st.isSymbolicLink() || st.isDirectory() || !st.isFile()) {
+        throw new BlobPathError(`BLOB_PATH_REJECTED: 非普通文件 ${ref}`);
+      }
+      const buf = await fh.readFile();
+      return buf;
+    } catch (e) {
+      if (e instanceof BlobPathError) throw e;
+      throw toBlobError(ref, e);
+    } finally {
+      await fh.close().catch(() => {});
     }
   }
 
@@ -281,12 +366,19 @@ export class BlobStore {
     return buf;
   }
 
+  /** exists：只把「目标确为普通文件」判为存在；symlink/权限错误等绝不当缺失吞掉。 */
   async exists(ref: string): Promise<boolean> {
+    const abs = await this.secureResolve(ref);
     try {
-      await access(await this.secureResolve(ref));
-      return true;
-    } catch {
-      return false;
+      const st = await lstat(abs);
+      if (st.isSymbolicLink()) {
+        throw new BlobPathError(`BLOB_PATH_REJECTED: 目标是符号链接 ${ref}`);
+      }
+      return st.isFile();
+    } catch (e) {
+      const code = (e as { code?: string })?.code;
+      if (code === 'ENOENT') return false;
+      throw toBlobError(ref, e);
     }
   }
 

@@ -56,10 +56,10 @@ describe('B-5 · writeAtomic 原子写', () => {
     expect(readdirSync(join(blobRoot, 'workspaces', ok, 'blobs', 'cc')).filter((f) => f.includes('.tmp-'))).toEqual([]);
   });
 
-  it('覆盖写同一 ref：内容替换为最新', async () => {
+  it('同一 ref 写入不同内容 → no-replace 冲突，原内容不变', async () => {
     const ref = refOf('o-b5d', 'v1');
     await blobs.write(ref, 'v1');
-    await blobs.write(ref, 'v2');
-    expect((await blobs.read(ref)).toString('utf8')).toBe('v2');
+    await expect(blobs.write(ref, 'v2')).rejects.toThrow(/BLOB_CONFLICT/);
+    expect((await blobs.read(ref)).toString('utf8')).toBe('v1');
   });
 });
