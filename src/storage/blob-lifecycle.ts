@@ -296,6 +296,8 @@ export interface WorkerLike {
   /** P0-A：删除隔离出的 `.del-<seq>-<token>` 文件（仅本 claim 产生，正常写入不会重建） */
   unlinkTombstone?(ref: string, seq: number, token: string): Promise<'removed' | 'absent'>;
   remove(ref: string): Promise<void>;
+  /** §5.2：只把真实普通文件判为存在；无此能力 → exists 视为未知（失败关闭）。 */
+  exists?(ref: string): Promise<boolean>;
 }
 
 export interface RunCleanupResult {
@@ -366,19 +368,57 @@ export async function runCleanup(
       .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
 
     // 对象已复活为 ACTIVE（新 generation 已合法存在/被重建）：
-    // 若对象 gen != task.gen，说明本任务是旧代清理，未删/删之后不得 affect 新对象 → superseded 分支。
-    // 若对象 gen === task.gen 且 ACTIVE，说明误判——本任务删的是当前代，但对象又 ACTIVE 了，跳过保守。
-    if (revived && revived.state === 'ACTIVE') {
-      if (Number(revived.gen) === taskGen) {
-        // 当前代对象却 ACTIVE：不应删除（对象被重新创建/复活）→ 结束，保护共享/新文件。
+    // 若对象 gen != task.gen，说明本任务是旧代清理，未删/删之后不得 affect 新对象 → 走旧代路径。
+    // 若对象 gen === task.gen 且 ACTIVE（当前代对象却被本清理任务认领），绝不可删除当前使用中的文件；
+    // 也不得伪造 done —— 必须真实确认 task.gen 物理文件状态：ENOENT→可安全终态；仍存在→置 failed
+    // 隔离等对账（任务书 §5.2：状态冲突不得伪造删除完成）。
+    if (revived && revived.state === 'ACTIVE' && Number(revived.gen) === taskGen) {
+      const genPath = BlobStore.genRefFor(t.blob_ref, taskGen);
+      if (!blobs.exists) {
+        // 无 exists 能力 → 无法安全判定当前代文件是否在用 → failed 隔离，绝不伪造 done。
         db.prepare(
-          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='revived', updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND claim_token=? AND status='claimed'`
-        ).run(t.seq, claimToken);
+          `UPDATE blob_cleanup_tasks
+             SET status='failed', retry_count=retry_count+1, last_error='revived-active-no-exists-capability',
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-active-no-exists-capability' });
         continue;
       }
-      // 旧代任务、对象已推进到新 gen：按旧代路径处理（删除 task.gen 的物理文件后 superseded）
+      let fileExists = true;
+      try {
+        fileExists = await blobs.exists(genPath);
+      } catch (e) {
+        // 权限/IO 等非 ENOENT：不能判定，进入 failed 保留，交由对账。
+        db.prepare(
+          `UPDATE blob_cleanup_tasks
+             SET status='failed', retry_count=retry_count+1, last_error=?,
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+        ).run(e instanceof Error ? e.message : String(e), t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-check-failed' });
+        continue;
+      }
+      if (!fileExists) {
+        // 文件确已不存在 → 可安全终态（物理删除已被他处确认），done/orphan。
+        db.prepare(
+          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
+             updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+      } else {
+        // 文件仍存在且为当前代正在使用 → 不删除、不伪造，置 failed 隔离。
+        db.prepare(
+          `UPDATE blob_cleanup_tasks
+             SET status='failed', retry_count=retry_count+1, last_error='revived-active-current-gen-file-present',
+                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-active-current-gen-file-present' });
+      }
+      continue;
     }
+    // 对象已复活为 ACTIVE 但 gen != task.gen（旧代任务）：按旧代路径删除 task.gen 物理文件后 superseded。
 
     try {
       // ── P0-A 物理删除协议（A9）：删除目标必须用 task.gen 的世代路径（不可复用）──

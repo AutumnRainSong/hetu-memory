@@ -50,6 +50,19 @@ describe('T5 · Scanner 孤儿登记与冲突 fail-closed', () => {
     expect(r).toEqual({ ok: true, enqueued: true });
   });
 
+  it('claim 身份已变更的活动行命中幂等 → fail-closed（不静默再过写权）', () => {
+    // （§5.4：同类 (owner,ref,gen) 但 claim 身份/status 已变化时，绝不能静默视为本次孤儿登记成功。）
+    registerOrphanTask(db, { owner_key: OK, blob_ref: REF, gen: 0, kind: 'main' });
+    // 该 pending 行已被某 Worker 原子认领为 claimed（仍占用部分唯一索引 → 二次登记 INSERT OR IGNORE changes=0）
+    db.prepare(
+      `UPDATE blob_cleanup_tasks SET status='claimed', claim_token='tok-x', claimed_by='w',
+         claimed_at=unixepoch('now') WHERE owner_key=? AND blob_ref=? AND gen=0`
+    ).run(OK, REF);
+    const r = registerOrphanTask(db, { owner_key: OK, blob_ref: REF, gen: 0, kind: 'main' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.conflict).toBe('identity');
+  });
+
   it('reconcileKnownFiles：无对象行 → 登记孤儿；kind 不一致 → conflict', () => {
     const res = reconcileKnownFiles(db, OK, [
       { ref: REF, kind: 'main', gen: 0 }, // 无对象 → orphan

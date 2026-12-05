@@ -51,8 +51,13 @@ export function registerOrphanTask(db: Db, a: OrphanArgs): RegisterOrphanResult 
     | undefined;
 
   if (!ex) {
-    // 理论上 INSERT OR IGNORE changes=0 必有既有行；若查不到（例如行刚被 done），按幂等处理。
-    return { ok: true, enqueued: false };
+    // changes===0 却查不到既有活动行 = 未知数据库状态（例如行刚被 done/缺失）。
+    // 任务书 §5.4：不得把未知状态当幂等成功 → 失败关闭。
+    return {
+      ok: false,
+      conflict: 'identity',
+      detail: `changes=0 but no active task found for ${a.owner_key}/${a.blob_ref}@${a.gen}`,
+    };
   }
   if (ex.owner_key !== a.owner_key || ex.blob_ref !== a.blob_ref || ex.status !== 'pending') {
     return { ok: false, conflict: 'identity', detail: `${a.owner_key}/${a.blob_ref}@${a.gen} status=${ex.status}` };
