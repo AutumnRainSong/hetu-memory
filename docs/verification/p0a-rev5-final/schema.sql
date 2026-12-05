@@ -43,7 +43,7 @@ CREATE TABLE blob_cleanup_tasks (
   seq           INTEGER PRIMARY KEY AUTOINCREMENT,
   owner_key     TEXT NOT NULL,
   blob_ref      TEXT NOT NULL,
-  kind          TEXT NOT NULL,
+  kind          TEXT NOT NULL CHECK (kind IN ('main','archive')),
   gen           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(gen)='integer' AND gen>=0),
   status        TEXT NOT NULL CHECK (status IN ('pending','claimed','failed','done')),
   claim_token   TEXT,

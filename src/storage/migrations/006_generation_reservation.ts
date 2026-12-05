@@ -78,7 +78,7 @@ export const migration = {
       seq           INTEGER PRIMARY KEY AUTOINCREMENT,
       owner_key     TEXT NOT NULL,
       blob_ref      TEXT NOT NULL,
-      kind          TEXT NOT NULL,
+      kind          TEXT NOT NULL CHECK (kind IN ('main','archive')),
       gen           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(gen)='integer' AND gen>=0),
       status        TEXT NOT NULL CHECK (status IN ('pending','claimed','failed','done')),
       claim_token   TEXT,
@@ -96,7 +96,7 @@ export const migration = {
         seq, owner_key, blob_ref, kind, gen, status, claim_token, claimed_by,
         claimed_at, last_error, terminal_reason, retry_count, created_at, updated_at)
       SELECT seq, owner_key, blob_ref, kind, 0, status, NULL, NULL,
-        NULL, NULL, NULL, retry_count, created_at, updated_at
+        NULL, last_error, NULL, retry_count, created_at, updated_at
       FROM blob_cleanup_tasks WHERE status <> 'claimed';`);
 
     // b) claimed + 可解析时间戳 → claimed_at=INTEGER epoch

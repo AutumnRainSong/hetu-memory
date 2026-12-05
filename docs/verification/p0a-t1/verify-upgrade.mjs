@@ -36,7 +36,7 @@ function build005(d) {
     ('okA','ws/okA/blobs/bb/bbbb','main','pending',NULL,NULL,NULL,0,NULL,strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     ('okA','ws/okA/blobs/cc/cccc','archive','claimed','tok-valid','w1','2026-01-01T10:00:00Z',0,NULL,strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     ('okA','ws/okA/blobs/cd/cdcd','main','claimed','tok-bad','w2','not-a-date',2,'old-err',strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    ('okA','ws/okA/blobs/dd/dddd','main','failed',NULL,NULL,NULL,1,NULL,strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    ('okA','ws/okA/blobs/dd/dddd','main','failed',NULL,NULL,NULL,1,'orig-failed-err',strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     ('okA','ws/okA/blobs/ee/eeee','archive','done',NULL,NULL,NULL,0,NULL,strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now'))`);
 }
 function newDb() {
@@ -86,8 +86,16 @@ function newDb() {
     assert(t[1].status === 'claimed' && t[1].ty === 'integer' && t[1].claim_token === 'tok-valid', `valid ${JSON.stringify(t[1])}`);
     assert(t[2].status === 'failed' && t[2].claim_token === null && t[2].claimed_at === null && t[2].retry_count === 3, `unparseable ${JSON.stringify(t[2])}`);
     assert(t[3].status === 'failed');
+    // §3.2：failed 任务的 last_error 必须保留（不得因复制清 NULL）
+    assert(t[3].last_error === 'orig-failed-err', `failed last_error preserved: ${JSON.stringify(t[3])}`);
     assert(t[4].status === 'done');
     pass('AV1.4', 'claimed_at TEXT->INTEGER migration correct');
+
+    // §3.1：blob_cleanup_tasks 的 kind CHECK 必须强制执行（坏 kind 拒绝）
+    let kindBad = false;
+    try { d.exec(`INSERT INTO blob_cleanup_tasks(owner_key,blob_ref,kind,status,gen) VALUES('okA','ws/badkind','bad','pending',0)`); } catch (e) { kindBad = /CHECK/.test(e.message); }
+    assert(kindBad, 'blob_cleanup_tasks kind CHECK enforced (main/archive only)');
+    pass('AV1.4b', 'blob_cleanup_tasks kind CHECK enforced (main/archive only)');
 
     const hwAfter = Number(d.prepare("SELECT seq FROM sqlite_sequence WHERE name='blob_cleanup_tasks'").get().seq);
     assert(hwAfter >= 5, `hw after=${hwAfter}`);
