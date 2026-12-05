@@ -33,4 +33,12 @@ export interface MaintenanceApi {
   /** 原始 SQLite 句柄（仅测试 / 深度运维 / 迁移时，经 createStorage({exposeRawForTests:true}) 显式暴露；
    *  生产装配路径不产生，切勿外泄） */
   dangerousRawForTests?(): InstanceType<typeof DatabaseSync>;
+
+  /** Down 应用层文件系统预检（§5.5）：回滚到 005 前做 DB+FS 联合只读检查；
+   *  DB 侧 gen>0/WRITING/token/quarantine/ref-gen/未完成清理 + FS 侧 `.gN`/`.del-*`/`.tmp-*` 残留，
+   *  任一存在即拒绝回滚（零写入）。供维护模式在 rollback 前调用。 */
+  downPreflightBlobs?(): Promise<
+    | { safe: true; scanned: number; generationFiles: number; tempFiles: number; deleteIsolated: number }
+    | { safe: false; reason: string; blocks: string[]; scanned: number }
+  >;
 }

@@ -312,16 +312,11 @@ export class BlobStore {
         }
         throw new BlobConflictError(ref);
       }
-      if (
-        code === 'EXDEV' ||
-        code === 'ENOTSUP' ||
-        code === 'EOPNOTSUPP' ||
-        code === 'EINVAL' ||
-        code === 'EPERM'
-      ) {
+      if (code === 'EXDEV' || code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EPERM') {
         // 不支持 hard-link / 跨设备 / 权限受限 → 失败关闭，绝不降级为覆盖 rename。
         throw new BlobUnsupportedError(ref, e);
       }
+      // EINVAL 等可能掩盖 link() 参数错误等真实缺陷 → 按普通 I/O 错误上报以保诊断精度。
       throw toBlobError(ref, e);
     }
     // 建立硬链接后移除临时名，保留 final。

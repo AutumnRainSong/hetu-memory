@@ -15,6 +15,8 @@ import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
 import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
 import { reserveGeneration, commitReservation, abortReservation } from './reservation.ts';
+import { downPreflight } from './down-preflight.ts';
+import type { MaintenanceApi } from './maintenance.ts';
 import {
   type MemoryNode,
   type Edge,
@@ -754,6 +756,12 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
 
   get raw(): InstanceType<typeof DatabaseSync> {
     return this.db;
+  }
+
+  /** §5.5 · Down 应用层文件系统预检（维护模式人手回滚前调用）。DB+FS 联合只读，零写入。 */
+  get downPreflightBlobs(): NonNullable<MaintenanceApi['downPreflightBlobs']> {
+    const blobs = this.blobs;
+    return () => downPreflight({ db: this.db, blobs: blobs ?? null });
   }
 
   // ───────────────────────── 内部 ─────────────────────────

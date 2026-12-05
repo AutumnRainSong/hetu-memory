@@ -46,6 +46,8 @@ export function createStorage(provider: SqliteStorageProvider, opts: CreateStora
     reconcile: () => provider.reconcile(),
     close: () => provider.close(),
     blobRef: (ownerId, hash) => provider.blobRef(ownerId, hash),
+    // §5.5：Down 应用层文件系统预检。维护模式下人手先调它，再决定是否 rollback。
+    downPreflightBlobs: () => provider.downPreflightBlobs(),
   };
 
   // T6：仅显式开启时暴露 raw（否则生产装配无该字段）。
