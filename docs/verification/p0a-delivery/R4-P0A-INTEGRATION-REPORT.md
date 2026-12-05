@@ -64,17 +64,20 @@
 - `npm audit --audit-level=high --registry=https://registry.npmjs.org/` → **exit 0**（仅剩 1 low `minimatch`，低于门禁）。
 - `npm ci` 重建成功（155 包）；`package.json` 未动，仅 lock 6 行。
 
-## 6. 测试 / 质量门禁（实际执行，本机 Windows）
+## 6. 测试 / 质量门禁（实际执行，本机 Windows — 逐条复刻 CI workflow 命令）
 
-| 命令 | 结果 |
+| 命令（与 `.github/workflows/ci.yml` 相同） | 结果 |
 |---|---|
-| `npm test`（vitest, `R4_QA_STRICT=1`）| **71 files / 429 tests 全绿** |
-| `npm run build`（tsc --noEmit） | 干净 |
-| `npm run typecheck` | 干净 |
-| `npm run lint` | 0 error |
-| `npm audit --registry=npmjs --audit-level=high` | exit 0 |
+| `npm ci` | PASS（155 包重建） |
+| `npm audit --audit-level=high --registry=https://registry.npmjs.org/` | exit 0（cross-spawn 高危已消） |
+| `npm run lint` | exit 0 |
+| `npm run build` | exit 0 |
+| `npm run typecheck` | exit 0 |
+| `R4_QA_STRICT=1 npm test`（vitest）| **71 files / 429 tests 全绿** |
+| Migration 运行器 `verify-upgrade.mjs` | 10/10 PASS（005→006、回滚、Down 拒绝、seq 高水位） |
 
-- Migration 运行器：`verify-upgrade.mjs` → 10/10 PASS（005→006、回滚、Down 拒绝、seq 高水位）。
+> 上述命令已按 CI workflow 原样在本机复刻执行并全绿。**唯一未被本环境执行的**是 GitHub Actions 的
+> Ubuntu 实机 run 与 Windows runner——需外部触发后按 run URL 复核；在未见到 run 结果前如实标 PENDING。
 
 ## 7. 五轮对抗审查（Employee 1 自检执行）
 
