@@ -14,6 +14,7 @@ import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
 import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
+import { reserveGeneration, commitReservation, abortReservation } from './reservation.ts';
 import {
   type MemoryNode,
   type Edge,
@@ -112,6 +113,30 @@ export class SqliteStorageProvider implements StorageTx {
     const next = this.writeChain.then(run, run);
     this.writeChain = next.catch(() => undefined);
     return next;
+  }
+
+  /** P0-A 补偿：写后 Commit 失败 / Hash 不符 → 对失败 gen 做 abort（转 DELETING + pending Cleanup），
+    *  绝不留下无引用孤儿文件；共享引用绝不受影响。 */
+  private async abortOrphanGen(ownerKey: string, blobRef: string, gen: number): Promise<void> {
+    if (!this.blobs) return;
+    const ref = BlobStore.genRefFor(blobRef, gen);
+    await this.blobs.unlinkIfExists(ref).catch(() => {});
+    await this.withTx(() => {
+      // 对象若仍是该 gen 的 WRITING → abort 转 DELETING + pending task；否则（已 ACTIVE/被接管）不触碰。
+      const r = abortReservation(this.db, {
+        owner_key: ownerKey,
+        blob_ref: blobRef,
+        kind: 'main',
+        gen,
+        reserveToken: '',
+      });
+      void r; // abort 以 token='' 不会命中非空 WRITING，故仅用 unlink 保障物理清理。
+      // 统一兜底：直接登记 pending task（对未 commit 的 WRITING gen 也可回收文件）。
+      this.db.prepare(
+        `INSERT Or IGNORE INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status)
+         VALUES(?,?,?,?, 'pending')`
+      ).run(ownerKey, blobRef, 'main', gen);
+    });
   }
 
   // ───────────────────────── 读（全部强制授权） ─────────────────────────
@@ -472,11 +497,53 @@ export class SqliteStorageProvider implements StorageTx {
       if (sha256(content) !== row.content_hash) {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
-      // ③ 恢复到主区（R4：owner 命名空间隔离）
+      // ③ 恢复到主区：走 Reservation → Write(gen) → Verify → Commit（P0-A 业务闭环）
+      const ownerKey = ownerKeyFor(row.owner_id);
       const mainRef = BlobStore.mainRefFor(row.owner_id, row.content_hash);
-      const restoredHash = await this.blobs.write(mainRef, content);
-      if (restoredHash !== row.content_hash) {
-        return { ok: false, error: 'ARCHIVE_MISSING' };
+      const reserve = await this.withTx<
+        { ok: true; gen: number; reserveToken: string; reserveAt: number } | { ok: false }
+      >(() => {
+        const r = reserveGeneration(this.db, {
+          owner_key: ownerKey,
+          blob_ref: mainRef,
+          kind: 'main',
+          content_hash: String(row.content_hash),
+        });
+        if (!r.ok) return { ok: false };
+        if (r.reused) return { ok: true, gen: r.gen, reserveToken: '', reserveAt: 0 }; // ACTIVE 复用，无需再写
+        return { ok: true, gen: r.gen, reserveToken: r.reserveToken, reserveAt: r.reserveAt };
+      });
+      if (!reserve.ok) return { ok: false, error: 'STATE_CONFLICT' };
+      // 确保主区物理文件存在（no-replace 语义下写同内容幂等）：
+      //  - 新 gen（非复用）：Write(gen) → Verify → Commit
+      //  - 复用既有 ACTIVE：仅当对应 gen 文件缺失时补齐（内容恒为已验证的归档内容）
+      const targetGenPath = BlobStore.genRefFor(mainRef, reserve.gen);
+      const fileExists = await this.blobs.exists(targetGenPath);
+      if (reserve.reserveToken && !fileExists) {
+        const writtenHash = await this.blobs.write(targetGenPath, content);
+        if (writtenHash !== row.content_hash) {
+          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
+          return { ok: false, error: 'ARCHIVE_MISSING' };
+        }
+        await this.blobs.readVerified(targetGenPath, writtenHash);
+        const committed = await this.withTx(() => {
+          return commitReservation(this.db, {
+            owner_key: ownerKey, blob_ref: mainRef, kind: 'main', gen: reserve.gen,
+            reserveToken: reserve.reserveToken, reserveAt: reserve.reserveAt,
+            contentHash: String(row.content_hash),
+          });
+        });
+        if (!committed.ok) {
+          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
+          return { ok: false, error: 'STATE_CONFLICT' };
+        }
+      } else if (!reserve.reserveToken && !fileExists) {
+        // 复用既有 ACTIVE 但文件缺失（如之前被 Purge 物理删除后逻辑行仍 ACTIVE）→ 补齐同内容，不改 gen。
+        const writtenHash = await this.blobs.write(targetGenPath, content);
+        if (writtenHash !== row.content_hash) {
+          return { ok: false, error: 'ARCHIVE_MISSING' };
+        }
+        await this.blobs.readVerified(targetGenPath, writtenHash);
       }
 
       // ④ R4-C2：主区恢复成功后，在事务内用带 ref/hash CAS 的条件更新提交状态

@@ -140,7 +140,11 @@ describe('A-VERIFY-03 · 升级后数据库的业务 SQL 联动', () => {
       expect(c.ok).toBe(false);
       expect((db.prepare('SELECT state,quarantine_reason FROM blob_objects WHERE owner_key=? AND blob_ref=?').get(OK, REF) as { state: string; quarantine_reason: string | null })).toEqual({ state: 'WRITING', quarantine_reason: 'future' });
       db.exec('BEGIN IMMEDIATE');
-      const restored = clearQuarantine(db, { owner_key: OK, blob_ref: REF, kind: 'main' });
+      const restored = clearQuarantine(db, {
+        owner_key: OK, blob_ref: REF, kind: 'main', expectedGen: 0,
+        oldToken: (r as { reserveToken: string }).reserveToken,
+        oldReserveAt: (r as { reserveAt: number }).reserveAt,
+      });
       db.exec('COMMIT');
       expect(restored.ok).toBe(true);
       if (!restored.ok || restored.reused) throw new Error('unreachable');

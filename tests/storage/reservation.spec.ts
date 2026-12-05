@@ -194,7 +194,7 @@ describe('T3 · Reservation 生命周期', () => {
     ).toBe('pending');
   });
 
-  it('quarantine 不改 state；不sv被普通 commit/takeover 洗白（隔离拒绝 commit）', () => {
+  it('quarantine 不改 state；不被普通 commit/takeover 洗白；显式恢复换 gen+新 token+旧代 task', () => {
     db.exec('BEGIN IMMEDIATE');
     const r = reserveGeneration(db, { owner_key: OK, blob_ref: REF, kind: 'main', content_hash: HASH });
     quarantineReservation(db, { owner_key: OK, blob_ref: REF, reason: 'future' });
@@ -207,14 +207,28 @@ describe('T3 · Reservation 生命周期', () => {
     expect(c.ok).toBe(false);
     expect(row().state).toBe('WRITING');
     expect(row().quarantine_reason).toBe('future');
-    // 显式恢复 → 换 gen 新 token，隔离清除
+    // 显式恢复：必须带完整旧身份（gen/token/at），无 quarantine_reason 前缀时拒绝
+    const wrong = clearQuarantine(db, {
+      owner_key: OK, blob_ref: REF, kind: 'main', expectedGen: 0,
+      oldToken: 'WRONG-TOKEN', oldReserveAt: (r as { reserveAt: number }).reserveAt,
+    });
+    expect(wrong.ok).toBe(false);
+    expect(row().quarantine_reason).toBe('future'); // 未清除
     db.exec('BEGIN IMMEDIATE');
-    const restored = clearQuarantine(db, { owner_key: OK, blob_ref: REF, kind: 'main' });
+    const restored = clearQuarantine(db, {
+      owner_key: OK, blob_ref: REF, kind: 'main', expectedGen: 0,
+      oldToken: (r as { reserveToken: string }).reserveToken,
+      oldReserveAt: (r as { reserveAt: number }).reserveAt,
+    });
     db.exec('COMMIT');
     expect(restored.ok).toBe(true);
     if (!restored.ok || restored.reused) throw new Error('unreachable');
     expect(Number(restored.gen)).toBe(1);
     expect(row().quarantine_reason).toBeNull();
+    // 旧代 pending task 已登记
+    const t = db.prepare('SELECT status,gen FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=?').get(OK, REF) as { status: string; gen: number };
+    expect(t.status).toBe('pending');
+    expect(Number(t.gen)).toBe(0);
   });
 
   it('RESERVE_LEASE_SECONDS 为 600（单源常量）', () => {

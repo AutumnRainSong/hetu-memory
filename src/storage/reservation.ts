@@ -298,21 +298,42 @@ export function quarantineReservation(db: Db, a: QuarantineArgs): QuarantineResu
   return Number(res.changes) === 1 ? { ok: true } : { ok: false, error: 'STATE_CONFLICT' };
 }
 
-/** 显式恢复：只能撤旧写权 + 新 gen + 新 token，不得经通用接管洗白 quarantine。 */
-export function clearQuarantine(db: Db, a: { owner_key: string; blob_ref: string; kind: 'main' | 'archive' }): ReserveResult {
+/** 显式恢复：仅当确实处于隔离（quarantine_reason 非空）时，撤旧写权 + 换 gen + 新 token，
+   *  并为旧 gen 同事务登记 pending Cleanup Task。绝不经普通 commit/takeover 洗白 quarantine。 */
+export function clearQuarantine(
+  db: Db,
+  a: { owner_key: string; blob_ref: string; kind: 'main' | 'archive'; expectedGen: number; oldToken: string; oldReserveAt: number }
+): ReserveResult {
   const curr = objectRow(db, a.owner_key, a.blob_ref);
+  // 必须：对象存在、state=WRITING、隔离非空、预期旧 gen/token/at 精确匹配。
   if (!curr || curr.state !== 'WRITING') return { ok: false, error: 'BLOB_BUSY' };
+  if (curr.quarantine_reason === null || curr.quarantine_reason === '') return { ok: false, error: 'BLOB_BUSY' };
+  if (Number(curr.gen) !== Number(a.expectedGen)) return { ok: false, error: 'BLOB_BUSY' };
+  if (curr.reserve_token !== a.oldToken) return { ok: false, error: 'BLOB_BUSY' };
+  if (curr.reserve_at !== a.oldReserveAt) return { ok: false, error: 'BLOB_BUSY' };
 
   const token = newReserveToken();
   const now = Math.floor(Date.now() / 1000);
+  const oldGen = Number(curr.gen);
   const res = db
     .prepare(
       `UPDATE blob_objects
           SET gen=gen+1, reserve_token=?, reserve_at=?, quarantine_reason=NULL, deleted_at=NULL
-        WHERE owner_key=? AND blob_ref=? AND kind=? AND state='WRITING'`
+        WHERE owner_key=? AND blob_ref=? AND kind=? AND state='WRITING'
+          AND gen=? AND reserve_token=? AND reserve_at=?
+          AND quarantine_reason IS NOT NULL`
     )
-    .run(token, now, a.owner_key, a.blob_ref, a.kind);
+    .run(token, now, a.owner_key, a.blob_ref, a.kind, a.expectedGen, a.oldToken, a.oldReserveAt);
   if (Number(res.changes) !== 1) return { ok: false, error: 'BLOB_BUSY' };
+
+  // 旧世代 pending Cleanup Task 同事务登记（旧 commit/旧 proof 永久失效）。
+  db.prepare(
+    `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status,
+        claim_token, claimed_by, claimed_at, created_at, updated_at)
+     VALUES(?,?,?,?, 'pending', NULL, NULL, NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now'),
+            strftime('%Y-%m-%dT%H:%M:%SZ','now'))`
+  ).run(a.owner_key, a.blob_ref, a.kind, oldGen);
+
   const row = objectRow(db, a.owner_key, a.blob_ref);
   return { ok: true, gen: Number(row!.gen), reserveToken: token, reserveAt: now, inserted: false, reused: false };
 }
