@@ -152,12 +152,16 @@ function u8(p: string): string {
 
 export class BlobStore {
   private readonly realRootPath: string;
+  readonly rootAbs: string;
+  readonly realRoot: string;
 
   constructor(private readonly root: string) {
     // B-4：root 真实路径。若不存在则先创建，再 realpath 落盘。
     // 所有 relative()/路径判定基于真实路径，避免 root 自身为符号链接导致的逃逸判定失真。
     mkdirSync(root, { recursive: true });
+    this.rootAbs = root;
     this.realRootPath = realpathSyncCanonical(root);
+    this.realRoot = this.realRootPath;
   }
 
   /** B-1 主区引用：workspaces/<owner-key>/blobs/<hash[0:2]>/<hex>（内容寻址，跨 Revision 去重） */
