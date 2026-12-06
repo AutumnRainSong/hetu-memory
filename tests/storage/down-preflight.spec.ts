@@ -75,4 +75,29 @@ describe('§5.5 · Down 文件系统预检', () => {
     const after = (db.prepare('SELECT COUNT(*) c FROM blob_objects').get() as { c: number }).c;
     expect(after).toBe(before); // 零写入
   });
+
+  it('内置枚举器：无 enumerate 注入时真实扫到 .gN → 拒绝（生产路径 fail-closed）', async () => {
+    mkdirSync(join(root, 'workspaces', OK, 'blobs', 'dd'), { recursive: true });
+    writeFileSync(join(root, 'workspaces', OK, 'blobs', 'dd', 'd'.repeat(64) + '.g2'), 'y');
+    // 不注入 enumerate → 走内置递归枚举（真实目录遍历）
+    const r = await downPreflight({ db, blobs });
+    expect(r.safe).toBe(false);
+    expect((r as { blocks: string[] }).blocks.some(b => /generation/.test(b))).toBe(true);
+  });
+
+  it('内置枚举器：真实扫到 .tmp-* / .del-* 残留 → 拒绝', async () => {
+    mkdirSync(join(root, 'workspaces', OK, 'blobs', 'ee'), { recursive: true });
+    writeFileSync(join(root, 'workspaces', OK, 'blobs', 'ee', 'a.tmp-1'), 'z');
+    writeFileSync(join(root, 'workspaces', OK, 'blobs', 'ee', 'b.del-2-abc'), 'w');
+    const r = await downPreflight({ db, blobs });
+    expect(r.safe).toBe(false);
+    const blocks = (r as { blocks: string[] }).blocks;
+    expect(blocks.some(b => /临时/.test(b))).toBe(true);
+    expect(blocks.some(b => /隔离/.test(b))).toBe(true);
+  });
+
+  it('内置枚举器：干净空 Root（无注入）→ safe（真实遍历可证无残留）', async () => {
+    const r = await downPreflight({ db, blobs });
+    expect(r.safe).toBe(true);
+  });
 });

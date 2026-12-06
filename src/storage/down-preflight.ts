@@ -16,6 +16,9 @@
  *   - symlink / 目录（视为异常，绝不当作可回退普通文件）。
  * 并只把「可归属到当前 DB 中确实不存在 gen>0 使用」的文件判为安全；其余列为阻断项。
  */
+import { readdir } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { join } from 'node:path';
 import type { DatabaseSync } from './sqlite.ts';
 import type { BlobStore } from './blob-store.ts';
 
@@ -33,6 +36,42 @@ export interface DownPreflightInput {
 const isGenerationPath = (name: string): boolean => /\.g\d+$/.test(name);
 const isTempPath = (name: string): boolean => /\.tmp-/.test(name);
 const isDeleteIsolated = (name: string): boolean => /\.del-/.test(name);
+
+/** 内置枚举标记：符号链接/reparse 点不作为普通文件跟随，单独标记为异常阻断。 */
+const SYMLINK_MARKER = '\u0000symlink:';
+
+/**
+ * 内置保守递归枚举器：以 dirent(lstat 语义)遍历 Blob Root，返回普通文件清单；
+ * 符号链接/reparse 点用 `SYMLINK_MARKER` 前缀标记（绝不跟随），目录递归。
+ * 任何 readdir 异常（EACCES/EIO/ENOENT/旧态崩溃）直接抛出，由 downPreflight 捕获后 fail-closed。
+ */
+async function builtinEnumerate(rootAbs: string): Promise<string[]> {
+  const out: string[] = [];
+  const stack: string[] = [rootAbs];
+  while (stack.length > 0) {
+    const dir = stack.pop() as string;
+    let entries: Dirent[];
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code ?? '';
+      const msg = (err as Error)?.message ?? String(err);
+      throw new Error(`readdir(${dir}) ${code} ${msg}`.trim());
+    }
+    for (const e of entries) {
+      const p = join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        out.push(SYMLINK_MARKER + p);
+      } else if (e.isDirectory()) {
+        stack.push(p);
+      } else if (e.isFile()) {
+        out.push(p);
+      }
+      // 其他（socket/fifo/块设备等）保守忽略：不属可回退普通文件，DB 侧与其余阻断兜底。
+    }
+  }
+  return out;
+}
 
 /**
  * 文件系统层 Down 预检。任一 block 存在 → safe=false（拒绝回滚）。
@@ -65,15 +104,23 @@ export async function downPreflight(input: DownPreflightInput): Promise<DownPref
   let deleteIsolated = 0;
   if (blobs) {
     let paths: string[];
-    if (enumerate) {
-      paths = await enumerate(blobs.rootAbs);
-    } else {
-      // 无外部枚举器时，退回用内置保守扫描：若无根路径则视为无 FS 证据 → 安全（但需 DB 侧通过）。
-      paths = [];
+    try {
+      // 优先用注入的维护枚举器；否则退回内置保守枚举（真实目录遍历）。
+      // 两者任一失败（EACCES/EIO/ENOENT/枚举不完整）都必须 fail-closed，绝不把空清单当安全。
+      paths = enumerate ? await enumerate(blobs.rootAbs) : await builtinEnumerate(blobs.rootAbs);
+    } catch (err) {
+      return {
+        safe: false,
+        reason: 'Down 预检中断：Blob Root 无法完整枚举（fail-closed）',
+        blocks: [`文件系统: 枚举失败 ${(err as Error)?.message ?? String(err)}`],
+        scanned: 0,
+      };
     }
     scanned.push(...paths);
     for (const p of paths) {
-      if (isGenerationPath(p)) {
+      if (p.startsWith(SYMLINK_MARKER)) {
+        blocks.push(`文件系统: 非普通文件(符号链接/reparse)阻断 ${p.slice(SYMLINK_MARKER.length)}`);
+      } else if (isGenerationPath(p)) {
         generationFiles += 1;
         // 任何 `.gN` 文件都代表 gen>0 世代，回退到 005（无 gen）无法兑现 → 阻断。
         blocks.push(`文件系统: generation 文件无法回退 ${p}`);
