@@ -68,8 +68,10 @@ Phase A 真实 Migration 005→006 验证全部门禁 PASS 后，按 T1–T7 依
 |---|---|---|
 | Linux 句柄级 no-follow 安全读（openat2/fstat） | PENDING | 本环境仅 Windows，未真实跑 Linux emit/故障注入 |
 | 断电档 / OS 崩溃档 | PENDING | 只承诺进程崩溃档（设计 §9 已立契约） |
-| 文件系统层 Down 预检（残留 `.gN` 枚举） | PENDING | 当前 down 仅 SQL 层安全拒绝；FS 层由维护模式 app 预检 |
-| `reservation` 接线进 `sqlite-provider` 生产 put 路径 | TODO（记录在案） | 不影响既有 418 测试，属于下一步接线 |
+| 文件系统层 Down 预检（残留 `.gN` 枚举） | **已解决（后续提交）** | 本报告撰写时为 PENDING；后经 `8bdcde5`/`cafeb42`/`1f5d924`/`3018263` 补齐内置枚举器 + 规范化根 + unknown/symlink 阻断 |
+| `reservation` 接线进 `sqlite-provider` 生产 put 路径 | **移入 M1-C 设计任务** | `revive()` 已接入；`put()` 首次上传属 M1-C Remember/Persist 前置设计（见 `docs/development/M1-C-DESIGN-PREP.md`），非 P0-A 缺陷 |
+
+> 本报告为 P0-A 早期交付快照；**最新真实状态以 `docs/verification/p0a-delivery/R4-P0A-HANDOFF.md`（唯一持续交接文档）为准**，勿以本报告结论与最新状态相互矛盾的旧占位为准。
 
 ## 6. 结论
 
