@@ -2,11 +2,11 @@
  *
  *  场景（审查方提出）：用「指向 A 的符号链接 root」构造 BlobStore 后，把 root 重新指向 B。
  *  BlobStore 构造时把 realpath(root)=A 落盘为 realRoot（真实存储根），而 down-preflight
- *  此前用 rootAbs（原始传入路径）做枚举 —— 若 root 被重指到 B，会把 B 当作扫描目标，
- *  而实际存储仍在 A → 可能漏扫 A 中的 `.gN`（fail-open）。
+ *  必须用 realRoot（规范化根）扫描，而不是原始 rootAbs —— 否则 root 被重指后会扫到 B、
+ *  漏扫 A 中的 `.gN`（fail-open）。
  *
- *  本用例断言**正确**行为：Down 预检必须检查 BlobStore 实际使用的规范化根（A），
- *  而非原始符号链接路径（被重指后指向 B）。
+ *  两用例在平台不支持 symlink/junction 时显式 `it.runIf` skip（不 return 假通过）；
+ *  Linux CI 会真实执行。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, symlinkSync, unlinkSync } from 'node:fs';
@@ -52,9 +52,10 @@ function symlinkSupported(): boolean {
   }
 }
 
+const qSymlink = symlinkSupported();
+
 describe('P0-A-ROOT · Down 预检使用规范化根（realRoot）而非原始 rootAbs', () => {
-  it('root 符号链接构造后重指 B，预检仍扫描实际存储 A（发现 .gN 并阻断）', async () => {
-    if (!symlinkSupported()) return; // 环境不支持 symlink/junction（Linux CI 覆盖）
+  it.runIf(qSymlink)('root 符号链接构造后重指 B，预检仍扫描实际存储 A（发现 .gN 并阻断）', async () => {
     symlinkSync(A, rootLink, 'junction');
     const blobs = new BlobStore(rootLink); // realRoot = canonical A
 
@@ -76,8 +77,7 @@ describe('P0-A-ROOT · Down 预检使用规范化根（realRoot）而非原始 r
     expect((r as { blocks: string[] }).blocks.some(b => /generation/.test(b))).toBe(true);
   });
 
-  it('root 重指后注入枚举也收到规范化根（realRoot=A，而非 rootAbs 原始路径）', async () => {
-    if (!symlinkSupported()) return;
+  it.runIf(qSymlink)('root 重指后注入枚举也收到规范化根（realRoot=A，而非 rootAbs 原始路径）', async () => {
     symlinkSync(A, rootLink, 'junction');
     const blobs = new BlobStore(rootLink);
     let receivedRoot = '';

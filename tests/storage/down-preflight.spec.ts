@@ -1,6 +1,7 @@
 /** §5.5 · Down 应用层文件系统预检 —— DB + FS 联合安全拒绝（拒绝时零写入）。 */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from '../../src/storage/sqlite.ts';
@@ -110,19 +111,32 @@ describe('§5.5 · Down 文件系统预检', () => {
     expect((r as { blocks: string[] }).blocks.some(b => /枚举失败/.test(b))).toBe(true);
   });
 
-  it('内置枚举器：symlink 条目 → 阻断（绝不跟随）', async () => {
-    // Windows 下创建 symlink 可能需特权/开发者模式；无法创建时跳过（Linux CI 会真实执行）。
+  // 快捷探测：平台是否支持创建文件 symlink。
+  function canCreateFileSymlink(): boolean {
+    try {
+      const dir = join(root, 'workspaces', OK, 'blobs', 'symprobe');
+      mkdirSync(dir, { recursive: true });
+      const tgt = join(dir, 't');
+      const ln = join(dir, 'l');
+      writeFileSync(tgt, 'x');
+      symlinkSync(tgt, ln, 'file');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const qFileSymlink = canCreateFileSymlink();
+  // FIFO 仅在 POSIX 用真实 mkfifo；Windows 显式 `it.skip`（任务要求：不支持的平台明确 skip，不得 return 假通过）。
+  const qMkfifo = process.platform !== 'win32';
+
+  it.runIf(qFileSymlink)('内置枚举器：symlink 条目 → 阻断（绝不跟随）', async () => {
     const dir = join(root, 'workspaces', OK, 'blobs', 'ff');
     mkdirSync(dir, { recursive: true });
     const linkTarget = join(root, 'workspaces', OK, 'blobs', 'ff', 'victim-real');
     writeFileSync(linkTarget, 'real');
     const linkPath = join(root, 'workspaces', OK, 'blobs', 'ff', 'a'.repeat(64));
-    try {
-      symlinkSync(linkTarget, linkPath, 'file');
-    } catch {
-      // 无 symlink 权限的环境（Windows 非开发者模式等）：本用例跳过，Linux CI 覆盖。
-      return;
-    }
+    symlinkSync(linkTarget, linkPath, 'file');
     const r = await downPreflight({ db, blobs });
     expect(r.safe).toBe(false);
     expect((r as { blocks: string[] }).blocks.some(b => /符号链接|reparse/.test(b))).toBe(true);
@@ -138,21 +152,11 @@ describe('§5.5 · Down 文件系统预检', () => {
     expect((r as { blocks: string[] }).blocks.some(b => /未知类型/.test(b))).toBe(true);
   });
 
-  it('FIFO 真实特殊文件（若环境支持）→ builtinEnumerate 标记未知类型并阻断', async () => {
-    // Linux CI 下可用 mkfifo；Windows 无 POSIX FIFO 时跳过，由上面的受控 marker 用例兜底覆盖分支。
+  it.runIf(qMkfifo)('FIFO 真实特殊文件 → builtinEnumerate 标记未知类型并阻断', async () => {
     const dir = join(root, 'workspaces', OK, 'blobs', 'gg');
     mkdirSync(dir, { recursive: true });
     const fifoPath = join(dir, 'named-pipe');
-    let fifoCreated = false;
-    try {
-      const { mkfifoSync } = await import('node:fs');
-      // mkfifoSync 仅存在于 POSIX；Windows 上不存在，会 throw
-      mkfifoSync(fifoPath, 0o600);
-      fifoCreated = true;
-    } catch {
-      fifoCreated = false;
-    }
-    if (!fifoCreated) return; // 环境不支持 FIFO（Windows），Linux CI 覆盖
+    execFileSync('mkfifo', [fifoPath], { stdio: 'ignore' }); // POSIX 真实 FIFO
     const r = await downPreflight({ db, blobs });
     expect(r.safe).toBe(false);
     expect((r as { blocks: string[] }).blocks.some(b => /未知类型/.test(b))).toBe(true);
