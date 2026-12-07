@@ -1,33 +1,41 @@
-# HeTu · M1-C 设计 v3 — D1-D5 补充说明（附录）
-> 与 `M1-C-IMPLEMENTATION-PLAN.md`（主体 v2 + P1 修订）配套，本文独立承载主审本轮 D1–D5 的逐项修订结论。
+# HeTu · M1-C 设计冻结附录（v3.1 · D1-D5 + P1 修订）
 
-## D1 · 最终事务与 Provider 调用关系（拆内层事务）
-- 已并入主文档 §1（D1 拆分 + `_persistCore`）。
-- 关键：`putWithRevision` 的 `withTx` 掉 → 拆出 **`_persistCore`（事务内同步核心）**；对外公开 `StorageTx.persist` 负责校验 + `reserve`(T1) + 写/校验(事务外) + `commitReservation + _persistCore`(T2 单一最终事务)。
-- `registerBlobRef` 归属 `_persistCore`（= T2）。事务时序见主文档 §7。
+> 补充正文 `M1-C-IMPLEMENTATION-PLAN.md`（v3.1）中 D1–D5 与四项 P1 的逐项结论，供主审逐条核对。
+> 基线：正文 v3.1（提交将记录 SHA）。
 
-## D2 · WRITING 超时接管与崩溃恢复
-- 已并入主文档 §2 状态机 + 现有/新增能力表。
-- 现有：`takeoverReservation` 存在无生产调用；`reconcileBlobs` 只跑 cleanup 不扫 WRITING。
-- M1-C 新增：`reconcileBlobsReservations()`（发现过期 WRITING → takeover），幂等（`changes===1` 防重复推进）。
+## D1 · 最终事务失败回滚
+- 已并入正文 §1。关键：`_persistCore` 对非成功抛 `TxAbort`，By withTx 的 catch 触发 ROLLBACK。
+- 提交前重跑 owner/agent/project/sensitivity/capability/边端点权限（防 Reserve 后撤销 TOCTOU）。
+- **不改 `withTx`**：既避免影响 minimize/purge 既有「返回 {ok:false} 仍提交」语义，也保证其他调用方不受扰。
 
-## D3 · ACTIVE 复用的真实世代定位
-- 已并入主文档 §6（D3）。关键：复用定位用 DB 实际 `realGen`（非 0），校验 kind/hash/文件 + `readVerified`；不一致 → 隔离/新 gen 重建，fail-closed 不覆盖。
+## D2 · 旧 Writer 延迟写入 + Cleanup 竞态
+- 正文 §2 全时序：A 迟到写 gen0 → 物理枚举发现 → orphan task → unlink → done；gen1 与内存完好。
+- 保证：旧 Writer 无法提交新代（gen/token 失效）；无法破坏新代（gen0 物理分离）；Cleanup 后迟到文件仍可发现（物理对账）；收敛（幂等 unlink）。
+- 测试 `delayed-old-writer-after-cleanup`（非仅 commit 失败）。
 
-## D4 · BM25 可见语料统计隔离
-- 已并入主文档 §3.7b。N/df/avgdl 均基于 `V(auth)`（每查询可见文档集）；评分隔离 + 跨 owner/agent/project 测试。
+## D3 · ACTIVE 损坏修复状态机
+- 正文 §3 状态表 + 修复状态机：默认 fail-closed → **freezeActiveObject + 告警** → 人工/维护修复；不自动重建。
+- **代码边界（交叉审确认）**：现有 `quarantineReservation` 只匹配 `state='WRITING'`（reservation.ts:294-299），够不到损坏 ACTIVE；`reserveGeneration` ACTIVE 分支不查 quarantine（reservation.ts:98-102）。故 M1-C 必须先：
+  (a) 新增 ACTIVE 冻结原语（或扩展 quarantine 允许 ACTIVE）；
+  (b) ACTIVE 复用对 quarantine fail-closed（`AND quarantine_reason IS NULL`）。
+- 并发竞争：freezeActiveObject 冻结让 reusable/commit/takeover 均拒，防并发误复用损坏文件。
 
-## D5 · Token 撤销与密钥生命周期
-- 已并入主文档 §4（D5 表）。最小：exp + jti 撤销 + agent 禁用即时拒；密钥 kid 环预留。多实例共享 DB 撤销表。
+## D4 · BM25 可见集合与快照
+- 正文 §4：单快照、V(auth) 含权限+scope、dl=Σtf、未就绪索引不入候选、Minimize/Revive/Purge 同步更新索引；合法 SQL(CTE `visible` JOIN `search_terms`)。
+- **NULL 陷阱修正**：`sensitivity<=max` 必须 NULL-safe——`(so.value IS NULL OR so.value<=:max)`，否则无 overlay 节点被误排排除。
+- Remember 成功 ⇒ Recall 立即可见（M1-C 同步索引）。
 
-## 存在其他一致性问题？（一次性列出）
-当前设计审阅未发现额外 P0/P1 级数据丢失/越权/事务不一致问题。以下为 P2/P3（登记 Backlog，不阻断本设计）：
-- P2：BM25 中文分词（单字/二元组为降级方案）—— M1-C 可接受，M4 前改进。
-- P2：撤销表无 TTL 清理（只增）—— 完整初版加时间戳/TTL。
-- P3：密钥环宽限期长度配置化。
+## D5 · Token 最终约束
+- 正文 §5：算法白名单、iss/aud/exp/iat/nbf、kid 白环、agent 禁用+jti 撤销**每次调用实时生效**（recall/persist 入口 verify()）；`token_revocation`/`agent_disabled` 表在 **D1 前新迁移**落库；多版本轮换为完整初版。
 
-## 故障场景→测试矩阵（主文档 §7 + 此处归纳）
-见主文档「附加故障场景→测试矩阵」。
+## 其他（一次列出）
+P2/P3 backlog（不阻断）：
+- P2：中文分词降级；撤销表无 TTL。
+- P3：密钥宽限配置化、索引后台批处理。
+无额外 P0/P1 新增数据/越权/一致性问题。
+
+## 故障→测试矩阵摘要
+见正文 §8（注入矩阵：finalTx 失败 / CAS / BLOB_BUSY / 权限撤销 / 迟到写入 / ACTIVE 损坏 / BM25 隔离 / 并发索引）。
 
 ## 工作包依赖
-主文档 §7 顺序不变：W5 → W6 → W1 → W3 → W2 → W4 → W8 → W9 → W10。
+W5 → W6 → W1 → W3 → W2 → W4 → W8 → W9 → W10（正文 §9）。
