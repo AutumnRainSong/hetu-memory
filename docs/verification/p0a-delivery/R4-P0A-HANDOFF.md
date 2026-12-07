@@ -105,12 +105,11 @@
 
 ## 6. 下一位员工的明确行动
 
-1. **第一步**：`git fetch origin --prune` → `git log -1 origin/r4/employee1-continuation`，核对是否超过本文件 §1 HEAD（`3018263`），以远端为准。
-2. **P0-A 已退出**：无未解决 P0 阻断；剩余 P1/P2 已登记。**状态 = `P0-A IMPLEMENTATION COMPLETE — READY FOR NEXT MILESTONE`**。
-3. **复核 `3018263` 的 CI**：见 run 结果后把 §4 CI 行更新为 VERIFIED（若双平台 success）。
-4. **下一里程碑 = M1-C**（Remember → Persist → Recall 业务闭环 + 权限执行链），但**仅限设计准备，禁启动业务代码**（R4 执行计划 §七边界）。设计准备见 `docs/development/M1-C-DESIGN-PREP.md`。
-5. **不得重复**：Migration 006 / Reservation 生命周期 / Scanner fail-closed / Down DB+FS 阻断 / BlobStore no-replace + 安全句柄 / RegisterBlobRef gen 单源。
-6. **不得擅自改变**：唯一键四字段语义、gen 单源、单行 gen + gen-changing takeover、Migration 006 DDL。
+1. **第一步**：`git fetch origin --prune` → `git log -1 origin/r4/employee1-continuation`，核对是否超过本文件 §1 HEAD（应以远端为准）。
+2. **R4 冻结**：独立架构复核已给 `PASS WITH DEFERRED ITEMS`（待最终签署）；R4 HEAD 停在 `4f029da`，**不扩大基础设施整改、不合并 main**。
+3. **M1-C 设计就绪**：设计实施计划见 `docs/development/M1-C-IMPLEMENTATION-PLAN.md`（工作包 W5→W10、`persist` 事务语义、权限链、E2E 验收、M2–M4 兼容性）。**在 R4 正式合并前不启动生产业务代码**。
+4. **不得重复**：Migration 006 / Reservation 生命周期 / Scanner fail-closed / Down DB+FS 阻断 / BlobStore no-replace + 安全句柄 / RegisterBlobRef gen 单源。
+5. **不得擅自改变**：唯一键四字段语义、gen 单源、单行 gen + gen-changing takeover、Migration 006 DDL、`isVisible` 权限规则。
 
 ---
 
