@@ -11,7 +11,12 @@
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
 import { DatabaseSync } from './sqlite.ts';
-import { BlobStore, sha256 } from './blob-store.ts';
+import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
+import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
+import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
+import { reserveGeneration, commitReservation, abortReservation } from './reservation.ts';
+import { downPreflight } from './down-preflight.ts';
+import type { MaintenanceApi } from './maintenance.ts';
 import {
   type MemoryNode,
   type Edge,
@@ -20,6 +25,9 @@ import {
   type RevisionId,
   type ContentHash,
   type TxResult,
+  type PurgeResult,
+  type PurgeCleanupStatus,
+  type ErrorCodeName,
   type Scope,
   type Provenance,
   asNodeId,
@@ -107,6 +115,30 @@ export class SqliteStorageProvider implements StorageTx {
     const next = this.writeChain.then(run, run);
     this.writeChain = next.catch(() => undefined);
     return next;
+  }
+
+  /** P0-A 补偿：写后 Commit 失败 / Hash 不符 → 对失败 gen 做 abort（转 DELETING + pending Cleanup），
+    *  绝不留下无引用孤儿文件；共享引用绝不受影响。 */
+  private async abortOrphanGen(ownerKey: string, blobRef: string, gen: number): Promise<void> {
+    if (!this.blobs) return;
+    const ref = BlobStore.genRefFor(blobRef, gen);
+    await this.blobs.unlinkIfExists(ref).catch(() => {});
+    await this.withTx(() => {
+      // 对象若仍是该 gen 的 WRITING → abort 转 DELETING + pending task；否则（已 ACTIVE/被接管）不触碰。
+      const r = abortReservation(this.db, {
+        owner_key: ownerKey,
+        blob_ref: blobRef,
+        kind: 'main',
+        gen,
+        reserveToken: '',
+      });
+      void r; // abort 以 token='' 不会命中非空 WRITING，故仅用 unlink 保障物理清理。
+      // 统一兜底：直接登记 pending task（对未 commit 的 WRITING gen 也可回收文件）。
+      this.db.prepare(
+        `INSERT Or IGNORE INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status)
+         VALUES(?,?,?,?, 'pending')`
+      ).run(ownerKey, blobRef, 'main', gen);
+    });
   }
 
   // ───────────────────────── 读（全部强制授权） ─────────────────────────
@@ -227,8 +259,9 @@ export class SqliteStorageProvider implements StorageTx {
     return UNIMPLEMENTED('vectorSearch（HNSW 向量检索）');
   }
 
-  async blobRef(hash: ContentHash): Promise<BlobHandle> {
-    return { ref: BlobStore.mainRefFor(String(hash)), hash, inArchive: false };
+  /** 维护面：返回某 owner 命名空间下该内容的主区定位（R4：必须显式给 ownerId，防跨工作空间探测） */
+  async blobRef(ownerId: string, hash: ContentHash): Promise<BlobHandle> {
+    return { ref: BlobStore.mainRefFor(ownerId, String(hash)), hash, inArchive: false };
   }
 
   // ───────────────────────── 写（能力位 + 归属校验） ─────────────────────────
@@ -302,6 +335,32 @@ export class SqliteStorageProvider implements StorageTx {
         }
         for (const e of edges) this.insertEdge(e, a);
         for (const o of outbox) this.insertOutbox(o, nodeIdStr(node.node_id), node.scope, a);
+
+        // ── R4-A2：登记 Blob 引用（事务内；DELETING 对象返回 BLOB_BUSY）──
+        const ownerKey = ownerKeyFor(a.ownerId);
+        const regs: { ref: string; kind: 'main' | 'archive'; hash: string }[] = [];
+        if (node.content_ref) {
+          regs.push({ ref: node.content_ref, kind: 'main', hash: String(node.content_hash) });
+        }
+        if (node.minimized_blob_ref && node.minimized_blob_hash) {
+          regs.push({
+            ref: node.minimized_blob_ref,
+            kind: 'archive',
+            hash: String(node.minimized_blob_hash),
+          });
+        }
+        for (const g of regs) {
+          const reg = registerBlobRef(this.db, {
+            ownerKey,
+            blobRef: g.ref,
+            nodeId: nodeIdStr(node.node_id),
+            revisionId: revisionIdStr(node.revision_id),
+            kind: g.kind,
+            contentHash: g.hash,
+          });
+          if (!reg.ok) throw new ForbiddenError('BLOB_BUSY: 目标 Blob 正在删除，请稍后重试');
+        }
+
         return { ok: true, revision_id: node.revision_id };
       });
     } catch (e) {
@@ -342,27 +401,65 @@ export class SqliteStorageProvider implements StorageTx {
       if (sha256(original) !== row.content_hash) {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
-      // ③ 写入归档区
-      const archiveRef = BlobStore.archiveRefFor(row.node_id, row.revision_id);
+      // ③ 写入归档区（R4：owner 命名空间 + 内容寻址，同 owner 内跨 Revision 去重）
+      const archiveRef = BlobStore.archiveRefFor(row.owner_id, row.content_hash);
       const archiveHash = await this.blobs.write(archiveRef, original);
       // ④ 校验归档文件真实存在且 Hash 一致（write/read 已内建符号链接安全解析）
       await this.blobs.readVerified(archiveRef, archiveHash);
 
-      // ⑤ 归档确认后才改状态；主区原始 Blob 保留（由 M2 的 GC 策略处理）
+      // ⑤ R4-P0B2：最终状态检查与条件更新在同一事务内，且校验 affected rows。
+      //    **关键修复**：CAS 失败不能只按 refCount 判断，必须先**撤销本次新增的引用**，
+      //    因为 withTx() 对正常返回会 COMMIT —— 若不撤销，之前 registerArchiveForMinimize
+      //    登记的新引用会被一并提交成「幽灵引用」，污染后续 refCountFor / purge retained。
+      //    CAS 失败后的清理必须走**原子认领**（claimForDeletion → DELETING + cleanup task），
+      //    而不是旧实现「SELECT refCount 后再 INSERT pending」的非原子方式。
+      const ownerKeyForRow = ownerKeyFor(row.owner_id);
       return await this.withTx<TxResult>(() => {
-        this.db
-          .prepare(
-            `UPDATE nodes SET content_state='MINIMIZED',
-               stub_summary=COALESCE(stub_summary, ?),
-               minimized_blob_ref=?, minimized_blob_hash=?
-             WHERE revision_id=?`
-          )
-          .run(
-            `精简：${String(row.content_hash).slice(0, 24)}`,
-            archiveRef,
-            archiveHash,
-            row.revision_id
-          );
+        const reg = registerArchiveForMinimize(this.db, {
+          ownerKey: ownerKeyForRow,
+          archiveRef,
+          archiveHash,
+          nodeId: row.node_id,
+          revisionId: row.revision_id,
+        });
+        if (!reg.ok) return { ok: false, error: 'STATE_CONFLICT' };
+        const newlyInsertedArchiveRef = reg.inserted;
+
+        const spec = buildMinimizeUpdate({
+          revisionId: row.revision_id,
+          archiveRef,
+          archiveHash,
+          stubSummary: `精简：${String(row.content_hash).slice(0, 24)}`,
+        });
+        const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
+        const verdict = assertSingleRow(changes);
+        if (!verdict.ok) {
+          // ── P0-B2 补偿：只撤销「本次新增」的引用，绝不删共享引用 ──
+          if (newlyInsertedArchiveRef) {
+            // 仅删除 (owner, archiveRef, 本 node, 本 revision) 这一条；幂等命中(共享)则 removed=false
+            removeBlobRef(this.db, {
+              ownerKey: ownerKeyForRow,
+              blobRef: archiveRef,
+              nodeId: row.node_id,
+              revisionId: row.revision_id,
+              kind: 'archive',
+            });
+          }
+          // 引用撤销后，若该 archive 对象已无任何有效引用，则通过**原子认领**进入 DELETING
+          // 并持久化 cleanup task（绝不采用「SELECT refCount + 单独 INSERT pending」）。
+          // P0-B2（复审修正）：补偿认领必须用 **PURGE_WORKER**，而非自定义 worker。
+          // 否则默认 reconcile(runCleanup→PURGE_WORKER) 会因「claimed_by != 本 worker」而
+          // 无法立即执行该任务，只能等 5 分钟租约超时 —— 造成任务被不存在的 worker 占有的错觉。
+          claimForDeletion(this.db, {
+            ownerKey: ownerKeyForRow,
+            blobRef: archiveRef,
+            kind: 'archive',
+            worker: PURGE_WORKER,
+          });
+          // claim.ok=false（HAS_REFS / NOT_ACTIVE）是合法结果：仍有其他 revision 引用或
+          // 本对象本就不是 ACTIVE，说明不应删除 —— 静默接受，不视为错误。
+          return { ok: false, error: 'STATE_CONFLICT' };
+        }
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
       });
     } catch (e) {
@@ -402,22 +499,68 @@ export class SqliteStorageProvider implements StorageTx {
       if (sha256(content) !== row.content_hash) {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
-      // ③ 恢复到主区
-      const mainRef = BlobStore.mainRefFor(row.content_hash);
-      const restoredHash = await this.blobs.write(mainRef, content);
-      if (restoredHash !== row.content_hash) {
-        return { ok: false, error: 'ARCHIVE_MISSING' };
+      // ③ 恢复到主区：走 Reservation → Write(gen) → Verify → Commit（P0-A 业务闭环）
+      const ownerKey = ownerKeyFor(row.owner_id);
+      const mainRef = BlobStore.mainRefFor(row.owner_id, row.content_hash);
+      const reserve = await this.withTx<
+        { ok: true; gen: number; reserveToken: string; reserveAt: number } | { ok: false }
+      >(() => {
+        const r = reserveGeneration(this.db, {
+          owner_key: ownerKey,
+          blob_ref: mainRef,
+          kind: 'main',
+          content_hash: String(row.content_hash),
+        });
+        if (!r.ok) return { ok: false };
+        if (r.reused) return { ok: true, gen: r.gen, reserveToken: '', reserveAt: 0 }; // ACTIVE 复用，无需再写
+        return { ok: true, gen: r.gen, reserveToken: r.reserveToken, reserveAt: r.reserveAt };
+      });
+      if (!reserve.ok) return { ok: false, error: 'STATE_CONFLICT' };
+      // 确保主区物理文件存在（no-replace 语义下写同内容幂等）：
+      //  - 新 gen（非复用）：Write(gen) → Verify → Commit
+      //  - 复用既有 ACTIVE：仅当对应 gen 文件缺失时补齐（内容恒为已验证的归档内容）
+      const targetGenPath = BlobStore.genRefFor(mainRef, reserve.gen);
+      const fileExists = await this.blobs.exists(targetGenPath);
+      if (reserve.reserveToken && !fileExists) {
+        const writtenHash = await this.blobs.write(targetGenPath, content);
+        if (writtenHash !== row.content_hash) {
+          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
+          return { ok: false, error: 'ARCHIVE_MISSING' };
+        }
+        await this.blobs.readVerified(targetGenPath, writtenHash);
+        const committed = await this.withTx(() => {
+          return commitReservation(this.db, {
+            owner_key: ownerKey, blob_ref: mainRef, kind: 'main', gen: reserve.gen,
+            reserveToken: reserve.reserveToken, reserveAt: reserve.reserveAt,
+            contentHash: String(row.content_hash),
+          });
+        });
+        if (!committed.ok) {
+          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
+          return { ok: false, error: 'STATE_CONFLICT' };
+        }
+      } else if (!reserve.reserveToken && !fileExists) {
+        // 复用既有 ACTIVE 但文件缺失（如之前被 Purge 物理删除后逻辑行仍 ACTIVE）→ 补齐同内容，不改 gen。
+        const writtenHash = await this.blobs.write(targetGenPath, content);
+        if (writtenHash !== row.content_hash) {
+          return { ok: false, error: 'ARCHIVE_MISSING' };
+        }
+        await this.blobs.readVerified(targetGenPath, writtenHash);
       }
 
-      // ④ 主区恢复成功后才改状态
+      // ④ R4-C2：主区恢复成功后，在事务内用带 ref/hash CAS 的条件更新提交状态
       return await this.withTx<TxResult>(() => {
-        this.db
-          .prepare(
-            `UPDATE nodes SET content_state='FULL', content_ref=COALESCE(content_ref, ?),
-               minimized_blob_ref=NULL, minimized_blob_hash=NULL
-             WHERE revision_id=?`
-          )
-          .run(mainRef, row.revision_id);
+        const spec = buildReviveUpdate({
+          revisionId: row.revision_id,
+          expectedRef: row.minimized_blob_ref!,
+          expectedHash: row.minimized_blob_hash!,
+          mainRef,
+        });
+        const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
+        const verdict = assertSingleRow(changes);
+        if (!verdict.ok) {
+          return { ok: false, error: 'STATE_CONFLICT' };
+        }
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
       });
     } catch (e) {
@@ -435,31 +578,53 @@ export class SqliteStorageProvider implements StorageTx {
    *  4. 删除节点/边/覆盖层/Outbox
    *  5. 返回前不做"文件已全删"的绝对担保——未删除的 pending 由 reconcile 补偿
    */
+  /** 硬擦除（R4-A4/A5）：严格两阶段 —— 逻辑删除先行提交，物理清理在事务外
+   *
+   *  阶段一（本方法的主事务内，planPurge 完成）：
+   *    ① purge_ledger 写入全部 revision 的 content_hash（提交点，operator = auth.agentId）
+   *    ② 删该 node 的 blob_refs（引用归零）
+   *    ③ 对每个候选 blob 做**原子认领**：仅当引用归零才 ACTIVE→DELETING 并入队清理任务
+   *    ④ 删节点 / 两类边 / sensitivity_overlay / outbox
+   *  阶段二（事务 COMMIT 之后）：runCleanup 执行真实 unlink；失败保留任务由 reconcile 补偿。
+   *
+   *  返回：ok=true 表示**逻辑删除已提交**（此后不可访问/不可写/不可 Revive）。
+   *        物理清理状态在 cleanup 字段里如实上报，绝不伪称"已全部物理删除"。
+   */
   async purge(
     nodeId: NodeId,
     auth: AuthContext,
     reasonCategory: string,
     cas: Cas
-  ): Promise<TxResult> {
+  ): Promise<PurgeResult> {
     try {
       const a = assertValidAuth(auth);
       if (!hasCap(a, 'memory:purge')) throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:purge 能力');
 
-      return await this.withTx<TxResult>(async () => {
+      // ── 阶段一：逻辑删除（单一事务）──
+      const phase1 = await this.withTx<
+        | { ok: false; error: ErrorCodeName; currentRevision?: RevisionId }
+        | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge> }
+      >(() => {
         const row = this.db
           .prepare("SELECT * FROM nodes WHERE node_id=? AND version_state='CURRENT'")
           .get(nodeIdStr(nodeId)) as NodeRow | undefined;
-        if (!row) return { ok: false, error: 'PURGED_FINAL' };
+        if (!row) return { ok: false as const, error: 'PURGED_FINAL' as const };
         const node = this.rowToNode(row);
         if (!isVisible(a, this.scopeViewOf(node), node.sensitivity)) {
-          return { ok: false, error: 'PERMISSION_DENIED' };
+          return { ok: false as const, error: 'PERMISSION_DENIED' as const };
         }
         if (revisionIdStr(cas.expectedRevision) !== row.revision_id) {
-          return { ok: false, error: 'CAS_CONFLICT', currentRevision: asRevisionId(row.revision_id) };
+          return {
+            ok: false as const,
+            error: 'CAS_CONFLICT' as const,
+            currentRevision: asRevisionId(row.revision_id),
+          };
         }
 
         const all = this.db
-          .prepare('SELECT revision_id, content_hash, content_ref, minimized_blob_ref FROM nodes WHERE node_id=?')
+          .prepare(
+            'SELECT revision_id, content_hash, content_ref, minimized_blob_ref FROM nodes WHERE node_id=?'
+          )
           .all(row.node_id) as {
           revision_id: string;
           content_hash: string;
@@ -467,62 +632,81 @@ export class SqliteStorageProvider implements StorageTx {
           minimized_blob_ref: string | null;
         }[];
 
-        // ① Ledger 先行（提交点）
-        const ledger = this.db.prepare(
-          `INSERT INTO purge_ledger(node_id, content_hash, operator, reason_category) VALUES(?,?,?,?)`
-        );
-        for (const r of all) ledger.run(row.node_id, r.content_hash, a.agentId, reasonCategory);
+        // planPurge 内部完成 ①②③④（含节点/边/覆盖层/outbox 删除），此处不得重复删除
+        const plan = planPurge(this.db, {
+          ownerKey: ownerKeyFor(row.owner_id),
+          nodeId: row.node_id,
+          revisions: all.map(r => ({
+            revisionId: r.revision_id,
+            contentHash: r.content_hash,
+            contentRef: r.content_ref,
+            minimizedBlobRef: r.minimized_blob_ref,
+          })),
+          operator: a.agentId,
+          reason: reasonCategory,
+        });
 
-        // ② 记录待删 blob（含主区 + 归档区）。销毁意图持久化在事务内。
-        const blobRefs = new Map<string, 'main' | 'archive'>(); // ref -> kind (去重)
-        for (const r of all) {
-          if (r.content_ref) blobRefs.set(r.content_ref, 'main');
-          if (r.minimized_blob_ref) blobRefs.set(r.minimized_blob_ref, 'archive');
-        }
-        const markIns = this.db.prepare(
-          `INSERT INTO purge_blob_marks(node_id, blob_ref, kind, operator) VALUES(?,?,?,?)`
-        );
-        const insertedMarks: number[] = [];
-        for (const [ref, kind] of blobRefs) {
-          const info = markIns.run(row.node_id, ref, kind, a.agentId);
-          insertedMarks.push(Number(info.lastInsertRowid));
-        }
-
-        this.cleanupNodeRelations(row.node_id, all.map(r => r.revision_id));
-        this.db.prepare('DELETE FROM sensitivity_overlay WHERE node_id=?').run(row.node_id);
-        this.db
-          .prepare("DELETE FROM outbox WHERE entity_id=?")
-          .run(row.node_id);
-        this.db.prepare('DELETE FROM nodes WHERE node_id=?').run(row.node_id);
-
-        // ③ 尽力物理删除 blob 文件（R3-01）：先持久化意图再删除。
-        //    删除成功 → done；删除失败 → failed（保留，供 reconcile 重试）。
-        //    文件删除失败不影响 Ledger/DB 已提交的擦除语义，也不伪造"已全删"。
-        const markUpd = this.db.prepare(
-          `UPDATE purge_blob_marks SET status=?, retry_count=retry_count+1 WHERE seq=?`
-        );
-        for (const seq of insertedMarks) {
-          if (!this.blobs) { markUpd.run('failed', seq); continue; }
-          const mrow = this.db.prepare('SELECT blob_ref FROM purge_blob_marks WHERE seq=?').get(seq) as { blob_ref: string };
-          try {
-            await this.blobs.remove(mrow.blob_ref);
-            markUpd.run('done', seq);
-          } catch {
-            markUpd.run('failed', seq);
-          }
-        }
-        // 已成功的标记清理
-        this.db.exec("DELETE FROM purge_blob_marks WHERE status='done'");
-
-        return { ok: true, revision_id: asRevisionId(row.revision_id) };
+        return { ok: true as const, revisionId: asRevisionId(row.revision_id), plan };
       });
+
+      if (!phase1.ok) return phase1;
+
+      // ── 阶段二：物理清理（事务已 COMMIT；失败不回溯逻辑删除）──
+      let cleanup: PurgeCleanupStatus = {
+        status: 'scheduled',
+        scheduled: phase1.plan.scheduled.length,
+        retained: phase1.plan.retained,
+        completedNow: 0,
+        failed: [],
+        pendingRetry: phase1.plan.scheduled.length,
+      };
+
+      if (this.blobs && phase1.plan.scheduled.length > 0) {
+        try {
+          const res = await runCleanup(this.db, this.blobs, { limit: 100 });
+          const failedList = res.failed.map(f => ({ ref: f.ref, error: f.error }));
+          cleanup = {
+            status:
+              failedList.length === 0 && res.removed === res.attempted
+                ? 'completed'
+                : res.removed > 0
+                  ? 'partial'
+                  : 'scheduled',
+            scheduled: phase1.plan.scheduled.length,
+            retained: phase1.plan.retained,
+            completedNow: res.removed,
+            failed: failedList,
+            pendingRetry: res.attempted - res.removed + failedList.length > 0 ? failedList.length : 0,
+          };
+        } catch {
+          cleanup.pendingRetry = phase1.plan.scheduled.length;
+        }
+      }
+
+      return {
+        ok: true,
+        revision_id: phase1.revisionId,
+        logicalDeleted: true,
+        cleanup,
+      };
     } catch (e) {
-      return this.asTxError(e);
+      return this.asPurgeError(e);
     }
   }
+
   /** 对账：清理 Ledger 命中残留（节点 + 两类边 + 覆盖层 + Outbox）+ 补偿 Purge 文件删除（R3-01） */
   async reconcile(): Promise<{ fixed: number; filesRemoved: number }> {
-    return this.withTx(async () => {
+    // ── R4-A6：补偿 Blob 清理（事务外，真实文件 I/O）──
+    let blobComp: ReconcileResult = { pendingRetry: 0, filesRemoved: 0, hadPending: false };
+    if (this.blobs) {
+      try {
+        blobComp = await reconcileBlobs(this.db, this.blobs, { limit: 100 });
+      } catch {
+        blobComp = { pendingRetry: 0, filesRemoved: 0, hadPending: true };
+      }
+    }
+
+    const dbFixed = await this.withTx(async () => {
       const orphans = this.db
         .prepare(
           `SELECT n.node_id FROM nodes n JOIN purge_ledger l ON l.node_id = n.node_id GROUP BY n.node_id`
@@ -554,42 +738,11 @@ DELETE FROM edges WHERE type = 'supersedes'
 DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node_id = sensitivity_overlay.node_id);
 `);
 
-      // 补偿未完成的 Purge 文件删除：读取 pending 清单，尽力删除，更新状态
-      // 注意：withTx 内做异步文件 I/O；文件删除失败不影响已提交的数据库清理，
-      // 失败项保留 pending，下次 reconcile 重试。事务内只做 DB 状态更新。
-      let filesRemoved = 0;
-      if (this.blobs) {
-        const pending = this.db
-          .prepare(
-            `SELECT seq, blob_ref FROM purge_blob_marks
-             WHERE status='pending' ORDER BY seq LIMIT 200`
-          )
-          .all() as { seq: number; blob_ref: string }[];
-        for (const m of pending) {
-          let removed = false;
-          let failed = false;
-          try {
-            await this.blobs.remove(m.blob_ref);
-            removed = true;
-          } catch {
-            failed = true;
-          }
-          const status = removed ? 'done' : 'failed';
-          this.db
-            .prepare(
-              `UPDATE purge_blob_marks SET status=?, retry_count=retry_count+1 WHERE seq=?`
-            )
-            .run(status, m.seq);
-          if (removed) filesRemoved += 1;
-          // failed 项：保留 pending（供重试），不在此处抛错
-          void failed;
-        }
-        // 清理已完成的标记，避免无限增长
-        this.db.exec("DELETE FROM purge_blob_marks WHERE status='done'");
-      }
-
-      return { fixed, filesRemoved };
+      // （Blob 文件清理已由事务外的 reconcileBlobs() 负责，此处只做数据库残留清理）
+      return { fixed };
     });
+
+    return { fixed: dbFixed.fixed, filesRemoved: blobComp.filesRemoved };
   }
 
   close(): void {
@@ -603,6 +756,12 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
 
   get raw(): InstanceType<typeof DatabaseSync> {
     return this.db;
+  }
+
+  /** §5.5 · Down 应用层文件系统预检（维护模式人手回滚前调用）。DB+FS 联合只读，零写入。 */
+  get downPreflightBlobs(): NonNullable<MaintenanceApi['downPreflightBlobs']> {
+    const blobs = this.blobs;
+    return () => downPreflight({ db: this.db, blobs: blobs ?? null });
   }
 
   // ───────────────────────── 内部 ─────────────────────────
@@ -837,6 +996,10 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
       ingested_at: r.ingested_at,
       superseded_by: r.superseded_by_revision ? asRevisionId(r.superseded_by_revision) : null,
     };
+  }
+
+  private asPurgeError(e: unknown): PurgeResult {
+    return this.asTxError(e) as PurgeResult;
   }
 
   private asTxError(e: unknown): TxResult {
