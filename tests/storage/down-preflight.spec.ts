@@ -127,4 +127,34 @@ describe('§5.5 · Down 文件系统预检', () => {
     expect(r.safe).toBe(false);
     expect((r as { blocks: string[] }).blocks.some(b => /符号链接|reparse/.test(b))).toBe(true);
   });
+
+  it('UNKNOWN_MARKER 分支：受控枚举结果含未知类型 marker → 阻断（fail-closed）', async () => {
+    // 直接以受控内部枚举结果注入「未知类型条目」，验证 UNKNOWN_MARKER 前置分支会 fail-closed。
+    const r = await downPreflight({
+      db, blobs,
+      enumerate: async () => ['\u0000unknown:/fake/socket-or-fifo'],
+    });
+    expect(r.safe).toBe(false);
+    expect((r as { blocks: string[] }).blocks.some(b => /未知类型/.test(b))).toBe(true);
+  });
+
+  it('FIFO 真实特殊文件（若环境支持）→ builtinEnumerate 标记未知类型并阻断', async () => {
+    // Linux CI 下可用 mkfifo；Windows 无 POSIX FIFO 时跳过，由上面的受控 marker 用例兜底覆盖分支。
+    const dir = join(root, 'workspaces', OK, 'blobs', 'gg');
+    mkdirSync(dir, { recursive: true });
+    const fifoPath = join(dir, 'named-pipe');
+    let fifoCreated = false;
+    try {
+      const { mkfifoSync } = await import('node:fs');
+      // mkfifoSync 仅存在于 POSIX；Windows 上不存在，会 throw
+      mkfifoSync(fifoPath, 0o600);
+      fifoCreated = true;
+    } catch {
+      fifoCreated = false;
+    }
+    if (!fifoCreated) return; // 环境不支持 FIFO（Windows），Linux CI 覆盖
+    const r = await downPreflight({ db, blobs });
+    expect(r.safe).toBe(false);
+    expect((r as { blocks: string[] }).blocks.some(b => /未知类型/.test(b))).toBe(true);
+  });
 });

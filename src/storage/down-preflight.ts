@@ -112,7 +112,9 @@ export async function downPreflight(input: DownPreflightInput): Promise<DownPref
     try {
       // 优先用注入的维护枚举器；否则退回内置保守枚举（真实目录遍历）。
       // 两者任一失败（EACCES/EIO/ENOENT/枚举不完整）都必须 fail-closed，绝不把空清单当安全。
-      paths = enumerate ? await enumerate(blobs.rootAbs) : await builtinEnumerate(blobs.rootAbs);
+      // 关键：必须以 BlobStore 实际存储的规范化根 realRoot（构造时 realpath 落盘）为扫描根，
+      // 绝不使用原始传入的 rootAbs —— root 若为符号链接且构造后被重指，rootAbs 会指向错误目标。
+      paths = enumerate ? await enumerate(blobs.realRoot) : await builtinEnumerate(blobs.realRoot);
     } catch (err) {
       return {
         safe: false,
