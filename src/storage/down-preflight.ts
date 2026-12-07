@@ -39,6 +39,9 @@ const isDeleteIsolated = (name: string): boolean => /\.del-/.test(name);
 
 /** 内置枚举标记：符号链接/reparse 点不作为普通文件跟随，单独标记为异常阻断。 */
 const SYMLINK_MARKER = '\u0000symlink:';
+/** 内置枚举标记：非普通文件/非目录/非 symlink 的条目（socket/fifo/块设备/字符设备等），
+   *  属「未知类型」，按模块契约「任何未知状态都拒绝 Down」必须 fail-closed，不得静默忽略。 */
+const UNKNOWN_MARKER = '\u0000unknown:';
 
 /**
  * 内置保守递归枚举器：以 dirent(lstat 语义)遍历 Blob Root，返回普通文件清单；
@@ -66,8 +69,10 @@ async function builtinEnumerate(rootAbs: string): Promise<string[]> {
         stack.push(p);
       } else if (e.isFile()) {
         out.push(p);
+      } else {
+        // socket / fifo / 块设备 / 字符设备等未知类型：标记阻断，绝不静默忽略（fail-closed）。
+        out.push(UNKNOWN_MARKER + p);
       }
-      // 其他（socket/fifo/块设备等）保守忽略：不属可回退普通文件，DB 侧与其余阻断兜底。
     }
   }
   return out;
@@ -120,6 +125,8 @@ export async function downPreflight(input: DownPreflightInput): Promise<DownPref
     for (const p of paths) {
       if (p.startsWith(SYMLINK_MARKER)) {
         blocks.push(`文件系统: 非普通文件(符号链接/reparse)阻断 ${p.slice(SYMLINK_MARKER.length)}`);
+      } else if (p.startsWith(UNKNOWN_MARKER)) {
+        blocks.push(`文件系统: 未知类型条目阻断 ${p.slice(UNKNOWN_MARKER.length)}`);
       } else if (isGenerationPath(p)) {
         generationFiles += 1;
         // 任何 `.gN` 文件都代表 gen>0 世代，回退到 005（无 gen）无法兑现 → 阻断。

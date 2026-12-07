@@ -18,7 +18,7 @@
 | 接手时工作区 | 干净（无未提交、无未推送） |
 | CI（接手基线） | Run `47476153148`，ubuntu ×12 步 + windows ×12 步均 success |
 
-> **注意**：员工2 首次运行 `git fetch` 命中 GitHub TLS 中断（`unexpected eof`）；已用 PAT（嵌入 URL 作 username 的 `https://<pat>@github.com/...` 形式）恢复认证。若未来仍遇 TLS/认证问题，参考 `.git/config` 已有 `http.postBuffer` / `http.version=HTTP/1.1` 等设置。
+> **注意**：员工2 首次运行 `git fetch` 时遇到过 GitHub TLS 中断（`unexpected eof`）。已通过本机凭据管理器/Git 凭据助手的认证方式恢复（不把 PAT 写入远端 URL 或提交到仓库）。**安全约定**：任何 token/PAT 一律不得以 `https://<token>@github.com/...` 形式写入 `.git/config`、`.git/config` 的 `remote.origin.url` 或任何被 git 跟踪的文件；认证应走系统凭据管理器（Git Credential Manager）或 CI 密钥，绝不落盘成明文 URL。若未来再遇 TLS/认证问题，参考 `.git/config` 已设的 `http.postBuffer` / `http.version=HTTP/1.1` 等网络调优项，而非回退到明文嵌入凭据。
 
 ---
 

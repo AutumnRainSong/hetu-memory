@@ -1,6 +1,6 @@
 /** §5.5 · Down 应用层文件系统预检 —— DB + FS 联合安全拒绝（拒绝时零写入）。 */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from '../../src/storage/sqlite.ts';
@@ -99,5 +99,32 @@ describe('§5.5 · Down 文件系统预检', () => {
   it('内置枚举器：干净空 Root（无注入）→ safe（真实遍历可证无残留）', async () => {
     const r = await downPreflight({ db, blobs });
     expect(r.safe).toBe(true);
+  });
+
+  it('枚举器抛错（EACCES/EIO 模拟）→ fail-closed，不把空清单当安全', async () => {
+    const r = await downPreflight({
+      db, blobs,
+      enumerate: async () => { throw new Error('EACCES: permission denied'); },
+    });
+    expect(r.safe).toBe(false);
+    expect((r as { blocks: string[] }).blocks.some(b => /枚举失败/.test(b))).toBe(true);
+  });
+
+  it('内置枚举器：symlink 条目 → 阻断（绝不跟随）', async () => {
+    // Windows 下创建 symlink 可能需特权/开发者模式；无法创建时跳过（Linux CI 会真实执行）。
+    const dir = join(root, 'workspaces', OK, 'blobs', 'ff');
+    mkdirSync(dir, { recursive: true });
+    const linkTarget = join(root, 'workspaces', OK, 'blobs', 'ff', 'victim-real');
+    writeFileSync(linkTarget, 'real');
+    const linkPath = join(root, 'workspaces', OK, 'blobs', 'ff', 'a'.repeat(64));
+    try {
+      symlinkSync(linkTarget, linkPath, 'file');
+    } catch {
+      // 无 symlink 权限的环境（Windows 非开发者模式等）：本用例跳过，Linux CI 覆盖。
+      return;
+    }
+    const r = await downPreflight({ db, blobs });
+    expect(r.safe).toBe(false);
+    expect((r as { blocks: string[] }).blocks.some(b => /符号链接|reparse/.test(b))).toBe(true);
   });
 });
