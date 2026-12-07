@@ -40,15 +40,20 @@ afterEach(() => {
 });
 
 function symlinkSupported(): boolean {
+  // 独立临时目录探测（不依赖 beforeEach 尚未初始化的 base），避免测试注册阶段访问未初始化变量。
+  let probeBase: string | undefined;
   try {
-    const probe = join(base, 'probe');
-    const probeTgt = join(base, 'probe-tgt');
+    probeBase = mkdtempSync(join(tmpdir(), 'hetu-symlink-probe-'));
+    const probeTgt = join(probeBase, 'probe-tgt');
+    const probe = join(probeBase, 'probe');
     mkdirSync(probeTgt);
     symlinkSync(probeTgt, probe, 'junction');
     unlinkSync(probe);
     return true;
   } catch {
     return false;
+  } finally {
+    if (probeBase) rmSync(probeBase, { recursive: true, force: true });
   }
 }
 

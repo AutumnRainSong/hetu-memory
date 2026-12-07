@@ -111,18 +111,20 @@ describe('§5.5 · Down 文件系统预检', () => {
     expect((r as { blocks: string[] }).blocks.some(b => /枚举失败/.test(b))).toBe(true);
   });
 
-  // 快捷探测：平台是否支持创建文件 symlink。
+  // 快捷探测：平台是否支持创建文件 symlink。用独立临时目录（注册阶段 root 尚未初始化）。
   function canCreateFileSymlink(): boolean {
+    let probeBase: string | undefined;
     try {
-      const dir = join(root, 'workspaces', OK, 'blobs', 'symprobe');
-      mkdirSync(dir, { recursive: true });
-      const tgt = join(dir, 't');
-      const ln = join(dir, 'l');
+      probeBase = mkdtempSync(join(tmpdir(), 'hetu-symlink-file-probe-'));
+      const tgt = join(probeBase, 't');
+      const ln = join(probeBase, 'l');
       writeFileSync(tgt, 'x');
       symlinkSync(tgt, ln, 'file');
       return true;
     } catch {
       return false;
+    } finally {
+      if (probeBase) rmSync(probeBase, { recursive: true, force: true });
     }
   }
 
