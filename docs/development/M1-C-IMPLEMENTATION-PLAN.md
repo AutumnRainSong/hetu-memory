@@ -1,422 +1,388 @@
-# HeTu · M1-C 最终设计冻结（v3.2）
+# HeTu · M1-C 最终设计冻结（v3.2.1）
 
-> **状态**：设计冻结候选（R4 冻结，**不启动生产业务代码**，等主审一次性最终审查后进入 W5→W6→W1→…→W10）。
-> **基线**：`r4/employee1-continuation` @ v3.1（`56e4ecb`）→ 本版本 v3.2 定点修订 P1-01..P1-06 + D5。
-> **配套**：`docs/development/M1-C-D1-D5-APPENDIX.md`（v3.2）。
-> **范围**：M1-C = Remember → Persist → Recall + 权限执行链 + MCP 真实接入。不含 supersede 链(M2)/向量(M4)。
-
----
-
-## 0. 版本与范围声明
-本文件为 **v3.2**，是 M1-C 唯一设计实施计划；取代早年 `M1-C-DESIGN-PREP.md` 及 v1/v2/v3/v3.1 中与本版冲突的表述（不另建冲突副本）。保留 v3.1 已通过结论，仅定点增补/修正。
+> **状态**：设计冻结候选（R4 冻结，不启动生产代码，等主审最终批准后进入 W5→W6→W1→…→W10）。
+> **基线**：`r4/employee1-continuation` @ v3.2b（`baf03c9`）→ 本版本 v3.2.1 依据主审 P1-A..P1-F 定点修订。
+> **配套**：`M1-C-D1-D5-APPENDIX.md`（v3.2.1）。
+> **范围**：M1-C = Remember → Persist → Recall + 权限链 + MCP 真实接入；不含 supersede(M2)/向量(M4)。
 
 ---
 
-## 1. P1-01 最终事务：两条执行路径（新 Reservation / ACTIVE 复用）
-
-### 1.0 现状问题（代码依据）
-- `withTx(fn)`（`sqlite-provider.ts:103-118`）：回调**正常返回**（含 `{ok:false}`）→ `COMMIT`；只有 `throw` → `ROLLBACK`。
-- `putWithRevision()`/`_persistCore` 以「返回 `{ok:false}`」表达 CAS_CONFLICT / PERMISSION_DENIED / BLOB_BUSY。
-- 故 finalTx 回调**直接返回非成功值会 COMMIT**，残留 Reservation ACTIVE / 幽灵 Node/Edge/Outbox/BlobRef。
-
-### 1.1 专用事务失败信号
-- 内部 `class TxAbort extends Error`。
-- `_persistCore` 对**任何非成功结果抛 `TxAbort`**（含 CAS/权限/BLOB_BUSY/边端点权限/授权失效/对象状态变化）。
-- `withTx` 现有 `catch` 已 ROLLBACK → 捕获 TxAbort 回滚。**不改 `withTx`**（避免扰动 minimize/purge 既有「返回 {ok:false} 仍提交」语义）。
-- 回滚在 withTx 内完成；回滚后由**业务边界**（`StorageTx.persist` 外层 catch）把 TxAbort 映射为稳定 `TxResult`（`{ok:false, error: ...}`），不再抛到 MCP/Agent。
-
-### 1.2 路径 A —— 新 Reservation
-```
-persist(content, meta, auth):            // 对外公开受信任入口，含权限校验
-  a = assertValidAuth(auth); hasCap(memory:write)
-  (ownerKey, blobRef, contentHash) = 内部派生（见 §6）
-  [T1] r = withTx(() => reserveGeneration(db, {owner_key, blob_ref, kind:'main', content_hash}))
-        if !r.ok → return STATE_CONFLICT
-        (gen, token, reserveAt) = r
-  [事务外] BlobStore.write(genRefFor(blobRef, gen), content)
-          BlobStore.readVerified(genRefFor(blobRef, gen), contentHash)   // Hash 校验
-  [T2 finalTx] try {
-         withTx(() => {
-            if (!reverifyAuth(a)) throw new TxAbort('AUTH_REVOKED')      // §1.4 实时重校验
-            const c = commitReservation(db, {owner_key, blob_ref, kind:'main', gen, reserveToken:token, reserveAt, contentHash})
-            if (!c.ok) throw new TxAbort('COMMIT_RES_FAIL')
-            return this._persistCore(node, edges, outbox, a, cas)         // 非成功内部抛 TxAbort
-         })
-      } catch (e) {
-         if (e instanceof TxAbort) {
-            // ★ T2 回滚后必须即时补偿 T1 残留：abort/orphan + unlink 孤儿物理文件
-            await this.abortOrphanGen(ownerKey, blobRef, gen)            // 复用现有补偿：unlink gen 路径 + pending Cleanup（WRITING 可转 DELETING 时）
-            return mapTxAbort(e)                                          // 稳定 TxResult
-         }
-         throw e
-      }
-```
-- **T2 回滚 ≠ 全回滚**：T1 的 WRITING 行与事务外物理文件残留；catch 内 `abortOrphanGen` 即刻补偿——
-  `abortReservation`（若仍 WRITING 且 token 匹配 → DELETING + 旧 gen pending task）+ `unlink(genRefFor(ref,gen))`，
-  避免同内容 600s 内因 WRITING 租约占用不可重试、避免孤儿文件久留。
-- §1.5 矩阵中「全回滚」修正为「T2 全回滚（node/edge/outbox/blob_refs 无残留）+ T1 补偿清理（无 WRITING 租约占用、无孤儿文件）」。
-
-### 1.3 路径 B —— ACTIVE 复用（不调 commitReservation）
-`reserveGeneration` 返回 `reused: true`（对象已 ACTIVE）时：
-```
-  [T2 finalTx] withTx(() => {
-         // ① 重新校验可信授权（§1.3）
-         if (!reverifyAuth(a)) throw new TxAbort('AUTH_REVOKED')
-         // ② 重新读取对象并 CAS 式核验「仍是原来有效 ACTIVE 世代」：
-         obj = SELECT owner_key, blob_ref, kind, state, gen, content_hash, quarantine_reason
-               FROM blob_objects WHERE owner_key=? AND blob_ref=?
-         if (!obj || obj.state!=='ACTIVE' || obj.kind!=='main'
-             || Number(obj.gen)!==expectedGen          // expectedGen = T1 读到的 realGen
-             || obj.content_hash!==contentHash
-             || obj.quarantine_reason IS NOT NULL) → throw TxAbort('ACTIVE_REUSE_VALIDATE_FAIL')
-         // ③ 物理文件一致性（§6.2）：exists + readVerified(genRefFor(ref, realGen))
-         if (!物理文件一致) throw TxAbort('ACTIVE_FILE_MISMATCH')
-         // ④ 对象仍有效 → _persistCore 登记引用（不写文件、不 advance gen、不 commitReservation）
-         return this._persistCore(node, edges, outbox, a, cas)
-  })
-```
-- **不调用 commitReservation**（复用路径无新 token/reserveAt，不符合其 WRITING 谓词）。
-- 用 `expectedGen`（T1 读到的 realGen）做 CAS：若 T1→T2 之间对象被冻结/改变/推进 gen，`Number(obj.gen)!==expectedGen` 或 `quarantine_reason IS NOT NULL` → TxAbort。
-
-### 1.4 授权重校验（防 Reserve 后撤销 TOCTOU）
-- `reverifyAuth(a)` 在 **T2 开始后、任何状态变更前**执行，**重新读 DB**（不能复用 T1 的 AuthContext 快照）：
-  - **agent 禁用状态**：新增 `agent_state` 表（见 §5.1 补充）提供 `agent_id → {disabled, ownerId}` 映射；`disabled=true` → 拒。
-  - **jti 撤销**：T2 重校验时查 `token_revocation`（D5）——即使 T1 时 token 有效，若 T1→T2 期间 `jti` 被撤销，也拒。
-  - **项目成员关系**：新增 `agent_membership(agent_id, project_id)` 表（§5.1 补充）实时校验 `projectIds`。
-  - **capabilities / maxSensitivity**：由服务端可信策略（角色→能力位、敏感上限配置）在 verify 时计算；M1-C 最小用**服务端配置/规则表**承载（不留 token claim），T2 重读该规则。
-  - **owner/agent 归属**：沿用 `putWithRevision` 已有 `node.scope.owner_id===a.ownerId` + persona/annotation `agent_id===a.agentId` 校验。
-- **§5.1 补充（数据源）**：`agent_state(agent_id PK, owner_id, disabled INT, created_at)`；`agent_membership(agent_id, project_id, PRIMARY KEY(agent_id,project_id))`；`token_revocation(jti PK, revoked_at, exp)`，均在 **D1 前新迁移**落库，供 reverifyAuth 与 token verify 共同读取（多实例共享）。
-- **不得复用 T1 快照**：T1 只快速 `assertValidAuth`；T2 必须实时重读上述表。
-
-### 1.5 故障注入矩阵（真实 SQLite）
-| 注入 | 预期终态 | 断言 |
-|---|---|---|
-| finalTx commitReservation 失败 | 无 ACTIVE、无 node/edge/outbox/blob_refs | 全回滚 |
-| finalTx _persistCore CAS_CONFLICT | 无部分 Node/Edge/Outbox/BlobRef | 全回滚 |
-| finalTx _persistCore BLOB_BUSY | 无提交 | 无幽灵 |
-| finalTx 授权被撤销（T1→T2） | 无提交 | TxAbort |
-| agent 在 T1→T2 禁用 | 无提交 | TxAbort |
-| ACTIVE 复用：T1→T2 被冻结 | 无提交 | TxAbort |
-| ACTIVE 复用：对象 gen 改变 | 无提交 | TxAbort |
-| ACTIVE reused 不应调 commitReservation | 无 WRITING token 残留 | 断言未调用 commit |
+## 0. 版本声明
+本文件为 **v3.2.1**，是 M1-C 唯一设计实施计划；取代旧 PREP 与 v1/v2/v3/v3.1/v3.2/v3.2b 中冲突表述。保留所有已通过 P1-01..P1-06 结论，仅按本轮六项在下面补强。
 
 ---
 
-## 2. P1-02 延迟 Writer 与 gen0 孤儿闭环
+## 1. P1-A Reservation 补偿协议（完整，含真实身份）
 
-### 2.1 时序（完整收敛）
+### 1.0 现状缺陷（代码依据）
+- `abortOrphanGen`（`sqlite-provider.ts:122-142`）：
+  - 先 `unlink` 物理文件；
+  - 调 `abortReservation` 时传 **空 `''` token**（`reservation.ts:133`）→ 必然 `changes===0`（真实 WRITING 有非空 token 不会命中）；
+  - 忽略 `abortReservation` 返回；
+  - 无脑 `INSERT OR IGNORE` pending task。
+- `abortReservation` 签名（`reservation.ts:259-265`）**缺 `reserveAt`**，身份不完整。
+
+结论：现状不能完成 `WRITING→DELETING`（因空 token 不命中）；「登 task ≠ 状态转换完成」。
+
+### 1.1 新增精确补偿原语 `abortReservationExact`（扩展 identity）
 ```
-t0 A reserve gen0; 挂起
-t1 B takeover(gen0 WRITING 过期) → 旧 gen0 DELETING + 新 gen1 WRITING + gen0 pending task
-t2 Worker 对 gen0 cleanup → unlink(genRefFor(ref,0)) → task done
-t3 A 恢复写 gen0 物理文件（迟到，写同 hash 内容也有可能）; commit gen0 → token 失效 → 拒绝
-t4 维护 Worker 周期对账：物理枚举 Blob Root 发现 genRefFor(ref,0) 存在
-t5 判定 gen0 是否合法保留（见 2.2）→ 若不合法 → registerOrphanTask(pending, gen0)
-t6 Worker 领取 orphan → unlink → done（幂等；ENOENT=absent 也 done）
+abortReservationExact(db, {
+  owner_key, blob_ref, kind, gen,      // 世代身份
+  reserveToken, reserveAt,             // ★ 真实 token + reserve_at（不许空）
+}): AbortResult
+  ── UPDATE blob_objects
+       SET state='DELETING', reserve_token=NULL, reserve_at=NULL
+       WHERE owner_key=? AND blob_ref=? AND gen=? AND kind=? AND state='WRITING'
+         AND reserve_token=? AND reserve_at=?          -- 精确身份 CAS
+  ── if changes !== 1 → { ok:false, error:'STATE_CONFLICT' }   -- 不盲目覆盖
+  ── 同一事务: INSERT INTO blob_cleanup_tasks(owner/ref/kind/gen,'pending',NULL,...)
+  ── return { ok:true }
+```
+- **原子的三件事**（↑ 单条 UPDATE 已把 `WRITING→DELETING + 清 token/at` 原子完成；`INSERT task` 紧随其后在同一调用方事务内）：
+  1. WRITING→DELETING；2. 清旧 token/at；3. 登记 pending task。
+- **只有 `changes===1` 才确认成功**；不触碰已被接管的新 gen（`gen=?` 精确匹配）。
+- `abortReservation`（旧签名，缺 reserveAt）**保留**供「无 at」场景或兼容；新 persist 路径一律用 `abortReservationExact`。
+
+### 1.2 补偿触发点（覆盖全部失败分支，不止 TxAbort）
+| 失败点 | 补偿动作 |
+|---|---|
+| BlobStore.write 失败（事务外） | 尚无该 gen 物理内容 → `abortReservationExact`（WRITING→DELETING + task）；无孤儿文件 |
+| readVerified 失败（Hash 不符） | `abortReservationExact`（状态）+ `unlink(genRefFor(ref,gen))`（清除坏文件） |
+| T2 业务失败（CAS/权限/BLOB_BUSY） | `_persistCore` 抛 TxAbort → withTx ROLLBACK → catch 内 `abortReservationExact` + unlink 孤儿 |
+| T2 普通 DB 异常（throw） | 同上（catch 统一走补偿入口） |
+| COMMIT 异常（提交结果不确定） | **先重查对象实际状态**：若 `state='WRITING' AND gen=G AND token/at 匹配` → `abortReservationExact`；若已是 ACTIVE(即 commit 实际成功)→ **不得删**（见 1.3）|
+
+### 1.3 结果不确定时的补偿（COMMIT 异常）
+```
+after commit-throw（unknown committed?）:
+  re-read = SELECT state, gen, reserve_token, reserve_at FROM blob_objects WHERE owner/ref
+  if re-read.state === 'ACTIVE' AND re-read.gen === G:
+      # commit 实际已成功；绝不 unlink ACTIVE 内容、绝不登记 pending task
+      return {ok:true} 或按幂等复查     # 已提交成功，勿补偿
+  else if re-read.state === 'WRITING' AND gen===G AND token/at 匹配该 handle:
+      abortReservationExact(...) + unlink 孤儿   # 未提交成功，安全补偿
+  else:
+      # 已被 takeover 推进到新 gen 或状态已变化 → 只保证本 gen 物理文件入 Cleanup；不动新 gen
+      registerOrphanTask(gen=G)（若物理文件仍在且 gen 不符）或 no-op
 ```
 
-### 2.2 gen0 合法保留条件（修正——不再以「hash 相等」单独判定）
-迟到旧 Writer 写的是内容寻址的**同 hash** 内容，故「物理文件 hash == 当前对象 content_hash」不足以免删。**gen0 合法保留当且仅当**：
-- `blob_objects` 该 ref 当前是 `ACTIVE` **且** `gen===0`（即 gen0 就是当前世代）；**或**
-- 存在一条**活跃 `blob_refs` 引用其 `gen===0`**（有有效引用）。
-否则（对象当前 gen>0，或 gen0 无有效引用）→ gen0 迟到文件**必须进入清理**，即便 hash 相等。
-> 注：在 `blob_refs.gen ≡ blob_objects.gen` 不变量下，第二条件（活跃 gen0 引用）与第一条件（ACTIVE 且 gen0）基本等价；保留第二条件作防御性冗余（防未来 ref 与对象 gen 短暂解耦）。
+### 1.4 补偿 CAS 失败的重试/维护
+- `abortReservationExact` `changes!==1` → 说明对象已不是「该 gen 的 WRITING+token/at」：可能已被 takeover 或已 DELETING/DELETED → 由维护 Worker（§2）周期对账兜底，确保最终收敛。
+- 所有补偿**幂等**：重复调用因身份不再命中，`changes===0` → 安全 no-op/recheck。
 
-### 2.3 ReconcileFile / 安全枚举扩展
-- `ReconcileFile` 增加 `fileHash`（`sha256:...`，安全枚举读取实际文件计算）与 `kind`（`'main'|'archive'`）、`gen`、`pathType`（见下）。
-- 安全枚举：**将 `down-preflight.builtinEnumerate` 导出并抽成分级分类器**（现为模块私有 `down-preflight.ts:51`，仅返回带 marker 的路径字符串，`.gN/.tmp/.del/symlink` 分级逻辑内联在 `downPreflight` `down-preflight.ts:127-143`）。分类：
-  - canonical gen0（无 `.gN` 后缀）；
-  - `.gN`（`\.g\d+$`）世代文件；
-  - `.tmp-*` 发布残留；
-  - `.del-*` 删除隔离残留；
-  - symlink / reparse → 专用 marker 阻断（绝不跟随）；
-  - 无法安全读取（EACCES/EIO/ELOOP）→ 阻断上报告警，**不擅自删除**。
-- 计算实际文件 hash：`BlobStore.readVerified` 同源安全句柄读 + `sha256`；读取失败即「无法安全读取」。
-- **身份/幂等/重试**：`registerOrphanTask` 继续用 `INSERT OR IGNORE` + `changes===0` 回查（`scanner.ts:32-73`），kind/gen/identity 冲突 fail-closed；幂等重试不重复登记。
-
-### 2.4 恢复 Worker 的实际生产调度（谁/何时/如何）
-- **受信任维护 Worker**（M1-C 新增，属于 `MaintenanceApi` 面，不暴露给 Agent/MCP）在以下时机执行：
-  1. **启动时**：`maintenance.reconcile()` 内先做一次完整对账（含物理枚举 + 过期 WRITING 接管）。
-  2. **运行期周期**：定时器（`RECONCILE_INTERVAL_SECONDS`，默认 60s，可配）再次执行；每次先「过期 WRITING 接管」，再「物理枚举→孤儿登记→cleanup」。
-  3. 发现过期 WRITING → 调用 `takeoverReservation(db, {...})`（`reservation.ts:207`，连 D2 原语）。
-  4. 迟到旧代文件持续扫描直至收敛：清理完成后若 t5 之后又因迟到写盘出现，下一轮枚举仍会发现（物理存在）→ 再次登记 orphan。
-- **接入点**：新建 `MaintenanceApi.reconcileBlobsReservations()`（或并入现有 `reconcile()`），内部：
-  ```
-  ① SELECT expired WRITING → takeoverReservation（幂等 changes===1）
-  ② builtinEnumerate → 分类 → registerOrphanTask / 上报无法安全读取
-  ③ runCleanup（现有）
-  ```
-- **参数/重试/告警**：`RECONCILE_INTERVAL_SECONDS`、每轮最多处理量 `SCAN_LIMIT`；失败重试（下一轮）；可观测：本轮登记数/失败/无法安全读取数写日志与指标（M1-C 先用结构化日志）。
-
-### 2.5 新增测试
-- `delayed-old-writer-after-cleanup`：t0-t6 全流程，gen1 完好。
-- Cleanup done 后迟到文件**再次出现** → 下一轮收敛。
-- 扫描期间文件**尚未发布**（半写 `.tmp-*`）→ 下一轮发现迟到。
-- **gen0 合法引用不误删**（对象 ACTIVE gen0 或有活跃 gen0 引用）。
-- **gen0 无引用迟到文件（同 hash）仍清理**。
-- gen1 文件不受 gen0 清理影响。
-- 连续多轮 reconcile 最终收敛（幂等）。
+### 1.5 测试（真实 SQLite）
+- write 失败 / readVerified hash 不符 / T2 TxAbort / DB throw / COMMIT 异常（模拟）→ 断言：WRITING 被转 DELETING（changes 全 0 无泄漏）+ 无孤儿 + pending task + 不删 ACTIVE。
+- 「commit 实际成功但客户端收到异常」→ 重查后**不删** ACTIVE、不登记 task。
 
 ---
 
-## 3. P1-03 ACTIVE quarantine 完整状态闭环
+## 2. P1-B PersistPort 与最终事务接口统一（单一原子入口）
 
-### 3.1 `freezeActiveObject` 完整身份 CAS
-- 新增受信任维护原语（**不向业务层开放**）：
-  ```
-  freezeActiveObject(db, {owner_key, blob_ref, kind, expectedGen, expectedContentHash, reason}):
-    UPDATE blob_objects
-      SET quarantine_reason=:reason
-      WHERE owner_key=:owner AND blob_ref=:ref AND kind=:kind
-        AND gen=:expectedGen AND content_hash=:expectedContentHash
-        AND state='ACTIVE'
-        AND quarantine_reason IS NULL            -- 已是冻结则不重复
-    — changes!==1 → STATE_CONFLICT（对象已变化/已被冻结，不盲目覆盖）
-  ```
-- **CAS 防误冻结**：expectedGen/expectedContentHash 精确匹配，不冻结已变化的新世代。
+### 2.1 禁止形态（明确否定）
+```
+❌ PersistPort.persistBlob() → BlobHandle → 之后单独调 storage.service.put()
+```
+这会把 Reservation 与 Node/BlobRef 拆到两个事务。
 
-### 3.2 冻结的完整调用链（防绕过——六条，补齐 registerBlobRef 复活 + claim/cleanup 两条边）
-1. **reserveGeneration 的 ACTIVE 分支**：必须改为 `... WHERE state='ACTIVE' AND quarantine_reason IS NULL`；含 quarantine 的 ACTIVE **不返回 reused**（返回 `QUARANTINE`/`BLOB_BUSY`）。—— `reservation.ts:95-98` 现状无条件 `reused`，需修。
-2. **ACTIVE 复用 finalTx**（§1.3）再次检查 `quarantine_reason IS NULL`。
-3. **registerBlobRef 不得绕过冻结**：
-   - 主登记路径（对象 ACTIVE）前核对 `state='ACTIVE' AND quarantine_reason IS NULL`，冻结态拒绝。
-   - **建/复活分支（`!existing || state='DELETED'` 的 `ON CONFLICT DO UPDATE SET state='ACTIVE' ...`）必须显式清 `quarantine_reason=NULL`**（当前 `blob-lifecycle.ts:65-75` 不清），杜绝「DELETED + 陈旧 quarantine 复活」跑出「ACTIVE + 陈旧 quarantine」卡死态。
-4. **claimForDeletion / runCleanup 的 quarantine 处理契约**：对冻结态对象的 purge 擦除是否允许需明确——M1-C 规定：**允许 purge 擦除冻结对象**，但 `claimForDeletion`（ACTIVE→DELETING）与 `runCleanup`（DELETING→DELETED）在推进时**清空 `quarantine_reason`**（对象离开 ACTIVE 生命周期，陈旧 quarantine 一并失效），避免陈旧 reason 残留、使 `unfreezeActiveObject.reasonMatches` 无法命中。
-5. **普通 commit/takeover 不得清除 ACTIVE 冻结**：两者只作用于 WRITING（`quarantine_reason IS NULL` 谓词已有），不触碰 ACTIVE。
-6. **ACTIVE 解冻走独立 `unfreezeActiveObject`**（§3.3），不能用 clearQuarantine（仅 WRITING）。
+### 2.2 原子持久化接口（TypeScript 完整）
+```ts
+// ---- Verification / Principal（见 §6）----
+interface VerifiedPrincipal { authContext: AuthContext; jti: string; exp: number; issuer: string; audience: string; kid?: string; algorithm?: string; }
 
-### 3.3 ACTIVE 解冻/人工维护流程（fail-closed）
-- 当前 `clearQuarantine` 仅支持 WRITING（`reservation.ts` 现状），**不能直接恢复 ACTIVE**。新增受信任 `unfreezeActiveObject`：
-  ```
-  unfreezeActiveObject(db, {owner_key, blob_ref, kind, expectedGen, expectedContentHash, reasonMatches}):
-    # 前置：维护者已用 readVerified 确认物理文件 hash == expectedContentHash（kind 一致）
-    UPDATE blob_objects SET quarantine_reason=NULL
-      WHERE owner/ref/kind/gen/content_hash/quarantine_reason=reasonMatches 精确匹配
-        AND state='ACTIVE'
-    — changes!==1 → 保持冻结（校验失败或身份不符）
-  ```
-- 人工流程：**保持冻结** → 恢复目标物理内容 → `readVerified(expectedHash)` 校验 → 用 expected gen/hash/reason 做 CAS 解冻；任何校验失败**继续保持冻结**。
-- **物理内容无法恢复** → 继续 fail-closed，绝不把损坏 ACTIVE 重新开放（宁可人工重建走新 gen，不开放损坏文件）。
+// ---- PersistPort（窄化、受信任、唯一物理+Reservation+最终事务入口）----
+interface PersistPort {
+  /** 原子持久化一条记忆：Blob 写入 + Reservation + 验证 + finalTx(Node/Edge/Outbox/BlobRef) 全部一体。
+   *  幂等：同 contentHash+scope 重入 → 返回既有 revision（复用）。 */
+  persistMemory(
+    input: {
+      content: string | Buffer;                 // 唯一来自用户的原始业务数据
+      scope: Scope;                             // 归属语义（服务端校验）
+      sensitivity: Sensitivity;
+      modality: 'text';
+      provenanceFields?: { method: Provenance['method']; source_refs?: string[]; confidence?: number };
+    },
+    principal: VerifiedPrincipal,               // 可信身份（含 jti，服务端构造）
+    cas?: Cas
+  ): Promise<TxResult>;                          // 返回稳定 TxResult（不做回滚细节外泄）
+}
 
-### 3.4 并发测试
-- 冻结 × ACTIVE 复用 × registerBlobRef × Node 写入同时发生 → 均不得绕过冻结提交。
-- 冻结后 reserveGeneration 不复用、registerBlobRef 拒绝、commit/takeover 不清冻结。
+// ---- MemoryService（业务编排；Agent/MCP 只接触此层）----
+interface MemoryService {
+  remember(input, token: string): Promise<TxResult>;   // token→VerifiedPrincipal→persistMemory
+  recall(q: { text?: string; scope?: Partial<Scope> }, token: string): Promise<Hit[]>;
+  query(q: { text?: string; scope?: Partial<Scope> }, token: string): Promise<Hit[]>;
+}
+```
+- **MemoryService 负责**：token verify → VerifiedPrincipal；构造 Node/Edge/Outbox；权限预检；调 PersistPort。
+- **PersistPort 负责**：内部 Blob 写入 + Reservation（gen/token/at 不暴露）+ readVerified + finalTx + BlobRef 登记。**Reservation Commit、Node、Edge、Outbox、BlobRef 同一最终事务**。
+- **不外泄**：`gen/token/reserveAt`（仅 PersistPort 内部）；`StorageTx/BlobStore/raw DB/provider`（MCP/Agent 不可见）。
+
+### 2.3 依赖层次
+```
+MCP/Agent → MemoryService.remember/recall(query)
+            → verify(token) → VerifiedPrincipal（§6）
+            → persistMemory(input, principal)   // 单次原子调用
+               ├─ [P] BlobStore.write + readVerified（内部）
+               └─ finalTx: commitReservation + Node/Edge/Outbox/BlobRef（同一事务）
+```
+- `storage.service.put` 仍保留给**非首次**（无 Blob 的纯节点登记，如 STUB/历史），但**首写**一律走 `persistMemory`，不允许 `put` 承担首写 Reservation。
 
 ---
 
-## 4. P1-04 BM25 完整可实施设计
+## 3. P1-C 文件分类与真实清理能力
 
-### 4.1 `search_terms` DDL（新迁移，D1 之前）
+### 3.1 分类与清理责任
+| 分类 | 命名 | 写入身份 | 租约/超时 | 安全删除 | 归属判定 |
+|---|---|---|---|---|---|
+| `.tmp-*` | `abs.tmp-<pid>-<ts>-<rand>` | 发布进程临时文件 | 无 DB 租约；以 mtime 超时 `TMP_MAX_AGE`（默认 300s） | 超时 + 非当前进程持有 → 可删；否则保留 | 枚举时按后缀 |
+| `.del-*` | `abs.del-<seq>-<token>` | 原 cleanup 任务隔离 | 由原 task seq/token 定位 | **只能用原 seq/token** 精确定位删除，绝不误删他人 | 从 `.del-` 反解析 seq/token |
+| `.gN` | `<ref>.g<N>` | 世代文件 gen=N | 依 `blob_objects.gen` + `blob_refs.gen` | 当前 gen 保留；旧 gen 由 cleanup 按 task.gen 删 | 按 gen 匹配对象/引用 |
+| canonical gen0 | `<ref>` | gen0 基座 | 无独立租约 | 对象 ACTIVE gen0 或活跃 gen0 引用才保留；否则按孤儿清 | hash==content_hash 且对象 gen0 |
+| symlink/reparse | marker | 非普通文件 | — | **绝不跟随/绝不删**，阻断上报 | — |
+| 未知归属 / EACCES / EIO | — | — | — | **fail-closed**，告警，不自动删 | — |
+
+### 3.2 ACTIVE 文件 hash 不一致（特殊）
+- **不得当普通孤儿直接删**；也不得以「文件存在」白名单保留。
+- 进入 **ACTIVE freeze/quarantine + 告警 + 维护恢复**（见 §4）。物理文件保留待人工/`unfreezeActiveObject` 校验。
+
+### 3.3 多轮 reconcile 收敛测试
+- 第一轮：读到 `.gN` → 登记 orphan；第二轮：文件已删 → done；残留 `.tmp-*` 超时 → 删；`.del-*` 用 seq/token 精确删。
+- **连续 N 轮最终收敛**：每类至少一个「出现→收敛」断言；不可删项（symlink/unknown/EACCES）持续告警不删。
+
+---
+
+## 4. P1-D ACTIVE 冻结与 registerBlobRef 复活安全
+
+### 4.1 registerBlobRef 复活限制（明确）
+- **普通 BlobRef 登记不得独立完成 DELETED→ACTIVE**。当前 `registerBlobRef` 的 `DELETED` 复活分支（`blob-lifecycle.ts:65-75`）在 M1-C 中**移除/禁用**：
+  - 主区 Blob 从 DELETED 恢复 ACTIVE **必须**走 `persistMemory`：Reserve(gen+1) → write(gen) → readVerified → Commit → registerBlobRef（同一 finalTx）。
+  - `registerBlobRef` 仅允许：对象**已是 ACTIVE（且非 quarantine）**时登记引用；对象不存在/非 ACTIVE → `BLOB_BUSY`。
+  - archive（minimize）复用既有 ACTIVE 的登记仍走既有 `registerArchiveForMinimize`（对象已是 ACTIVE）。
+
+### 4.2 quarantine 全生效
+- `reserveGeneration` ACTIVE 分支拒绝 quarantine（`AND quarantine_reason IS NULL`）。
+- `registerBlobRef` 主路径拒绝 quarantine；复活路径已移除（4.1）。
+- 最终复用提交（finalTx 路径 B）再查 quarantine。
+
+### 4.3 Purge/Deletion 清理冻结对象
+- 允许 `claimForDeletion`/`runCleanup` 擦除冻结对象，但推进时**清空 `quarantine_reason`**（对象离开 ACTIVE 生命周期，陈旧 reason 失效；`unfreezeActiveObject` 不会命中陈旧 reason）。
+
+### 4.4 unfreezeActiveObject（完整 identity CAS + readVerified）
+```
+unfreezeActiveObject(db, {owner_key, blob_ref, kind, expectedGen, expectedContentHash, reasonMatches}):
+  # 前置(维护者完成)：readVerified(genRefFor(ref,expectedGen)) === expectedContentHash, kind 一致
+  UPDATE blob_objects SET quarantine_reason=NULL
+    WHERE owner/ref/kind/gen/content_hash/quarantine_reason=reasonMatches AND state='ACTIVE'
+  — changes!==1 → 保持冻结
+```
+- **解冻前必须 readVerified**；修复失败/校验失败**继续冻结**；物理不可恢复 → 持续 fail-closed，不重新开放损坏 ACTIVE。
+
+### 4.5 状态图（ACTIVE 冻结/恢复）
+```
+正常 ACTIVE ──(复用校验失败: 文件缺/hash不符/kind不符)──▶ FROZEN(quarantine_reason set, CAS)
+   ▲                                                        │
+   │ (复用/persist 均拒绝; commit/takeover 不清; registerBlobRef 拒)│
+   │                                                        ▼
+   │                                             维护恢复: 恢复物理内容 → readVerified(预期hash)
+   │                                              → unfreezeActiveObject(expected gen/hash/reason CAS)
+   │                                                       │ 校验失败 → 保持 FROZEN
+   └────────────────────────────────────────────────────────┘
+   (purge/claimForDeletion 可擦除 FROZEN → 清 quarantine → DELETING → DELETED)
+```
+
+### 4.6 并发测试
+- 冻结 × reserveGeneration(ACTIVE) × registerBlobRef × 复用 finalTx × Node 写入 → 均不得绕过。
+- unfreeze 校验失败仍冻结；readVerified 未过不解冻。
+
+---
+
+## 5. P1-E BM25 完整可执行 SQL（无占位符）
+
+### 5.0 `ln()` 可用性核实
+- **实测 node:sqlite（本机 Node 24 / SQLite 3.51.3）内置 `ln()` 可用**：`SELECT ln(2.718281828)` → `0.9999...`。
+- 为**移植性**，设计规定：**SQL 侧用 `ln(...)`；若目标部署环境不支持，回退服务端 `Math.log` 对 N/df 预计算再注入**——不依赖部署「偶然支持」。实现时先探测 `SELECT ln(1)` 是否返回，否则走 JS 计算。
+
+### 5.1 search_terms DDL（同 v3.2）
 ```sql
 CREATE TABLE search_terms (
-  term        TEXT NOT NULL,                 -- 小写规范化 token
-  revision_id TEXT NOT NULL,                 -- 指向 nodes.revision_id
-  tf          INTEGER NOT NULL,              -- 该 term 在本文档的 term frequency
-  PRIMARY KEY (term, revision_id),           -- (term,revision_id) 唯一
+  term TEXT NOT NULL, revision_id TEXT NOT NULL, tf INTEGER NOT NULL,
+  PRIMARY KEY (term, revision_id),
   FOREIGN KEY (revision_id) REFERENCES nodes(revision_id) ON DELETE CASCADE
 );
-CREATE INDEX idx_search_terms_rev ON search_terms(revision_id);  -- revision 维度删除/维护
+CREATE INDEX idx_search_terms_rev ON search_terms(revision_id);
 ```
-（`revision_id` 已是 `nodes` 主键/唯一标识；文档级加密/敏感级不落此表，检索时 JOIN nodes 做权限。）
 
-### 4.2 分词与 tf 规则
-- 分词：小写化 + 按非字母数字分隔；英文按词；中文 M1-C 用单字/二元组（slog 降级，署名验收）。停止词白名单（M1-C 用简单英文 stopwords；中文无 stopword）。
-- `tf = 同 revision 内该 term 出现次数`；同文档同 term 合并（主键去重后 `INSERT ... ON CONFLICT(term,revision_id) DO UPDATE SET tf=tf+excluded.tf`）。
-- 内容来源：`content_ref` 指向 blob 的真实全文（首次发布或 revive 后）；MINIMIZED/STUB 用 `stub_summary`。
-- 分词可在**事务外预计算**（token 列表），但**索引行写入必须纳入 Persist 最终事务**（See 4.4）。
+### 5.2 查询词安全多参数展开（不假设数组参数）
+- 应用层把查询词规范化为 `q_terms: string[]`（去重、≤ 8）。
+- 用「临时词表」CTE 或 `IN (?,?,...)` 动态占位：`t.term IN (${q_terms.map(()=>'?').join(',')})`，参数平铺为 `q_terms`。
+- 首选**临时词表**：`WITH qterms(term) AS (VALUES (?),(?),...)`，避免长 `IN` 与参数注入。
+- 用 `(term, revision_id)` 主键下的**唯一 term**（去重后），保证 df 计数不重复。
 
-### 4.3 BM25 公式
-```
-BM25(D,Q) = Σ_{q∈Q} IDF(q) · ( f(q,D)·(k1+1) ) / ( f(q,D) + k1·(1 - b + b·dl(D)/avgdl) )
-IDF(q) = ln( 1 + (N - df(q) + 0.5) / (df(q) + 0.5) )
-k1 = 1.2, b = 0.75
-```
-- `N` / `avgdl` / `df(q)` 均基于**完整可见语料** `V(auth)`（见 4.5），**不是**只含查询词命中文档的 `term_tf`。
-
-### 4.4 原子一致性（节点 ↔ search_terms）
-- 分词在事务外预计算（纯函数）。
-- 索引行写入进 **Persist 最终事务**（`_persistCore` 内）：与 Node/Edge/Outbox/BlobRef 同事务；或用「index-ready 状态门控」：只有索引行已写入才把 node 标记为可召回。M1-C **选择前者**（同步索引，Remember 成功 ⇒ Recall 立即可见；小库可接受）。
-- Minimize/Revive/Purge：在其各自事务内同步增删 `search_terms`（purge 删除该 revision 全部 term；minimize 替换为摘要 term；revive 重建全文 term），保证原子。
-- 后台异步批处理仅作后续优化，**不得破坏首版一致性**。
-
-### 4.5 可见集合与统计（完整映射 isVisible）
-- `V(auth)` 完整映射 `isVisible()` 规则（**必须给出可证明等价的 SQL，不以占位符交付**）：
-  - owner 隔离；agent_persona/private_annotation 归属（agent_id===auth.agentId）；project 成员（project_id∈projectIds）；global 可读（canReadGlobal）；visibility owner/project_agents/all_agents/shared_list；敏感级。
-  - **敏感级映射为数值**（不字符串比较）：`normal=0 / sensitive=1 / restricted=2`；**无 overlay 行 → 默认 normal（0）**（`COALESCE`/`so.value IS NULL`）。
-  - 查询 scope（sc.layer/project_id/agent_id）叠加，非成员 project 直接短路。
-- **等价性证明**：6-CTE 无 JS 兜底，故可见 SQL 谓词必须与 `isVisible(auth, scope, sensitivity)`（`auth/context.ts:87-134`）逐分支等价；测试中把「6-CTE 可见 revision_id 集合」与「`isVisible` 过滤后的集合」逐行 diff 一致（含 owner/project_agents/shared_list/canReadGlobal/persona/annotation）。
-- 相关统计全部基于 `V(auth)`：`N=|V|`、`df(q)`、`avgdl`、每文档 `dl`（=该 revision 全部 term tf 总和）。
-
-### 4.6 计算 SQL（拆 6 CTE，合法结构）
+### 5.3 完整可执行 SQLite SQL（六阶段）
 ```sql
--- ① visible_docs：当前可见且索引已就绪的全部文档
-WITH visible_docs AS (
+-- 参数：:owner, :agent_id, :max_level(0/1/2), :canReadGlobal(0/1),
+--       :project_ids（用 qprojects 展开），:scope_layer/:scope_project_id/:scope_agent_id（可空）
+WITH qterms(term) AS (VALUES (?),(?) /* 展开查询词; 空则走元数据过滤不走此 CTE */),
+qprojects(project_id) AS (VALUES (?),(?) /* 展开 auth.projectIds; 空则 NULL */),
+visible_docs AS (
   SELECT DISTINCT n.revision_id
   FROM nodes n
   LEFT JOIN sensitivity_overlay so ON so.node_id = n.node_id
   WHERE n.version_state='CURRENT'
     AND n.owner_id = :owner
+    -- sensitivity: 数值映射 + 无 overlay 默认 normal(0)
     AND (so.value IS NULL OR
-         CASE so.value WHEN 'normal' THEN 0 WHEN 'sensitive' THEN 1 ELSE 2 END <= :max_level)
-    AND ( layer-visibility 条件 )          -- map isVisible 全规则
-    AND ( visibility 条件 )
-    AND ( scope 条件 )
-    AND EXISTS (SELECT 1 FROM search_terms st WHERE st.revision_id=n.revision_id)  -- 索引就绪
+         CASE so.value WHEN 'normal' THEN 0 WHEN 'sensitive' THEN 1 WHEN 'restricted' THEN 2 END
+         <= :max_level)
+    -- layer visibility（完整 isVisible 逐层）
+    AND (
+         (n.layer='user_identity')
+      OR (n.layer='global' AND :canReadGlobal=1)
+      OR (n.layer='project' AND n.project_id IS NOT NULL
+           AND EXISTS (SELECT 1 FROM qprojects qp WHERE qp.project_id=n.project_id))
+      OR (n.layer IN ('agent_persona','private_annotation') AND n.agent_id=:agent_id)
+    )
+    -- visibility
+    AND (
+         n.visibility IN ('owner','project_agents','all_agents')
+      OR (n.visibility='shared_list' AND EXISTS (
+            SELECT 1 FROM json_each(CASE WHEN json_valid(n.shared_with) THEN n.shared_with ELSE '[]' END) je
+            WHERE je.value=:agent_id))
+    )
+    -- scope 条件（短路在应用层：scope_project 非成员直接返回[]；此处二次保证可见性）
+    AND (:scope_layer IS NULL OR n.layer=:scope_layer)
+    AND (:scope_project_id IS NULL OR n.project_id=:scope_project_id)
+    AND (:scope_agent_id IS NULL OR n.agent_id=:scope_agent_id)
+    -- 索引已就绪
+    AND EXISTS (SELECT 1 FROM search_terms st WHERE st.revision_id=n.revision_id)
 ),
--- ② doc_lengths：每篇文档全部 term tf 总和
 doc_lengths AS (
   SELECT st.revision_id, SUM(st.tf) AS dl
   FROM search_terms st JOIN visible_docs v ON v.revision_id=st.revision_id
   GROUP BY st.revision_id
 ),
--- ③ corpus_stats：N、avgdl（基于完整可见语料）
 corpus_stats AS (
   SELECT COUNT(*) AS N, COALESCE(AVG(dl),0) AS avgdl FROM doc_lengths
 ),
--- ④ query_tf：本次查询词的 tf
 query_tf AS (
   SELECT st.revision_id, st.term, st.tf
-  FROM search_terms st JOIN visible_docs v ON v.revision_id=st.revision_id
-  WHERE st.term IN (:q_terms)
+  FROM search_terms st
+  JOIN visible_docs v ON v.revision_id=st.revision_id
+  JOIN qterms q ON q.term=st.term
 ),
--- ⑤ doc_freq：在完整可见语料中计算每个查询词的 df
 doc_freq AS (
   SELECT st.term, COUNT(DISTINCT st.revision_id) AS df
-  FROM search_terms st JOIN visible_docs v ON v.revision_id=st.revision_id
-  WHERE st.term IN (:q_terms)
+  FROM search_terms st
+  JOIN visible_docs v ON v.revision_id=st.revision_id
+  JOIN qterms q ON q.term=st.term
   GROUP BY st.term
 )
--- ⑥ 打分/排序（BM25；N/avgdl 来自 corpus_stats，非 term_tf）
 SELECT qt.revision_id,
-       SUM( ln(1+(cs.N - dff.df + 0.5)/(dff.df + 0.5)) *
-            (qt.tf*(1.2+1)) / (qt.tf + 1.2*(1 - 0.75 + 0.75*dl.dl/cs.avgdl)) ) AS score
+       SUM(
+         ln(1.0 + (cs.N - dff.df + 0.5)/(dff.df + 0.5))          -- IDF
+         * (qt.tf * (1.2 + 1.0)) / (qt.tf + 1.2 * (1 - 0.75 + 0.75 * dl.dl / cs.avgdl))  -- BM25
+       ) AS score
 FROM query_tf qt
-JOIN doc_lengths dl ON dl.revision_id=qt.revision_id
-JOIN doc_freq dff ON dff.term=qt.term
+JOIN doc_lengths dl ON dl.revision_id = qt.revision_id
+JOIN doc_freq dff ON dff.term = qt.term
 CROSS JOIN corpus_stats cs
 GROUP BY qt.revision_id
 ORDER BY score DESC;
 ```
-（`doc_freq` 基于 `visible_docs` 全集合，非 `query_tf`；`corpus_stats`/`doc_lengths` 同快照。）
+- `corpus_stats` 与 `doc_freq` 基于 `visible_docs` **全集合**（非 `query_tf`）。
+- 非命中文档计入 N/avgdl（`doc_lengths` 含所有可见文档）。
+- 单条 SELECT → 天然单快照；拆分执行需显式 `BEGIN`（只读）。
 
-### 4.7 一致性/竞态
-- 全部分析在**单条 SELECT（6-CTE 是单语句）**内完成 → SQLite 单语句天然快照一致；**若实现拆分多语句必须显式 `BEGIN`（只读）**保证同一快照。
-- Remember 成功后 Recall 立即可见（同步索引，4.4）。
-- Minimize/Revive/Purge 与索引变更原子（4.4）。
-
-### 4.8 真实 SQLite 测试
-- N/df/avgdl 正确性；**非命中文档仍计入 N/avgdl**。
-- 敏感级边界（0/1/2）；无 overlay 行可见。
-- 跨 owner/agent/project 评分隔离。
-- 并发 Remember/Recall；Minimize/Revive/Purge × Recall 并发快照。
-- **索引更新失败时不出现「已成功发布但不可 Recall」**（finalTx 原子：要么都成功要么都回滚）。
+### 5.4 isVisible 等价性（无占位符交付）
+- 上方 `visible_docs` 已**逐分支展开**（user_identity/global/project/persona/annotation + visibility owner/project_agents/all_agents/shared_list + sensitivity 数值 + scope 条件）。
+- **测试**：对固定 fixture 集，`visible_docs` 的 `revision_id` 集合与 `nodes.filter(isVisible(auth, scope, sensitivity))` 逐行 diff 相等。
 
 ---
 
-## 5. P1-05 可信 MemoryService / PersistPort 边界（恢复）
+## 6. P1-F VerifiedPrincipal 与 jti 可信传递
 
+### 6.1 对象定义
+```ts
+interface VerifiedPrincipal {
+  authContext: AuthContext;   // {ownerId, agentId, projectIds, canReadGlobal, maxSensitivity, capabilities}
+  jti: string;                 // token 唯一标识
+  exp: number;                 // 过期时刻（epoch 秒）
+  issuer: string;              // 服务端校验后落地
+  audience: string;
+  kid?: string;                // 密钥 id（用于撤销/轮换）
+  algorithm: string;           // 服务端白名单内固定算法（HS256 或 kid 映射算法）
+}
 ```
-Agent / MCP Adapter
-   │   只持有 MemoryService：remember(content, scope, auth) / recall(q, auth) / query(q, auth)
-   ▼
-MemoryService（业务编排 + 权限执行 + Body 构造 Node）
-   │   只依赖 storage facade.service (get/query) + 窄化 PersistPort.persistBlob
-   ▼
-PersistPort（窄接口）：
-   persistBlob(content: Buffer, meta: {kind:'main'|'archive'}, auth): Promise<BlobHandle>
-   —— 唯一物理写入 + Reservation 入口；不暴露 StorageTx / BlobStore / raw DB / provider
-   ▼
-SqliteStorageProvider（内部私有持有 BlobStore + 事务原语）
-```
-- **接口定义**：
-  - `MemoryService`：`remember(blob, scope, provenanceFields, auth)`、`recall(query, auth)`、`query(query, auth)`；**只读 + 受信任写入编排**。
-  - `PersistPort`：`persistBlob(content, meta, auth)` → `{ref, hash, gen}`；**不含** `putWithRevision`/`minimize`/`revive`/`purge`/`registerBlobRef`/`reserveGeneration`/`blobRef`。
-  - `StorageTx`：仅 MemoryService 内部持有（接口不导出给 MCP）。
-- **createStorage 隔离延续**（`factory.ts`）：`service` 冻结、无维护方法；`maintenance` 无业务方法；`PersistPort` 由服务层组装时从 provider 内部窄化构造，**不下放**到 MCP/Agent。
-- **禁止访问**：Agent/MCP 不得持 BlobStore、raw DB、底层 provider、StorageTx、reserve/commit/takeover 原语。
+
+### 6.2 构造 / 传递 / 沿用
+- **Token verify**：`verifyToken(token)` → 校验 alg 白名单/iss/aud/exp/iat/nbf/kid/jti → 服务端查 `agent_state`/`agent_membership` + 策略（cap/maxSens/canReadGlobal 由角色规则产出，不来自 token claim）→ 构造 `VerifiedPrincipal`。
+- **MemoryService**：`remember(input, token)` → `verifyToken(token)` → `persistMemory(input, principal)`。
+- **T1/T2 沿用**：`principal` 全程只读传递；T1 用 `principal.authContext` 快速 assert；**T2 不信任快照**，`reverifyPrincipal(jti)` 实时读 `token_revocation`/`agent_state`（见下）。
+- **jti 撤销**：`reverifyPrincipal` 在 T2 内查 `token_revocation WHERE jti=?`；命中 → TxAbort('AUTH_REVOKED')。**agent 禁用**：查 `agent_state.disabled`；命中 → 拒。
+- **T2 关联 owner**：`agent_state.agent_id → owner_id`；`agent_membership(agent_id, project_id)` 供项目成员重校验。
+- **服务端策略**：`capabilities`/`maxSensitivity`/`canReadGlobal` 由服务端角色→能力规则 + 敏感上限配置产生；验证时重读（多实例共享 DB）。**不得信任 token 自带任何权限声明**。
+
+### 6.3 表（D1 前迁移，见 §7）
+- `agent_state(agent_id PK, owner_id, disabled, created_at)`
+- `agent_membership(agent_id, project_id, PK(agent_id,project_id))`
+- `token_revocation(jti PK, revoked_at, exp)`
 
 ---
 
-## 6. P1-06 Blob 身份内部派生规则（恢复）
+## 7. 内容规范化与 Migration
 
-- `ownerId` ← 经验证 `AuthContext.ownerId`（服务端可信）。
-- `ownerKey` ← `ownerKeyFor(ownerId)` **服务内部**。
-- `contentHash` ← `sha256(规范化后真实内容)`（content 规范化：UTF-8、去 BOM、NFC/按需）；**服务内部**。
-  - **单一规范化函数**贯穿「派生 contentHash」与「write 时 hash」：`normalizeContent(content)` 与落盘 hash 必须用同一函数，否则派生 hash 与 write 落盘 hash 分叉（现状 `sha256` 不规范化，`blob-store.ts:105-106` 直接 hash buf）。
-- `blobRef` ← `BlobStore.mainRefFor(ownerId, contentHash)` / `archiveRefFor(...)` **确定性内部生成**。
-- `gen`/`token`/`reserveAt` ← 只能由 Reservation 原语产生；**外部不得传入**。
-- **外部禁止传入**：任意 blobRef、ownerKey、contentHash、物理路径、Reservation handle。
-- **ACTIVE reused 校验**（§1.3 + §6.2）：核验真实世代(realGen)/kind/contentHash/quarantine/物理文件。
+### 7.1 canonical content（唯一不可变 Buffer）
+- 输入字符串 → `Buffer.from(s, 'utf8')`；输入 Buffer → 按 **strict UTF-8** 解码（非法字节 → `TextDecoder('utf-8', {fatal:true})`，失败 → `SCOPE_INVALID`/`BLOB_HASH_ERROR`）。
+- **BOM**：首 `0xEF,0xBB,0xBF` 去除。
+- **Unicode NFC**：`s.normalize('NFC')`。
+- 产出**唯一不可变 canonical Buffer** `canon = Buffer.from(normalizedNfcNoBom, 'utf8')`。
+- **单一函数** `canonicalizeContent(input): Buffer`；`contentHash = sha256(canon)` 与 `BlobStore.write(genRefFor(...), canon)` **必须用同一份 canon**（保证派生 hash == 落盘 hash）。
 
-### 6.1 remember/persist 完整参数接口
-```
-MemoryService.remember(input, auth):
-  input = {
-    content: string|Buffer,          // 用户业务内容（唯一来自用户的原始数据）
-    scope: { layer, project_id?, agent_id?, visibility, shared_with },  // 归属语义（用户声明 + 服务端校验）
-    sensitivity: 'normal'|'sensitive'|'restricted',
-    modality: 'text',
-    provenanceFields: { method, source_refs?, confidence },  // 部分用户提供
-  }
-  （结构来自 AuthContext.ownerId/agentId，不来自用户；revision_id/node_id/seq 服务端生成）
-
-PersistPort.persistBlob(content, { kind: 'main' }, auth):
-  入参 = content + kind + auth（仅此三者）
-  内部派生 = ownerKey/contentHash/blobRef/gen/token/reserveAt（全部服务端）
-  返回 = { ref, hash, gen }（只读结果，不泄露 token/reserveAt）
-```
-
----
-
-## 7. D5 Token 算法策略收紧（M1-C 最小二选一）
-**只能采用其一**：
-- **A.** 固定单一算法（如 HS256），服务端**固定配置**并**拒绝任何其他 alg**；若允许多个 HS256 key，`kid`（若存在）**只映射到 HS256 key**。token header 声明的 alg 若 ≠ 固定值 → 拒。
-- **B.** 立即实现 `kid → 固定算法 → 对应密钥类型` 的严格映射；**验证时 token header 的 `alg` 必须等于 kid 映射表中该 kid 声明的算法**（杜绝 header 谎报 alg、kid 指向不同算法族的混淆）；密钥类型与算法族绑定。
-
-**不得**允许多算法共用未绑定类型的密钥逻辑、再推迟防混淆到完整初版。
-
-保留 v3.1 其余要求：iss/aud 校验、exp/iat/nbf（时钟偏差 ≤60s）、kid 可信环、jti 撤销、Agent 禁用即时拒绝、Recall/Persist 每次 `verify()` 生效、多实例共享撤销数据。
-**撤销记录清理**：撤销表不因 TTL 清理导致仍在有效期的 token 重新有效——`cleanup` 只删除「`exp` 已过 + 撤销记录写入时间早于 `exp`」的行；对未过期 jti 永不删。
+### 7.2 迁移顺序与 Down 限制
+| 序 | 迁移 | 内容 |
+|---|---|---|
+| 007 | `agent_state` / `agent_membership` / `token_revocation` | 身份与撤销（持久化、多实例共享） |
+| 008 | `search_terms` + 索引 | BM25 语料 |
+| （预留） | `unfreeze` / `freezeActiveObject` 原语 | 纯代码，无新表（复用 blob_objects.quarantine_reason） |
+- **Down 限制**：007/008 均为**纯新增表**，Down = `DROP TABLE`（数据可重建）；但 `search_terms` 由节点**重建**（recall 语料可从 blob 重新分词），故允许 Down 时丢弃。`agent_state`/`agent_membership`/`token_revocation` 为**权威授权数据**，Down 前须 preflight 确认无在线服务依赖，否则拒绝。preflight 沿用现有 `preflight.ts` 单源判定。
 
 ---
 
 ## 8. 现有能力 vs 新增能力对照
 | 能力 | 现有（代码依据） | M1-C 新增 |
 |---|---|---|
-| finalTx 失败回滚 | ⚠️ `withTx` 返回 {ok:false} 仍 COMMIT（`sqlite-provider.ts:108`） | `_persistCore` 抛 TxAbort + 外层映射 TxResult |
-| ACTIVE 复用 | ⚠️ `reserveGeneration` 无条件 reused、不查 quarantine（`reservation.ts:95-98`） | 复用在 finalTx 重校验 + quarantine fail-closed |
-| quarantine | ⚠️ 仅 `state='WRITING'`（`reservation.ts:294-299`） | `freezeActiveObject`(ACTIVE CAS) + `unfreezeActiveObject` |
-| WRITING 接管 | ⚠️ `takeoverReservation` 无生产调用（`reservation.ts:207`） | 维护 Worker 周期 `reconcileBlobsReservations()` |
-| 迟到文件枚举 | ⚠️ `scanner` 仅 DB 对账、`ReconcileFile` 无 fileHash（`scanner.ts`） | 安全物理枚举 + fileHash + gen0 判定 |
-| BM25 | ❌ LIKE + score 1.0（`sqlite-provider.ts`） | `search_terms` + 6-CTE + 单快照统计隔离 |
-| Token | ❌ 无 identity 层 | HS256 固定(或 kid 严格映射) + 撤销表 |
+| 精确 abort（含 reserveAt） | ⚠️ `abortReservation` 缺 reserveAt，`abortOrphanGen` 传空 token 忽略返回（`sqlite-provider.ts:122-142`, `reservation.ts:259-285`） | `abortReservationExact`（完整 CAS） |
+| 原子首写入口 | ⚠️ `putWithRevision` 只登记不写 Blob | `PersistPort.persistMemory`（一体） |
+| 文件分类清理 | ⚠️ `builtinEnumerate` 私有、分级内联（`down-preflight.ts`） | 导出分级分类器 + `.tmp/.del 租约` + 精确 tombstone 删除 |
+| registerBlobRef 复活 | ⚠️ `DELETED→ACTIVE` 直接复活、不清 quarantine（`blob-lifecycle.ts:65-75`） | 移除复活分支，首写走 persistMemory |
+| ACTIVE 冻结 | ❌ | `freezeActiveObject` / `unfreezeActiveObject`（CAS+readVerified） |
+| BM25 | ❌ LIKE+1.0（`sqlite-provider.ts`） | search_terms + 6-CTE 可执行 SQL + ln/JS 兜底 |
+| Token 身份 | ❌ 无 identity 层 | VerifiedPrincipal + jti + 撤销表 |
 
 ## 9. M1-C 最小 vs 完整初版
 | 项 | M1-C 最小 | 完整初版 |
 |---|---|---|
-| ACTIVE 损坏修复 | fail-closed 冻结 + 人工（不自动重建） | 自动重建（后续） |
-| BM25 中文分词 | 单字/二元组降级 | 专有分词 |
+| ACTIVE 损坏修复 | fail-closed 冻结+人工 | 自动重建 |
+| BM25 中文分词 | 单字/二元组 | 专有分词 |
 | Token 算法 | 固定 HS256（或 kid 严格映射） | 多 kid 轮换 + 宽限 |
-| 索引一致性 | 同步（finalTx 内） | 后台批处理（可选优化，不破坏一致性） |
-| 撤销清理 | 仅删已过期记录 | 时间戳 + 宽限 |
+| ln() | SQL ln() 可用则用，否则 Math.log 回退 | 统一服务端计算 |
+| 撤销清理 | 仅删已过期 | 时间戳+宽限 |
 
 ## 10. 工作包依赖（不变）
-W5 → W6 → W1 → W3 → W2 → W4 → W8 → W9 → W10。
+W5(身份/Token) → W6(权限) → W1(persistMemory 核心) → W3(接口/异常恢复) → W2(Remember) → W4(BM25) → W8(MCP) → W9(错误码/审计) → W10(e2e)。
 
 ## 11. 逐项关闭说明
-- **P1-01**：§1 两路径 + TxAbort + revifyAuth + 8 注入测试 → 关闭。
-- **P1-02**：§2 收敛时序 + gen0 合法保留（非仅 hash）+ ReconcileFile.fileHash + 调度 + 7 测试 → 关闭。
-- **P1-03**：§3 freezeActiveObject CAS + 调用链五条 + unfreezeActiveObject + 并发测试 → 关闭。
-- **P1-04**：§4 DDL/分词/公式/6-CTE/生命周期/一致性/8 测试 → 关闭。
-- **P1-05**：§5 边界恢复 → 关闭。
-- **P1-06**：§6 派生规则 + 接口 → 关闭。
-- **D5**：§7 算法收紧 + 撤销清理 → 关闭。
+- **P1-A**：§1 `abortReservationExact`（真实 token+at CAS，原子三件事，changes===1，COMMIT 异常重查不删 ACTIVE，覆盖 write/readVerified/T2/DB/commit 五类失败）→ 关闭。
+- **P1-B**：§2 `PersistPort.persistMemory` 单原子入口 + 接口 + 依赖层，否定 `persistBlob→put` 拆分 → 关闭。
+- **P1-C**：§3 分类清理责任表 + ACTIVE hash 不一致转 freeze + 多轮收敛测试 → 关闭。
+- **P1-D**：§4 移除 registerBlobRef 复活 + 全生效 quarantine + purge 清 reason + unfreeze CAS + 状态图 + 并发测试 → 关闭。
+- **P1-E**：§5 无占位符可执行 SQL（六阶段 + qterms/qprojects 展开）+ ln 实测可用 + isVisible 等价测试 → 关闭。
+- **P1-F**：§6 VerifiedPrincipal 完整定义 + verify/T1/T2 传递 + jti 撤销 + agent 禁用 + 三张表 → 关闭。
+- **内容/migration**：§7 canonical Buffer 单点 + 007/008 迁移顺序 + Down 限制 → 关闭。
 
-## 12. 不修改事项与技术异议代码依据
-- **不改 `withTx`**：其「返回 {ok:false} 仍 COMMIT」是 minimize/purge 既有语义；persist 通过 TxAbort 规避，不影响它们（`sqlite-provider.ts:103-118`）。
-- **`reserveGeneration` ACTIVE 分支需改**（加 quarantine 谓词）——这是 P1-03 的代码需求，属「新增修改」而非「误写已具备能力」；现状确无条件 reused（`reservation.ts:95-98`）。
-- **`clearQuarantine` 仅 WRITING**：故 ACTIVE 解冻需新 `unfreezeActiveObject`，不误用（`reservation.ts`）。
-- **物理枚举未接线**：`scanner.ts` header 明示「文件系统枚举由维护面完成」——P1-02 物理发现为新增工作，非已成能力。
-- **无新增 P0 数据安全缺口**；P2（中文分词/撤销表 TTL）/P3（密钥宽限配置化）继续进 backlog，不升级。
+## 12. 技术异议/不修改依据
+- 不改 `withTx`：`{ok:false}` 仍 COMMIT 是 minimize/purge 既有语义，persist 用 TxAbort 规避。
+- `registerBlobRef` 复活移除会影响现有 `purge-reconcile` 等测试——属 M1-C 语义收紧，需在 W1 同步改造测试；设计已标注。
+- `ln()` 实测可用，但按主审要求提供 Math.log 回退，不以「偶然支持」为据。
 
-（v3.2 不含生产代码；仅文档修订。）
+（v3.2.1 不含生产代码；仅文档修订。）
