@@ -350,3 +350,17 @@ Adapter 绝不能：
 - 用户打开自动调度，只能触发用户预授权范围内的自动流程；超出范围进入 APPROVAL_REQUIRED。
 
 能力状态、Host 命令和计划门禁见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。
+
+
+## 16. 删除操作的授权边界
+
+M2 Forget/Purge 是内容生命周期动作，不得由普通任务执行权限或 Host Adapter 身份代替。
+
+- `task:cancel`、`task:dispatch`、`memory:write` 不自动包含 `memory:forget` 或 `memory:purge`。
+- Forget 和 Purge 应有独立能力与资源范围；SOURCE_AND_DESCENDANTS / PROJECT_SCOPE 等扩大范围删除必须更高审批等级。
+- M5 Coordinator 只能提出删除请求；M2 权威服务负责验证操作人授权、计算删除闭包、写 Deletion Event 和触发清理。
+- Cleanup Worker 只凭已提交 Deletion Event 的最小作用域执行，不具备创建新删除范围或自行扩大目标的权限。
+- Host Adapter 的 execution.context.delete 等能力只能删除指定授权 Execution/Content Manifest，不得把其凭证用于任意项目/会话。
+- 审计只记录操作者、对象 ID、范围、原因类别、状态和回执；不得将被删正文写进理由字段。
+
+详细删除授权范围见 [DATA-DELETION-PROPAGATION-CONTRACT.md](DATA-DELETION-PROPAGATION-CONTRACT.md)。
