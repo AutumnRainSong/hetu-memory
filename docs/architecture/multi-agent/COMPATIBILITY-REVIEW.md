@@ -252,3 +252,18 @@ Not allowed: one shared status machine for Task, Proposal, Memory Revision, and 
 ### 新增总体结论
 
 D-04 至 D-06 和任务事件契约扩大了 M5 的可验收范围，但没有改变 M1-C/M2/M3/M4 的职责边界。当前不能据此推断项目已经拥有跨设备项目记忆同步、Schulze 选举实现、宿主级隔离接管或通用任务事件 Worker；以上能力都需要独立设计、实现和验收。
+
+## C-17：M5 任务动作权限必须与 M1-C AuthContext 分离
+
+- **已核对事实**：当前分支 src/auth/context.ts 的 AuthContext 将 ownerId 定义为工作空间边界、agentId 定义为 Agent 逻辑身份、projectIds 定义为可信验证后的项目范围；capabilities 当前仅包括 memory:write/supersede/minimize/revive/purge 等记忆动作。
+- **风险**：若 M5 将 projectIds 或 memory:write 直接当作任务管理权限，Agent 可能在没有明确授权时分配其他 Agent、派发宿主命令、批准成果或强制接管；也可能把工作空间所有者、项目所有者和 Task 创建者混为一谈。
+- **建议**：M5 增设独立任务动作授权层，按主体身份、资源范围、动作 Grant、Task 状态/Revision/Fence 和必要审批逐层验证；复用可信身份，不复用记忆 capabilities 作为任务权限。
+- **必须验证**：缺失身份失败关闭；projectIds 不自动赋予 assign/dispatch/takeover；Agent 私有记忆不因项目成员资格开放；成员/Grant 撤销与任务提交并发时旧权限不能继续写入。
+- **状态**：M1-C/M5 跨领域安全阻断项；M1-C AuthContext 当前定义不应在本轮未经授权修改。
+
+## C-18：Host Adapter 凭证必须是单命令最小权限
+
+- **风险**：若 Adapter 持有项目级通用 Token、可以读取完整记忆或自行决定取消/接管，则宿主插件或 Adapter 凭证泄露可能扩大成项目级控制权。
+- **建议**：Dispatcher 仅向经过认证的 Adapter 实例发放绑定 command_id、idempotency_key、Host Instance、Task/Execution/Lane/Fence、命令类型和短期有效期的最小命令授权；回调先进入 Inbox，再按当前状态/Fence 校验，不允许回调声明用户批准。
+- **必须验证**：过期/撤销/换 Host/换 Execution 的命令凭证失败；回调重放去重；Adapter 不能自行分配、批准、导出或强制接管；未知投递结果先核查、不盲目重发。
+- **状态**：M5 Host Adapter 首版安全阻断项，具体签发/签名/轮换方式待真实宿主接口核验。

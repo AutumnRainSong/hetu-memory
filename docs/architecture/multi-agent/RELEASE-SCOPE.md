@@ -207,3 +207,19 @@ M5 属于首版必需，但不意味着所有 M5 代码要等 M4 完成后才开
 | 任务/事件保留与删除 | 服从 owner/project 权限、用户数据权利和 M2 删除保证 | 必须完成安全审查 |
 
 **D-02 已关闭：完整 M5 属于首版必需范围。上述待审查事项是实现细节，不得被解释为可以把 M5 削减为接口预留或延后至首版之后。**
+
+## 8. M5 身份与任务动作权限（首版必需）
+
+首版必须完成独立的任务动作授权链，不能只完成 Agent 名册和项目成员查询。具体内容：
+
+- 复用 M1-C 的可信身份和项目成员关系，但 M1-C memory capabilities 与 M5 task capabilities 分离；
+- 定义用户、项目 Owner/Admin、Coordinator、Executor、Reviewer、Viewer、内部 Worker、Host Adapter 的身份与授权边界；
+- 为 task:create/read/assign/accept/dispatch/checkpoint/submit/review/cancel/takeover、Fence 撤销、正式 Decision 审批、项目导入导出/RECLAIM 和策略修改建立动作矩阵；
+- 采用 deny-by-default、最小授权、资源范围约束、短期 Grant、可撤销委托和服务端事务内重验；
+- Host Adapter 只能持有单条命令的最小权限，不能持有项目级通用权限；Scheduler/模型输出只能建议，不能授权；
+- 强制接管、重大审批、完整项目记忆导出和设备 RECLAIM 必须具备明确授权来源；默认由用户确认，自动化只能执行用户预先配置的精确授权策略；
+- 任务权限、Task Event、Host Command、Fence、M2 删除和 M4 Decision 的跨域边界必须通过 AUTH-01 至 AUTH-34 验收。
+
+**出口：** 无缺失/伪造身份、跨项目访问、权限推导越权、过期 Grant、旧 Fence 回写、Adapter 凭证扩大、跨设备恢复旧授权等问题；安全不变量不得通过 GUI 关闭。
+
+上述内容是首版安全架构建议，需独立架构审查，不代表用户已确认具体角色预设或授权策略。

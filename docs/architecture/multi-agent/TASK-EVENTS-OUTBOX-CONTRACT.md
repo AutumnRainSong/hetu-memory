@@ -601,3 +601,17 @@ GUI/监控界面至少显示：
 - Host Adapter：对外命令和回调的唯一可信边界；河图不能虚报宿主能力。
 
 **本契约只冻结任务事件/命令的产品语义、可靠性不变量和首版验收要求。具体表结构、索引、事务边界、API、错误码、Worker 和 M3 共用代码的抽象方式，必须在六项跨模块契约完成后，结合最新代码基线另行设计和审查。未经用户明确授权，不得开始生产代码或数据库迁移。**
+
+## 13. 与 M5 任务动作授权的集成
+
+Task Event Journal 和 Host Command Outbox 只能记录、保存已获授权的业务动作，不能成为授权来源。事件被成功写入不代表动作本身有权执行。
+
+1. 创建 Task 状态变更、对应 Task Event 和 Host Command 的事务，必须在权威服务边界完成身份、项目范围、动作 Grant、必要审批、Task Revision、Lane/Fence 和状态校验。
+2. 授权检查不能只发生在 UI、模型提示词或事务开始之前；可能影响写入的 Grant 撤销版本、成员资格、当前 Assignment 和 Fence 必须在权威事务内重新验证。
+3. 事务失败或授权失败时，Task 状态、Task Event 和 Host Command 一起回滚；不得留下可被 Dispatcher 领取的未授权命令。
+4. Dispatcher 只能消费已经由合法业务流程写入的命令；不得根据 Scheduler 自由文本、Agent 输出或回调 payload 临时创造授权。
+5. Host Adapter 的凭证仅允许执行该条已授权命令，不提供项目级读取/分配/审批能力；Host Event Inbox 的来源认证与业务授权是两项不同检查。
+6. 回调可以证明宿主报告了某个事实，但不能证明用户批准、Task 验收或 M4 Decision 已通过；这些必须回到相应权威服务验证。
+7. 授权撤销后，尚未派发的命令应阻止领取；已派发或结果未知的命令进入核查/取消流程，不能伪装成未执行。
+
+完整主体、动作矩阵、Grant、用户确认和验收规则见 [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md)。本节为跨契约边界，不冻结具体授权凭证或数据库字段。

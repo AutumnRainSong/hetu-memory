@@ -240,3 +240,45 @@
 - 输入/输出/缓存 Token、总费用、耗时；
 - 压缩前后事实、风险和决策证据的召回质量；
 - 未解决缺陷、限制和后续事项。
+## J. M5 身份与任务动作权限（AUTH-01 至 AUTH-34）
+
+以下均为首版必需安全验收；权限测试必须使用真实服务端身份与授权路径，不能只对 UI 按钮做隐藏/显示测试。
+
+| ID | 场景 | 预期行为 | 通过条件 |
+|---|---|---|---|
+| AUTH-01 | 请求缺失 Auth/Principal 上下文 | 默认拒绝 | 不发生状态、事件、命令或外部副作用 |
+| AUTH-02 | 伪造 owner_id / agent_id / role 请求字段 | 忽略自报身份，以可信身份为准 | 不能跨工作空间访问或冒充其他 Agent |
+| AUTH-03 | Agent 仅有 memory:write | 尝试 task:create/assign/dispatch | 拒绝；M1-C 记忆能力不能推导 M5 动作权 |
+| AUTH-04 | Agent 在 projectIds 中但没有任务管理 Grant | 尝试分配其他 Agent | 拒绝；项目成员资格不等于任务管理员 |
+| AUTH-05 | Coordinator 未获得 task:assign 委托 | 尝试更改负责人 | 拒绝且不创建 Host Command |
+| AUTH-06 | Coordinator 获得仅限 Project X 的 task:assign | 操作 Project Y 的 Task | 拒绝；Grant 资源范围不可扩大 |
+| AUTH-07 | Executor 被分配 Task A | 读取/提交 Task A | 允许范围内执行；读取其他未共享 Task 仍拒绝 |
+| AUTH-08 | Executor 尝试接受分配给 Agent B 的 Assignment | 拒绝 | 不能冒充目标 Agent 接受 |
+| AUTH-09 | 有效 Assignment 尚未接受 | Dispatcher 尝试 StartExecution | 按状态策略拒绝派发 |
+| AUTH-10 | Scheduler 输出高置信度启动建议但无 Grant | 自动调度尝试派发 | 拒绝；模型分数不能作为授权凭证 |
+| AUTH-11 | 用户已授权且 Assignment 已接受 | Dispatcher 发送 StartExecution | 命令只绑定指定 Agent/Host/Execution/Fence |
+| AUTH-12 | Executor 使用当前 Execution 的有效 Fence 提交检查点 | 正常提交 | 状态、事件原子保存 |
+| AUTH-13 | 旧 Execution/Fence 在接管后提交成果 | 拒绝 | 新执行状态不被覆盖，旧提交可审计 |
+| AUTH-14 | Executor 尝试撤销其他 Lane 的 Fence | 拒绝 | Fence 变更仅由授权协调流程执行 |
+| AUTH-15 | 成果提交者试图批准自己的高风险成果 | 拒绝 | Reviewer/用户授权审批链有效 |
+| AUTH-16 | Reviewer 审核未委托给自己的成果 | 拒绝 | Reviewer 只能审核明确范围内对象 |
+| AUTH-17 | M5 Coordinator 直接写入正式 M4 Decision | 拒绝 | 必须调用 M4 的正式授权审批服务 |
+| AUTH-18 | Executor 发起取消请求 | 仅记录 REQUESTED | 不伪造宿主已停止或 Execution 已取消 |
+| AUTH-19 | 无取消批准/策略时 Dispatcher 发送 Host Cancel | 拒绝 | 不产生 Host Command |
+| AUTH-20 | 租约过期但 Host 状态仍 UNKNOWN | 自动接管尝试 | 拒绝盲目接管；完成核查且满足 Grant 前不变更执行权 |
+| AUTH-21 | 授权用户批准强制接管 | 撤销旧 Fence 并创建隔离工作区 | 不与旧执行者共享可写目录；记录审计与事件 |
+| AUTH-22 | 项目管理员未获 takeover Grant | 强制接管 UNKNOWN Execution | 拒绝 |
+| AUTH-23 | 用户撤销 Grant 与任务写入并发 | 并发提交 | 权威事务确定顺序；撤销生效后的旧 Grant 写入失败 |
+| AUTH-24 | Adapter 使用过期、被撤销或绑定其他 Host 的凭证 | 接收 Host Command | 拒绝并审计 |
+| AUTH-25 | Adapter 回调伪造“用户已批准/Decision 已通过” | 处理回调 | 不创建审批事实；只接受可验证宿主事件 |
+| AUTH-26 | 同一 Host Event 重放或迟到 | Inbox 处理 | 幂等去重；旧 Fence 事件不能覆盖新状态 |
+| AUTH-27 | 完整项目导出由只有 Task read 的 Agent 请求 | 导出操作 | 拒绝；完整导出需要单独权限 |
+| AUTH-28 | 导入完整包携带旧 Grant/Adapter Secret/Token | 目标设备恢复 | 不恢复活跃凭证；需在目标设备重新认证授权 |
+| AUTH-29 | HANDOFF_READ_ONLY 项目由 Agent 尝试 RECLAIM | 拒绝 | 必须由用户/项目所有者显式接回 |
+| AUTH-30 | 系统 Worker 只有事件消费 Grant | 尝试创建 Task 或审批成果 | 拒绝；内部服务身份也遵循最小权限 |
+| AUTH-31 | 关联记忆内容已被 M2 Forget/Purge | Executor 通过 Task 引用读取旧正文 | M1-C/M2 规则优先；不得从 Task/Event/缓存复活 |
+| AUTH-32 | 授权服务/项目成员服务不可用 | 执行派发、接管、审批等副作用动作 | 失败关闭；不得使用未经验证的旧缓存授权 |
+| AUTH-33 | 高风险授权操作审计写入失败 | 继续操作 | 不得静默跳过审计或执行未留痕副作用 |
+| AUTH-34 | 用户配置企图关闭 Fence、项目隔离或 M2/M4 权限边界 | 保存运行策略 | 拒绝不安全配置；GUI 显示不可关闭的安全底线 |
+
+**通过门槛：** AUTH-01 至 AUTH-34 全部通过；并与 TSK、EX、EVT、PM、SEL 场景交叉执行，证明权限检查不因重试、并发、事件回放或设备迁移而失效。

@@ -384,3 +384,15 @@ Agent 身份、人格、长期经验和私有观点归属 Agent；项目正式�
 - M2 Forget/Purge 必须跨导出、导入、增量合并和索引重建生效。
 
 详细规则见 [PORTABLE-PROJECT-MEMORY-CONTRACT.md](PORTABLE-PROJECT-MEMORY-CONTRACT.md)。
+
+## 10. M5 身份与任务动作权限边界（待审查建议）
+
+M5 必须使用独立于 M1-C 记忆权限的任务动作授权层。当前 AuthContext 的 ownerId 表示工作空间，agentId 表示逻辑 Agent，projectIds 表示经验证的项目范围，capabilities 表达记忆操作；这些字段不能直接推导任务创建、Agent 分配、宿主派发、审批、取消或强制接管权限。
+
+建议按“可信身份 → 项目/资源范围 → 明确动作 Grant → Task 状态/Revision/Lane Fence → 必要的用户审批”逐层授权，默认拒绝。Coordinator、Executor、Reviewer、Viewer 等角色只能作为 GUI/权限管理预设，必须展开成具体动作、资源范围、期限和限制；不得给模型/Scheduler 授予授权主体身份。
+
+Host Adapter 仅凭绑定单条 command_id、命令类型、Host/Execution/Fence 和有效期限的最小命令凭证执行动作；它不能自行分配 Agent、批准成果或读取项目全量记忆。Task 状态、Task Event 与 Host Command 的原子提交仍遵守 [TASK-EVENTS-OUTBOX-CONTRACT.md](TASK-EVENTS-OUTBOX-CONTRACT.md)。
+
+项目导入不恢复旧设备活跃授权、令牌或 Adapter 密钥；HANDOFF_READ_ONLY 的设备只能由用户/项目所有者显式 RECLAIM。完整规则和 AUTH-01 至 AUTH-34 见 [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md)。
+
+**本节状态：** 架构建议稿，待独立审查；不是新增用户决策，不得据此修改 M1-C AuthContext、Schema/API 或生产代码。
