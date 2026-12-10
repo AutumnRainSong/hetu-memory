@@ -267,3 +267,25 @@ D-04 至 D-06 和任务事件契约扩大了 M5 的可验收范围，但没有�
 - **建议**：Dispatcher 仅向经过认证的 Adapter 实例发放绑定 command_id、idempotency_key、Host Instance、Task/Execution/Lane/Fence、命令类型和短期有效期的最小命令授权；回调先进入 Inbox，再按当前状态/Fence 校验，不允许回调声明用户批准。
 - **必须验证**：过期/撤销/换 Host/换 Execution 的命令凭证失败；回调重放去重；Adapter 不能自行分配、批准、导出或强制接管；未知投递结果先核查、不盲目重发。
 - **状态**：M5 Host Adapter 首版安全阻断项，具体签发/签名/轮换方式待真实宿主接口核验。
+
+
+## C-19：当前仓库尚无 M5 Host Adapter / Scheduler 实现
+
+- **已核对事实**：PR #7 当前分支递归文件树中的 src/** 只有 auth、errors、storage 模块；未发现 Host Adapter、Agent Directory、Scheduler Provider、Dispatcher 实现。当前测试树存在记忆权限 E2E，但没有真实宿主 Adapter 端到端用例。
+- **风险**：如果文档把未来接口写成当前能力，可能导致误判真实宿主已经可启动、查询、停止或恢复 Agent；仅用 Mock 测试也无法证明 D-01 的宿主协作链路。
+- **建议**：先冻结宿主无关的能力与命令契约，再实测一个真实宿主（建议优先盘点 DSH）。每项能力记录 Host/Adapter 版本、运行环境、实测证据和限制。
+- **必须验证**：真实 StartExecution、幂等键、结果未知后的核查、真实状态回传、工作区隔离、Adapter 重启恢复和事件去重；不支持的 Cancel/Pause/Resume 明确显示 UNKNOWN/UNSUPPORTED。
+- **状态**：M5 首版端到端发布阻断项；本轮仅有设计契约，尚未做真实 DSH 联调。
+
+## C-20：Adapter 能力声明与运行可用性不能混为一谈
+
+- **风险**：静态 capability list 不能反映版本变化、权限不足、当前 Host 不健康、环境缺少工具或状态查询不可靠；Scheduler 可能因此派发不可执行任务。
+- **建议**：每项能力采用 SUPPORTED/UNSUPPORTED/UNKNOWN/DEGRADED 状态，并附 Adapter/Host 版本、验证证据、更新时间、实例范围和当前健康状态。Adapter 自报只算声明，不足以证明可用。
+- **必须验证**：未验证/过期/降级能力不能通过硬门槛；能力漂移使旧 Plan STALE；Host 状态未知时不能自动派发依赖它的命令。
+
+## C-21：Scheduler 模型计划必须经过确定性验证和授权提交
+
+- **风险**：模型直接创建 Assignment、切换执行模式或调用 Host Adapter，可能覆盖用户指令、越权派发、生成循环依赖或超出并行/预算约束。
+- **建议**：模型只输出结构化 Plan Proposal；独立 Schema Validator、Deterministic Plan Validator、Authorization/Approval Gate 通过后，由 Plan Committer 原子保存计划、事件与命令。自动调度必须受用户预授权的资源/风险/预算边界约束。
+- **必须验证**：用户显式模式不被覆盖；无 Grant 不派发；计划过期不执行；模型失败回退手动；硬门槛失败不能被候选分数抵消；并行 Lane 必须隔离。
+- **状态**：M5 首版调度安全发布阻断项。
