@@ -240,6 +240,15 @@ Not allowed: one shared status machine for Task, Proposal, Memory Revision, and 
 - **必须验证**：租约至少覆盖三个心跳周期；核查窗口覆盖配置的次数/间隔；宿主不支持的能力显示为不可用而非假成功；普通配置不能关闭 fencing、关键检查点、权限和工作区隔离。
 - **状态**：M5 GUI/Adapter 设计阻断项；尚未验证真实 DSH Adapter 能力。
 
+### C-16：Task Event Journal 与当前记忆 Outbox 的领域边界
+
+- **已核对事实**：当前 OutboxEntry 只允许 digest/index/gc；迁移 001 的 outbox.kind 有相同 CHECK；主键为 (kind, entity_id, seq)；insertOutbox 仅允许本次写入节点、项目或 owner 的 entity_id；当前表只有 created_at/consumed_at，没有通用 claim lease、attempt_count、next_attempt_at 或 delivery status。src/storage 目录当前也没有可直接供 M5 调用的通用 Outbox Worker。
+- **M3 设计事实**：M3 主要处理用户 RAW、Session Digest、Watermark、记忆 Outbox、背压和恢复；第一版研发计划当前仍将 M3 标为待实现。
+- **设计要求**：M5 应拥有独立 Task Event Journal、Host Command Outbox 和 Host Event Inbox；Task 状态、事件、待发命令必须按本契约原子提交。内部投影通过消费者游标/Receipt 幂等处理。
+- **兼容性关注**：M3 的可靠 Worker 技术是否能抽象成通用领取/退避/幂等执行器；若能复用，只复用算法和基础设施，不共享记忆 Outbox 表、kind、entity_id 权限或 Digest 状态机。
+- **必须验证**：状态/事件/命令原子性、Host 命令重复和未知结果、Inbox 崩溃恢复、乱序回调、旧 Fence 拒绝、独立 Lane 不互相阻塞、跨设备未确认命令核验、M2 删除防复活。
+- **状态**：M3/M5 事件与投递契约阻断项；不能只为当前 Outbox 增加 task kind 结束设计。
+
 ### 新增总体结论
 
-D-04 至 D-06 扩大了 M5 的可验收范围，但没有改变 M1-C/M2/M3/M4 的责任边界。当前不能据此推断项目已经拥有跨设备项目记忆同步、Schulze 选举实现或宿主级隔离接管代码。以上三项均为必须完成的设计和实现工作。
+D-04 至 D-06 和任务事件契约扩大了 M5 的可验收范围，但没有改变 M1-C/M2/M3/M4 的职责边界。当前不能据此推断项目已经拥有跨设备项目记忆同步、Schulze 选举实现、宿主级隔离接管或通用任务事件 Worker；以上能力都需要独立设计、实现和验收。
