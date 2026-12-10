@@ -26,13 +26,15 @@
 | [ACCEPTANCE-TESTS.md](ACCEPTANCE-TESTS.md) | 任务接续、选举、便携记忆、异常恢复、权限和 Token 等验收场景 | 验收清单，待执行 |
 | [COMPATIBILITY-REVIEW.md](COMPATIBILITY-REVIEW.md) | M1-C 至 M5 现有代码与职责边界的兼容性核对 | 初审，待新契约复核 |
 | [RELEASE-SCOPE.md](RELEASE-SCOPE.md) | 首版发布门槛和 M5 内部实施优先级 | 范围建议稿 |
-| [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md) | M5 主体身份、任务动作授权、审批门禁与 Host Adapter 最小权限 | 首版安全建议稿，待独立审查 |\n| [DECISIONS.md](DECISIONS.md) | 用户确认的产品决策记录 | 持续维护 |
+| [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md) | M5 主体身份、任务动作授权、审批门禁与 Host Adapter 最小权限 | 首版安全建议稿，待独立审查 |
+| [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md) | 宿主注册/能力验证、命令协议、状态回传与确定性调度验证 | 首版架构建议稿，待独立审查 |
+| [DECISIONS.md](DECISIONS.md) | 用户确认的产品决策记录 | 持续维护 |
 
 ## 当前设计范围
 
-- M5 必须进入首版发布范围，但具体 Schema、API、事件契约和实现顺序须经过六项跨模块契约审查。
-- 已形成：任务身份与交接、方案选举、便携项目记忆、任务状态与执行异常恢复、任务事件与 M3 Outbox 集成、M5 任务动作权限六部分设计。
-- 后续仍需完成：Host Adapter/调度器能力契约、M2 删除传播与 Token/费用统计等跨模块契约。
-- 后续全仓 Markdown 清理与 README/项目描述重写，仍应在六项契约完整后统一执行。
+- M5 必须进入首版发布范围，但具体 Schema、API、事件契约和实现顺序须经过七项 M5 核心契约审查。
+- 已形成：任务身份与交接、方案选举、便携项目记忆、任务状态与执行异常恢复、任务事件与 M3 Outbox 集成、M5 任务动作权限、Host Adapter 与 Scheduler 能力七部分核心设计。
+- 后续仍需完成：M2 删除传播、Token/费用统计等跨模块契约。
+- 后续全仓 Markdown 清理与 README/项目描述重写，仍应在七项 M5 核心契约及剩余跨模块契约完成后统一执行。
 - 在整体架构审查通过并获得明确实施授权之前，不得据此修改生产代码、数据库迁移或 M1-C 冻结设计。
 - 本目录文档优先于旧文档中与 D-01 至 D-06 冲突的产品范围表述；旧实现审计、R4 验证和历史决策证据仍应保留。
