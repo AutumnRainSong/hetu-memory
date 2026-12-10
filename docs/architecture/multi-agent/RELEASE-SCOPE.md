@@ -239,3 +239,19 @@ M5 首版必须证明至少一个真实宿主 Adapter 的完整端到端闭环�
 - 模型/宿主异常必须安全回退；不能无限重规划，也不能把 UNKNOWN 当作 FAILED/STOPPED。
 
 **出口：** ADP-01..30 与 SCH-01..24 全部通过；至少一个真实宿主端到端报告通过；提供 Adapter/Host 版本矩阵、能力验证证据、限制和独立 QA 签认。
+
+
+## 11. M2/M3/M4/M5 内容删除传播与防复活（首版硬门禁）
+
+首版必须完成跨模块内容删除闭环；不得把“删除 Memory Node 行”视为 Purge 完成。
+
+- 支持 Minimize / Forget / Purge 三种不同语义；Forget 立即隐藏并阻断派生，Purge 永久删除目标范围内全部受管副本；
+- 明确 OBJECT_AND_DESCENDANTS 与 SOURCE_AND_DESCENDANTS 删除范围，必要时支持 Project Scope 高风险删除；
+- 为 RAW/Session Digest、Memory Node、Blob/Archive、Embedding/FTS/HNSW、Graph、Task Event、Checkpoint/Handoff、Deliverable/Proposal/Election、Prompt Cache、Host Session/Artifact 建立可追踪来源与副本清单；
+- 删除意图必须先持久提交，再执行文件/索引/远程清理；所有清理任务持久、幂等、可恢复、可重试；
+- Blob 物理删除必须进行共享引用保护；ENOENT 可幂等成功，其他文件系统错误不得吞掉；
+- 跨设备使用稳定 Deletion Event ID、作用域化指纹和因果关系；导入时先应用墓碑，再导入事件/Blob/索引；
+- Host/第三方服务不能确认删除或离线备份不能远程撤销时，GUI 必须清晰显示 EXTERNAL_UNCONFIRMED/离线备份边界；
+- M5 只保存内容引用，不建立第二套删除权威；M2 负责删除状态和清理闭环，M3/M4/M5/Host 回报处理回执。
+
+**出口：** DEL-01..DEL-40 全部通过；C-22..C-27 代码审查问题完成整改和独立 QA；旧完整包、崩溃恢复、真实文件系统故障、共享 Blob、RAW/Digest 重放、真实 Host 删除回执均有可复核证据。
