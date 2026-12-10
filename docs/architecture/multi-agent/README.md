@@ -22,6 +22,7 @@
 | [SOLUTION-ELECTION-CONTRACT.md](SOLUTION-ELECTION-CONTRACT.md) | 多 Agent 独立候选的资格筛选、评分、两两选举、胜出验证与落选内容清理 | 首版设计稿 |
 | [PORTABLE-PROJECT-MEMORY-CONTRACT.md](PORTABLE-PROJECT-MEMORY-CONTRACT.md) | 干净/完整导出、项目身份、防冲突、A→B→A 增量合并、脱手设备 | 首版设计稿 |
 | [EXECUTION-RECOVERY-CONTRACT.md](EXECUTION-RECOVERY-CONTRACT.md) | Task Revision、Lane/Fence、状态机、API 超时、异构 Agent 恢复、GUI 参数 | 首版设计稿 |
+| [TASK-EVENTS-OUTBOX-CONTRACT.md](TASK-EVENTS-OUTBOX-CONTRACT.md) | Task Event Journal、Host Command Outbox、Host Event Inbox、M3 边界、原子性/幂等/重放 | 首版设计稿，待跨模块审查 |
 | [ACCEPTANCE-TESTS.md](ACCEPTANCE-TESTS.md) | 任务接续、选举、便携记忆、异常恢复、权限和 Token 等验收场景 | 验收清单，待执行 |
 | [COMPATIBILITY-REVIEW.md](COMPATIBILITY-REVIEW.md) | M1-C 至 M5 现有代码与职责边界的兼容性核对 | 初审，待新契约复核 |
 | [RELEASE-SCOPE.md](RELEASE-SCOPE.md) | 首版发布门槛和 M5 内部实施优先级 | 范围建议稿 |
@@ -30,8 +31,8 @@
 ## 当前设计范围
 
 - M5 必须进入首版发布范围，但具体 Schema、API、事件契约和实现顺序须经过六项跨模块契约审查。
-- 已形成：任务身份与交接、方案选举、便携项目记忆、任务状态与执行异常恢复四部分设计。
-- 后续仍需完成：任务事件与 M3 Outbox、M5 权限边界、Host Adapter/调度器能力契约、M2 删除传播与 Token/费用统计等跨模块契约。
+- 已形成：任务身份与交接、方案选举、便携项目记忆、任务状态与执行异常恢复、任务事件与 M3 Outbox 集成五部分设计。
+- 后续仍需完成：M5 权限边界、Host Adapter/调度器能力契约、M2 删除传播与 Token/费用统计等跨模块契约。
 - 后续全仓 Markdown 清理与 README/项目描述重写，仍应在六项契约完整后统一执行。
 - 在整体架构审查通过并获得明确实施授权之前，不得据此修改生产代码、数据库迁移或 M1-C 冻结设计。
 - 本目录文档优先于旧文档中与 D-01 至 D-06 冲突的产品范围表述；旧实现审计、R4 验证和历史决策证据仍应保留。
