@@ -304,3 +304,28 @@ Input Assembler 仅提供本轮任务必需且有权读取的数据：Task 目�
 - [ACCEPTANCE-TESTS.md](ACCEPTANCE-TESTS.md)：ADP-01 至 ADP-30、SCH-01 至 SCH-24 首版验收场景。
 
 **契约出口：** 独立审查确认能力状态模型、真实宿主最小兼容条件、命令语义、回调可信链、Scheduler 确定性门禁和降级边界无矛盾；再进行真实 DSH 能力盘点。完成审查与盘点后，仍须另行取得用户授权，才可冻结 API/Schema 并进入生产实现。
+
+
+## 17. Host/Adapter 的内容删除能力与外部副本回执
+
+Host Adapter 不仅会接收 Start/Cancel 命令；Agent 执行时还可能在宿主会话、日志、终端输出、工具产物和模型上下文中形成项目内容副本。因此，Adapter 能否删除已发送内容必须作为独立能力登记，不能从 execution.cancel 推导。
+
+建议增加独立 capability keys：
+
+- `execution.context.delete`：删除指定 Host Execution/Session 中由 HeTu 提供的上下文内容；
+- `execution.artifacts.delete`：删除指定 Execution 产生且由 Host 管理的附件/日志/产物；
+- `execution.retention.query`：报告宿主可确认的保留范围、删除状态和无法删除的外部副本限制。
+
+这些能力必须逐 Host/Adapter 版本实测；自述支持不等于已验证。每个删除请求绑定 Deletion Event ID、Execution/Host Instance、Content Manifest refs、命令授权和幂等键；回执说明已删除范围、失败对象和未确认对象。
+
+规则：
+
+1. 删除请求未发送的 StartExecution 命令，若上下文已失效，不得继续派发。
+2. 已发送或正在执行的命令不能因为本机 Node 删除就假设宿主上下文消失；应通知 Host/Adapter，必要时先停止继续读取，再请求清理。
+3. Adapter 只能删除其授权范围内的 Session/Artifact；不得利用删除凭证清理无关项目或其他 Agent 会话。
+4. Host 回执必须区分请求已接收、删除已执行、仅部分删除、无法删除和结果未知。
+5. 第三方模型供应商日志、保留政策或离线备份不受 Adapter 控制时，标记 EXTERNAL_UNCONFIRMED；不得回报全局 Purge 完成。
+6. Adapter 日志本身不得记录 Prompt/Completion 正文；仅记录 Execution/Content IDs、状态与错误类别。
+7. Host 不具备删除能力时，可以继续提供受限运行服务，但不得对用户承诺该宿主范围内的内容可被全量 Purge。
+
+M2 的 Deletion Event/清理状态由 [DATA-DELETION-PROPAGATION-CONTRACT.md](DATA-DELETION-PROPAGATION-CONTRACT.md) 定义；本契约只定义宿主能力报告与执行边界。
