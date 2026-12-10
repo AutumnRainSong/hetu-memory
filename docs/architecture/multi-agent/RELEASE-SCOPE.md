@@ -105,7 +105,9 @@ M5 属于首版必需，但不意味着所有 M5 代码要等 M4 完成后才开
 
 - 完成 Task/Execution/Subtask 与 Proposal/Decision/Memory Node 的对象映射；
 - 明确身份、权限、并发、幂等、状态机、历史保留和删除规则；
-- 定义 M3 事件机制复用方式、M4 Proposal/Decision 调用契约；
+- 冻结 Task Event Journal / Host Command Outbox / Host Event Inbox 的语义和原子事务边界；
+- 明确 M3 记忆 Outbox 与 M5 任务事件分离；只评估复用通用 Worker 算法，不混用业务表和状态机；
+- 定义 M4 Proposal/Decision 调用契约；
 - 定义 Agent Adapter、Scheduler Model Provider、Token Meter/Cost Provider 的接口；
 - 完成端到端时序、失败矩阵、迁移和降级设计。
 
@@ -114,9 +116,11 @@ M5 属于首版必需，但不意味着所有 M5 代码要等 M4 完成后才开
 ### 阶段 B：M5 基础任务能力
 
 - Task/Execution/Subtask 数据模型和迁移；
+- Task 状态 + Task Event 原子事务、事件 Stream/因果关系和消费者幂等游标；
 - **优先完成项目接续与任务交接**：Project Handoff Snapshot、Task Handoff Package、检查点、新旧 Execution 关联、单一有效执行权和旧执行者 fencing；
 - 完成 Agent1 结束 Task A 后，Agent2 读取状态并启动 Task B 的端到端路径；
 - 完成 Agent1 中断 Task A 后，Agent2 接手同一个 Task A 的端到端路径；
+- Host Command Outbox 的可靠领取/发送/确认，Host Event Inbox 的回调去重、迟到/乱序处理和崩溃恢复；
 - 任务去重/关联、状态机、负责人、依赖、验收条件和并发保护；
 - 手动指定执行模式与 Agent；
 - 贡献、证据、Proposal/Decision 关联；
@@ -127,12 +131,14 @@ M5 属于首版必需，但不意味着所有 M5 代码要等 M4 完成后才开
 ### 阶段 C：宿主 Adapter 与自动调度
 
 - 至少一个真实宿主 Adapter（建议 DSH 优先）；
-- 投递幂等、状态回传、重复/迟到事件、宿主失败/中断和接续；
+- 投递幂等、状态回传、重复/迟到/乱序事件、宿主失败/中断和接续；
+- 对结果未知的命令先核查宿主，不盲目重复发送；STALLED 命令保留且可恢复；
+- 证明任务事件与记忆 Outbox/Session Digest 分离，记忆投影仅通过 M1-C/M4 服务入口完成；
 - 内置小模型调度器：并行判断、Agent 推荐、子任务规划、任务监督；
 - 规则层验证权限、Agent 可用性、依赖、资源冲突；
 - 小模型异常回退到手动流程。
 
-出口：自动调度真实驱动宿主任务，并可以从宿主事件追踪真实进度，而不是仅生成一份模拟计划。
+出口：自动调度真实驱动宿主任务，并可以从 Host Event Inbox/Task Event Journal 追踪真实进度，而不是仅生成一份模拟计划。
 
 ### 阶段 D：方案选举、冲突和成果整合
 
