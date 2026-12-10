@@ -1,7 +1,8 @@
 # 河图 HeTu：任务连续性、执行交接与受控并行契约 v1.0（设计稿）
 
 > 状态：**产品原则已由用户确认；对象关系、状态和并发保护为建议实现契约，待跨模块审查。**
-> 配套：`DESIGN-BASELINE.md`、`ACCEPTANCE-TESTS.md`。
+> 配套：[DESIGN-BASELINE.md](DESIGN-BASELINE.md)、[SOLUTION-ELECTION-CONTRACT.md](SOLUTION-ELECTION-CONTRACT.md)、[EXECUTION-RECOVERY-CONTRACT.md](EXECUTION-RECOVERY-CONTRACT.md)、[PORTABLE-PROJECT-MEMORY-CONTRACT.md](PORTABLE-PROJECT-MEMORY-CONTRACT.md)、[ACCEPTANCE-TESTS.md](ACCEPTANCE-TESTS.md)。
+> 任务修订号、Lane/Fence、Execution 状态与异常恢复的详细规则，以 EXECUTION-RECOVERY-CONTRACT.md 为准；本文件保留 Task/Request/Assignment/Execution 身份和交接语义。
 > 本文解决 M5 的首要日常场景：一个 Agent 完成或暂时离开后，另一个 Agent 能直接接续项目；多个 Agent 同时并行是特殊、受控的执行方式。
 
 ## 1. 核心产品原则（已确认）
@@ -143,26 +144,23 @@ Execution 至少应在以下节点提交可恢复检查点：
 
 检查点记录的是已完成事实和可定位的工作状态，不保存模型全部内部推理。
 
-### 5.2 执行权与 fencing（实现前须详设）
+### 5.2 执行权与 fencing
 
-仅靠“旧 Agent 已经退出”的文字状态不够。M5 必须有服务端可验证的执行权版本/令牌或等效机制：
+执行权按 Execution Lane 管理，不使用整个 Project 的全局版本号：
 
-- 每次取得执行权时产生新的执行权版本；
-- Task 的进度更新、提交和成果写入必须携带当前 Execution 身份及有效执行权；
-- 交接/强制接管成功后，旧执行权立即失效；
-- 迟到的旧 Execution 事件可以作为历史审计信息保存，但不得覆盖当前 Task 状态或当前成果；
-- 执行权版本和 Task 版本通过条件更新/CAS 等方式防止并发竞争。
+- Task Revision 只在任务目标/范围/关键约束/验收标准实质改变时增加；普通进度与 Agent 更换不增加 Task Revision。
+- 每个 Lane 独立维护单调递增的 Execution Fence；交接、撤销或接管该 Lane 的写入权时才增加。
+- 每次执行记录绑定创建时的 Task Revision、Lane ID、Execution ID 和 Fence。
+- 任务状态、正式成果和检查点写入必须通过权威存储校验当前 Revision 与 Fence。
+- 旧 Fence 的迟到事件可作为历史/隔离成果保存，但不得覆盖当前权威状态。
+- Lane A 接管不得使 Lane B 或其他项目任务的 Fence 失效。
+- Fence 只能保护河图权威写入，不能自动阻止旧 Agent 直接写本地工作区；UNKNOWN 状态下强制接管必须使用独立工作区。
 
-具体采用 lease、fencing token、心跳、宿主进程确认或组合方式，属于后续跨模块技术契约，不能只依赖模型自觉。
+状态机、CAS/事务要求、心跳、租约、运行状态核查和异常恢复细节由 [EXECUTION-RECOVERY-CONTRACT.md](EXECUTION-RECOVERY-CONTRACT.md) 定义。
 
 ### 5.3 意外中断
 
-若 Agent/宿主意外退出：
-- Execution 标记 `INTERRUPTED` 或 `UNKNOWN`，取决于宿主是否能确认真实状态；
-- Task 不得自动标记完成；
-- 先尝试查询宿主运行状态和最后持久化检查点；
-- 确认旧执行已停止或经过授权强制接管并使旧执行权失效后，才允许新 Execution 写入；
-- 没有检查点的未提交工作不能被假定已保存，接手 Agent 必须检查真实代码/文件状态。
+若 Agent/宿主意外退出，按 [EXECUTION-RECOVERY-CONTRACT.md](EXECUTION-RECOVERY-CONTRACT.md) 执行：区分请求超时、进程中断与状态未知；租约过期不等于进程已停止；超过核查窗口仍未知时，只有授权撤销旧 Fence 并创建隔离工作区后才允许新执行者接续。
 
 ## 6. 多 Agent 并行：显式启用的特殊模式
 
@@ -216,14 +214,16 @@ Execution 至少应在以下节点提交可恢复检查点：
 - `WAITING`：等待依赖、用户输入或外部条件；
 - `BLOCKED`：存在明确阻塞，当前不能继续；
 - `COMPLETED`：交付物满足验收条件；
+- `FAILED`：经规定恢复/重规划后确认无合理完成路径；
 - `CANCELLED`：经授权取消。
 
 **Assignment：**
 - `PROPOSED`、`ACCEPTED`、`DECLINED`、`REVOKED`、`EXPIRED`。
 
 **Execution：**
-- `QUEUED`、`STARTING`、`RUNNING`、`CHECKPOINTED`、`HANDED_OFF`、`SUBMITTED`、`INTERRUPTED`、`FAILED`、`CANCELLED`、`STALE`。
-- `SUBMITTED` 代表交付已提交，不代表已验收；验收结果单独记录，避免把执行生命周期与贡献审批状态混为一谈。
+- `REQUESTED`、`STARTING`、`RUNNING`、`HANDOFF_REQUESTED`、`HANDED_OFF`、`SUCCEEDED`、`INTERRUPTED`、`UNKNOWN`、`FAILED`、`CANCEL_REQUESTED`、`CANCELLED`。
+- 检查点是独立事实，不是 Execution 状态；提交成果和成果验收也分别记录，不把正常停止误当作 Task 完成。
+- Execution health 与 API Request Attempt 状态分开记录，单次 API 超时不会自动使 Execution FAILED。
 
 ### 8.1 默认并发不变量
 
