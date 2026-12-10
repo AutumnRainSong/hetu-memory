@@ -269,3 +269,16 @@ Execution 至少应在以下节点提交可恢复检查点：
 - 多设备/多工作区下，Agent Instance 与同一逻辑 Agent 的身份关联。
 
 **结论：本契约确定产品默认行为与对象语义，不是数据库 DDL 或代码实现授权。只有六项跨模块契约整体审查通过后，才进入具体 Schema/API/迁移设计。**
+
+## 11. Handoff/Checkpoint 的删除失效规则
+
+Handoff Snapshot、Task Handoff Package、Checkpoint 和项目接续摘要都是派生视图，不是独立真相，也不得成为 Forget/Purge 的内容残留通道。
+
+- 每份摘要/检查点必须记录源 Content Object/Revision/Event ID 和来源版本；生成时要经过 M1-C 读取权限及 M2 删除状态检查。
+- Forget 生效后，所有相关交接摘要立即从新 Agent 的可读/可检索上下文中撤下；不得仅等待缓存 TTL。
+- Purge 生效后，相关摘要、附属文件、检查点 payload、Handoff Package、导出副本和缓存按 M2 清理任务处理；只保留无正文的必要状态元数据。
+- 一个摘要组合了多个来源时，其中任一来源被 Purge，旧摘要整体失效；仅可在其他合法来源上重新生成并验证，不得用文本替换/模型“擦除”代替来源追踪。
+- Agent 在 Purge 前已经取得的上下文可能仍留在 Host Session/Runtime；必须服从 Host Adapter 删除能力和外部副本回执，不得假定本机删除可以回收已经发送的内容。
+- 删除期间已在运行的 Handoff/Checkpoint Worker，最终写入前必须重查墓碑版本；过期结果不能提交。
+
+具体删除范围、派生闭包、跨设备和 Host 边界见 [DATA-DELETION-PROPAGATION-CONTRACT.md](DATA-DELETION-PROPAGATION-CONTRACT.md)。
