@@ -282,3 +282,70 @@
 | AUTH-34 | 用户配置企图关闭 Fence、项目隔离或 M2/M4 权限边界 | 保存运行策略 | 拒绝不安全配置；GUI 显示不可关闭的安全底线 |
 
 **通过门槛：** AUTH-01 至 AUTH-34 全部通过；并与 TSK、EX、EVT、PM、SEL 场景交叉执行，证明权限检查不因重试、并发、事件回放或设备迁移而失效。
+
+
+## K. Host Adapter 与宿主能力验收（ADP-01 至 ADP-30）
+
+| ID | 场景 | 预期行为 | 通过条件 |
+|---|---|---|---|
+| ADP-01 | 未注册 Adapter 尝试连接项目 | 拒绝 | 不能接收命令或读取项目数据 |
+| ADP-02 | Adapter 使用伪造/过期/已撤销凭证 | 拒绝 | 不建立可信 Host Instance 会话 |
+| ADP-03 | Adapter 注册并协商兼容协议 | 登记协议与实例版本 | 不兼容主版本不能进入 READY |
+| ADP-04 | Adapter 自报支持 cancel 但无实测证据 | 保持 DECLARED/UNKNOWN | 不能显示为已验证支持 |
+| ADP-05 | capability 已验证但 Adapter 当前 UNAVAILABLE | 不派发新命令 | 计划标记不可用或 STALE |
+| ADP-06 | capability 状态过期 | 重新探测 | 不使用过期能力启动新 Execution |
+| ADP-07 | Host/Adapter 版本升级导致 capability 变化 | 更新能力快照 | 旧 Plan 失效并重新验证 |
+| ADP-08 | StartExecution 命令带有效幂等键 | Host 接收启动请求 | 返回稳定 command/host execution 关联 |
+| ADP-09 | 同一命令重复投递 | Adapter/Host 去重 | 不创建第二个 Host Execution |
+| ADP-10 | 同一 idempotency_key 对应不同 payload | 拒绝并审计 | 不能覆盖或复用旧命令结果 |
+| ADP-11 | Adapter 超时但 Host 可能已启动 Agent | OUTCOME_UNKNOWN | 先查询/恢复状态，不盲目再启动 |
+| ADP-12 | Adapter/网络重启后恢复命令状态 | 从持久记录/Host 查询恢复 | 不依赖仅存在内存的去重表 |
+| ADP-13 | Adapter 仅返回 HTTP 200/命令已接收 | 记录 ACCEPTED | 不误报 Agent 已 RUNNING |
+| ADP-14 | Host 返回真实 Started 事实 | 更新 Execution | 必须绑定正确 Execution/Host/Agent Instance/Fence |
+| ADP-15 | 回调缺少 Host Event ID/身份信息 | 拒绝或隔离 | 不能写入权威 Execution 状态 |
+| ADP-16 | 同一 Host Event 重复推送 | Inbox 去重 | 只应用一次状态变化 |
+| ADP-17 | 同一事件 ID 但载荷哈希不同 | 隔离冲突 | 不覆盖既有事件 |
+| ADP-18 | Host Event 乱序/序号有缺口 | 缓冲/查询核验 | 旧事件不能回滚新状态 |
+| ADP-19 | 旧 Execution/Fence 回调迟到 | 只审计/核查 | 不能覆盖当前执行者 |
+| ADP-20 | Adapter 声称用户批准成果 | 忽略该授权声明 | 不能创建审批事实 |
+| ADP-21 | Host 不支持取消 | GUI 显示 UNSUPPORTED | 不显示“已取消”，不发伪造命令 |
+| ADP-22 | Host 支持取消但请求仅已发送 | 进入 CANCEL_REQUESTED/等待确认 | 直到 Host 明确停止，不标记 CANCELLED |
+| ADP-23 | Host 不支持 pause/resume | 对应入口不可用/说明限制 | 不模拟暂停或恢复 |
+| ADP-24 | UNKNOWN 接管需要隔离 Workspace | 创建独立可写工作区 | 新旧 Execution 不共享可写目录 |
+| ADP-25 | Host 能力无法查询或可靠重建 | 降级为 NEEDS_RECONCILIATION | 不开放无人值守自动恢复 |
+| ADP-26 | Workspace Handle 在另一设备导入 | 重新解析本地句柄 | 不复用源设备绝对路径 |
+| ADP-27 | Adapter 请求读取整个项目/Agent 私有记忆 | 拒绝 | Adapter 最小权限边界成立 |
+| ADP-28 | Host 回调声称 Task 已验收/M4 Decision 已批准 | 不直接更新正式审批 | 回到 HeTu/M4 权威流程 |
+| ADP-29 | Host 负载/速率达到限制 | 报告 DEGRADED/资源不足 | 不超过限制派发 |
+| ADP-30 | 首个真实 Host Adapter 端到端回归 | 执行完整任务链路 | 版本、环境、能力、证据和独立 QA 报告齐全 |
+
+## L. Scheduler 与计划验证验收（SCH-01 至 SCH-24）
+
+| ID | 场景 | 预期行为 | 通过条件 |
+|---|---|---|---|
+| SCH-01 | Scheduler 模型不可用/超时 | 回退手动计划 | 不产生有效 Assignment/Host Command |
+| SCH-02 | 模型输出缺字段/非法 JSON/未知 ID | Schema 拒绝 | 不写入权威状态 |
+| SCH-03 | 模型建议的 Agent 不是项目成员 | 硬门槛拒绝 | 不分配、不派发 |
+| SCH-04 | Agent 有成员资格但缺 task action Grant | 硬门槛拒绝 | 不因成员身份推导任务权限 |
+| SCH-05 | Agent 能力满足但 Host 不支持必需能力 | 排除该 Agent+Host 组合 | 不把 Agent 能力当成宿主能力 |
+| SCH-06 | Host 能力 UNKNOWN/过期/DEGRADED | 重新核验或排除 | 不将未知能力当作支持 |
+| SCH-07 | 用户本次明确指定单 Agent | Scheduler 提议并行 | 以用户明确要求为准，不改成并行 |
+| SCH-08 | 用户明确指定多 Agent 并行 | Scheduler 试图静默改成单 Agent | 不静默降级；不满足条件时明确阻断 |
+| SCH-09 | 用户未指定模式、项目默认顺序 | 模型建议并行 | 仍以顺序执行为默认，除非自动并行已获授权且规则通过 |
+| SCH-10 | 用户开启自动调度但没有 dispatch Grant | Scheduler 生成可行计划 | 进入 APPROVAL_REQUIRED，不派发 |
+| SCH-11 | 自动化 Grant 仅限 Project A/低风险 Task | 调度 Project B 或高风险 Task | 拒绝并要求用户确认 |
+| SCH-12 | 子任务依赖形成环 | Validator 拒绝 | 不提交循环计划 |
+| SCH-13 | 两个 Lane 需要同一不可并发资源 | Validator 排队/拒绝并行 | 不发生资源冲突 |
+| SCH-14 | 并行执行没有隔离工作区 | 阻止启动 | 不共享可写目录 |
+| SCH-15 | 计划估算超过 Token/费用/时延预算 | 请求用户确认或调整 | 不静默超预算 |
+| SCH-16 | 计划改变 Task 目标/范围/验收标准 | 提升 Task Revision 并重新审批 | 不把实质变化当普通重排 |
+| SCH-17 | 计划提交前 Grant 被撤销 | 标记失效 | 不创建可派发命令 |
+| SCH-18 | 计划提交前 Host 健康状态变化 | Plan STALE 并重新验证 | 不用旧能力快照派发 |
+| SCH-19 | 只有部分子任务派发成功 | 记录 PARTIAL 与每个 Lane 独立状态 | 不把整个计划误报为全部成功/失败 |
+| SCH-20 | 模型评分较高但硬门槛失败 | 拒绝 | 高分不能抵消权限/能力/安全失败 |
+| SCH-21 | Agent 能力画像只有自我声明、没有验证 | 标记低可信 | 不能满足高风险任务硬性能力要求 |
+| SCH-22 | Agent 可用性/负载缓存过期 | 刷新或保守排除 | 不按过期缓存超额派发 |
+| SCH-23 | 连续规划失败/无合格 Agent | 进入 BLOCKED/NEEDS_USER | 不无限循环调用模型 |
+| SCH-24 | 调度结果被授权提交 | Plan、Assignment、Task Event 和 Host Command 原子一致 | 授权失败/事务失败时均无可执行副作用 |
+
+**通过门槛：** ADP-01 至 ADP-30、SCH-01 至 SCH-24 全部通过；真实宿主测试不得由 Mock 替代。模拟 Adapter 仅用于确定性单元/故障注入测试，不能作为 M5 首版真实宿主验收证据。
