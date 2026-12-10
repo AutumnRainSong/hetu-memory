@@ -216,7 +216,7 @@ Not allowed: one shared status machine for Task, Proposal, Memory Revision, and 
 
 - **设计要求**：同一项目跨设备保持稳定 Project ID；独立创建项目使用安全随机 ID；同 ID 异源通过不可变 origin fingerprint 隔离；源码三方差异与记忆事件并集合并分别处理。
 - **兼容性关注**：当前 project_id 是否存在本地生成/迁移/目录绑定假设；现有记忆事件是否具有可跨设备稳定的 ID、来源设备序列和因果引用；是否有可靠的共同基线与快照清单。
-- **必须验证**：A→B→A 往返、重复导入、双设备离线分叉、时钟偏差、相同 Event ID 不同内容、同 ID 异源、文件删除/修改冲突；完整包必须可在原设备离线时恢复。
+- **必须验证**：A→B→A 往返、重复导入、双设备离线分叉、时钟偏差、相同 Event ID 不同内容、同 ID 异源、文件删除/修改冲突；完整包必须可在原设备离线时恢复，并能定位交接包引用的 Git commit/branch、恢复未提交工作树，不泄露 Git 凭据或自动执行未审查 hooks。
 - **状态**：项目身份与 Portable Package 需要专门的 schema/事件设计；不能仅靠复制 SQLite 文件宣称实现可携带记忆。
 
 ### C-13：多 Agent 选举与 M2 候选清理
