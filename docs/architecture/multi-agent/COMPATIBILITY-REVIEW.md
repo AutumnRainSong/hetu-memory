@@ -289,3 +289,52 @@ D-04 至 D-06 和任务事件契约扩大了 M5 的可验收范围，但没有�
 - **建议**：模型只输出结构化 Plan Proposal；独立 Schema Validator、Deterministic Plan Validator、Authorization/Approval Gate 通过后，由 Plan Committer 原子保存计划、事件与命令。自动调度必须受用户预授权的资源/风险/预算边界约束。
 - **必须验证**：用户显式模式不被覆盖；无 Grant 不派发；计划过期不执行；模型失败回退手动；硬门槛失败不能被候选分数抵消；并行 Lane 必须隔离。
 - **状态**：M5 首版调度安全发布阻断项。
+
+
+## C-22：Purge 外部文件副作用早于数据库事务提交
+
+- **已核对事实**：当前 `withTx()` 在 `fn()` 返回后才执行 COMMIT；当前 `purge()` 在 `withTx` 的异步回调内插入 Ledger/marks、删除节点并执行 `BlobStore.remove()`。
+- **风险**：文件删除成功后、SQLite COMMIT 前进程崩溃，会回滚 Ledger/marks/节点删除，但物理 Blob 已经消失，形成“内容行仍在、文件已删、无持久墓碑”的不一致。
+- **建议**：Phase A 在单个短事务中提交删除意图、墓碑、资源冻结和 Cleanup Job；Phase B 事务提交后再由幂等 Worker 删除文件/索引/外部副本。
+- **必须验证**：在 intent 写入、事务提交、首个 Blob 删除、部分副本删除和状态回执各窗口注入进程崩溃；重启后都能恢复且不出现无墓碑的物理删除。
+- **状态**：M2 Purge P0 阻断项；历史 R3-01 测试没有证明“文件删除前 Ledger 已独立提交”。
+
+## C-23：Purge failed marks 当前不会被下一轮 reconcile 领取
+
+- **已核对事实**：当前 purge 对删除异常写 `status='failed'`；当前 reconcile 查询仅选择 `status='pending'`。
+- **风险**：一旦进入 failed，之后的对账不再重试，删除意图可能永久滞留。
+- **建议**：所有非终态失败项均可重试，加入 next_attempt_at/lease/last_error 或等价可靠机制；超过自动重试上限进入可观察死信状态，不删除记录。
+- **必须验证**：pending→failed→再次领取→done，以及 Worker 崩溃后租约恢复。
+- **状态**：M2 Purge P0 阻断项。
+
+## C-24：BlobStore 删除把非路径异常当作成功
+
+- **已核对事实**：当前 BlobStore.remove 对 BlobPathError 以外异常统一吞掉；当前 R3 测试使用不存在路径，而缺失文件本身被设计为幂等成功。
+- **风险**：EACCES/EPERM/EBUSY/磁盘 I/O 错误也可能被误报为已删除；测试没有真实验证 unlink 失败和重试。
+- **建议**：仅 ENOENT 视为幂等成功；其余系统错误必须被上报并保留失败任务。
+- **必须验证**：真实/注入式权限错误、占用错误、I/O 错误和二次重试成功。
+- **状态**：M2 Purge P0 阻断项；需重审 R3-01 验收结论。
+
+## C-25：内容寻址 Blob 物理删除缺少剩余引用保护
+
+- **已核对事实**：主区 Blob 路径由 content_hash 决定；当前 purge 只收集目标 node_id revisions 的引用并删除文件，没有先核对其他仍有效记录是否引用相同 Blob。
+- **风险**：共享 Blob 可能被一个 Node 的 Purge 连带删除，破坏其他合法内容对象。
+- **建议**：明确逻辑内容身份/作用域与物理 Blob 身份的关系；采用作用域化存储或事务安全引用管理，只在引用归零后物理删除。
+- **必须验证**：两个 Node/不同 Project 共享同 Hash、Purge 其中一个、另一个仍可读取；并发增减引用不发生误删。
+- **状态**：M2 Blob 生命周期 P0 阻断项。
+
+## C-26：Forget 语义与跨设备删除事件尚未形成可实现闭环
+
+- **已核对事实**：当前 Storage SPI 尚无 forget 方法；当前 purge_ledger 使用本地自增 purge_seq，缺少稳定跨设备 Deletion Event ID、资源作用域和来源因果信息。RAW 表也需要 M3 提供稳定来源事件和 Session→Project/Owner 关联。
+- **风险**：无法证明 Forget/TOMBSTONE 的正式写入、跨设备墓碑合并、精确 RAW 删除和旧包防复活。
+- **建议**：M2 提供权威 Forget/Purge 服务与删除事件；M3 提供稳定 Source Event/Session scope；M4/M5 只管理派生引用与失效回执。
+- **必须验证**：旧包导入、A→B→A、不同设备并发删除、RAW/Digest 重放、旧 Worker 提交和衍生摘要防复活。
+- **状态**：M2/M3/M4/M5 跨模块首版阻断项。
+
+## C-27：Purge Outbox/审计范围及删除指纹隐私需补齐
+
+- **已核对事实**：当前 insertOutbox 允许 node/project/owner 级 entity_id；Purge 当前仅按 node_id 删除 Outbox 条目。现有 Ledger 的 reason_category 为文本字段，content_hash 为普通 SHA-256 标识。
+- **风险**：项目/工作空间级 payload 可能仍引用已删对象；自由文本 reason 可能无意保存被删除正文；低熵内容的 SHA-256 可能被字典猜测，不能简单当作不可逆匿名标识。
+- **建议**：Outbox payload 必须支持资源引用/删除版本核验；reason 使用受控类别；Ledger 指纹按明确资源作用域与隐私威胁模型设计。
+- **必须验证**：删除后所有消费者不能从残留 Outbox 重建内容；审计无正文；跨项目相同内容不会引起越界级联。
+- **状态**：M2/M3/M5 隐私与防复活阻断项。
