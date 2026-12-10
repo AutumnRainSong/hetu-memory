@@ -173,6 +173,42 @@
 | EX-18 | 用户修改全局/项目/任务参数 | 按优先级计算有效值并记审计 | 显示旧值、新值、作用范围和实际生效值 |
 
 
+## F3. 任务事件、Outbox 与 M3 集成
+
+| ID | 场景 | 预期行为 | 通过条件 |
+|---|---|---|---|
+| EVT-01 | 创建 Task 并启动 Execution | Task 状态、Task Event 和 Host Command Outbox 原子提交 | 无状态/事件/命令半套情况 |
+| EVT-02 | 事件写入在事务中失败 | 整个 Task 状态事务回滚 | 不允许状态已变但事件丢失 |
+| EVT-03 | 事务提交前进程崩溃 | 状态/事件/命令都未提交 | 同一幂等请求可安全重试 |
+| EVT-04 | 事务提交后、Dispatcher 发送前崩溃 | 命令仍可被重启后的 Dispatcher 领取 | 命令不丢失 |
+| EVT-05 | 宿主可能已执行但确认响应丢失 | 标记 OUTCOME_UNKNOWN 并先查询/去重 | 不重复启动第二个 Agent |
+| EVT-06 | 同一 command_id 重复投递 | Adapter/宿主按幂等键去重或返回原 host_execution_id | 不创建重复执行 |
+| EVT-07 | 宿主不支持幂等键且无法查询状态 | 升级 NEEDS_RECONCILIATION | 阻止自动重发并保留审计 |
+| EVT-08 | 同一 Host 回调重复 10 次 | Inbox 去重 | 只应用一次状态变化 |
+| EVT-09 | 回调已进 Inbox、应用前崩溃 | 重启后恢复应用 | 不丢事件、不重复副作用 |
+| EVT-10 | Host Sequence 先到 12 后到 11 | 缓存缺序号并核验 | 晚到的 11 不覆盖较新状态 |
+| EVT-11 | 收到旧 Fence 的 Agent A 回调 | 保留拒绝/迟到审计 | 不覆盖 Agent B 的有效状态 |
+| EVT-12 | Lane A 命令长期 STALLED | 只处理 Lane A | Lane B 和无依赖子任务继续 |
+| EVT-13 | 内部消费者重复处理同一事件 | 采用 consumer_id + event_id 幂等 | 投影/统计不重复累加 |
+| EVT-14 | M4/M1-C 记忆投影失败 | Task 事实保持可追溯，投影状态独立 Pending | 可独立重试，不回滚已验收 Task |
+| EVT-15 | M3 Session Digest 处理用户 RAW | 不读取 Task Event Journal | 不把任务事件写成用户会话 RAW |
+| EVT-16 | Task 完成触发正式记忆投影 | 调用 M1-C/M4 入口 | 不直接写 Memory Node/M4/M3 内部表 |
+| EVT-17 | 两个 Agent 在不同 Lane 并行提交事件 | Stream/ Lane 序列和 Fence 独立 | 不建立 Project 全局锁或互相撤销 |
+| EVT-18 | A 导出完整项目、B 导入 | 事件历史完整，旧设备 Dispatcher lease 不迁移 | 目标端重建消费者投影 |
+| EVT-19 | 导入含 PENDING/CLAIMED/DISPATCHING 命令 | 标记 NEEDS_RECONCILIATION | 不自动发送旧设备命令 |
+| EVT-20 | 导入包含 UNKNOWN Execution | 查询宿主或执行授权隔离接管 | 不假定旧执行已停止 |
+| EVT-21 | 相同 Event ID、相同 payload hash 重复导入 | 去重 | 不重复应用状态 |
+| EVT-22 | 相同 Event ID、不同 payload hash | 隔离冲突 | 不静默选择 |
+| EVT-23 | 双设备离线分叉产生不同 Stream | 两边事件都保留 | 按因果关系处理，不按设备时钟覆盖 |
+| EVT-24 | Event payload 包含长 Prompt/私有推理/大段日志 | 写入层拒绝或要求转 M2 内容引用 | 事件记录保持结构化和轻量 |
+| EVT-25 | 内部消费者持续失败 | 积压独立可观测 | 不阻断无依赖任务，不删除源事件 |
+| EVT-26 | 导入未知关键 Event Schema | 隔离受影响 Stream | 不跳过后继续错误重建 |
+| EVT-27 | Host 命令连续 8 次暂时发送失败 | 标记 STALLED 并报警 | 命令/事件保留，不伪造成功 |
+| EVT-28 | 30 秒心跳持续上报 | 更新健康/租约状态 | 不为每次心跳永久写 Task Event |
+| EVT-29 | Task Revision 更新时仍有旧 Revision 命令待发 | 发送前复核旧命令 | 过期命令撤销或核验，不执行旧任务定义 |
+| EVT-30 | Forget/Purge 删除成果正文 | 事件只留必要结构化事实和稳定引用 | 消费者、摘要和索引不能复活内容 |
+
+
 ## G. 总体验收门槛（数值待基准测试确定）
 
 1. 任务身份、执行记录、子任务和贡献之间没有身份混淆或记录覆盖。
