@@ -627,3 +627,18 @@ Task Event Journal 和 Host Command Outbox 只能记录、保存已获授权的�
 - 完整能力状态和 Scheduler/Dispatcher 门禁见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。
 
 本节不修改本契约既有的状态/事件/命令原子性要求，也不把 Adapter 能力目录当作授权表。
+
+
+## 16. M2 删除事件与 Task Event / Outbox 的交叉规则
+
+Task Event Journal 记录任务事实，不是 M2 删除账本；两者必须通过稳定引用协作，但不能共用状态机。
+
+1. Task Event 的正文、Prompt、日志和附件不得直接存入不可变事件 payload；使用 M2 管理的 Content Object/Blob 引用。
+2. M2 Deletion Event 提交后，Dispatcher、Task Event Consumer、Digest/Index/Embedding Worker 和 Handoff/Checkpoint 投影必须在最终提交前重新检查删除版本。
+3. 已排队的 Host Command 若其 Context Manifest 引用被 Purge 内容且尚未发送，必须取消/失效；已发送命令进入外部核查/删除流程。
+4. Event Journal 可保留不含正文的历史状态事实，例如“某项成果已提交/被删除”；若历史 payload 含正文，应转为 REDACTED/TOMBSTONED 投影并删除对应 M2 内容对象。
+5. Outbox payload 不得成为已删正文副本；项目/Owner 级 Outbox 即使 entity_id 不等于被删 Node，也必须按资源引用/删除版本在消费端过滤。
+6. Purge Event 与普通 Task Event 的身份、权限和数据保留政策分离；M5 不得自行清除 M2 Ledger 或标记 M2 Purge 完成。
+7. Worker 的成功回执只证明该消费者负责的副本已处理；M2 汇总所有副本回执后才能更新整体删除状态。
+
+详细删除范围、状态机和验收见 [DATA-DELETION-PROPAGATION-CONTRACT.md](DATA-DELETION-PROPAGATION-CONTRACT.md)。
