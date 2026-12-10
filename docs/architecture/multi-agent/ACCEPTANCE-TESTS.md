@@ -349,3 +349,54 @@
 | SCH-24 | 调度结果被授权提交 | Plan、Assignment、Task Event 和 Host Command 原子一致 | 授权失败/事务失败时均无可执行副作用 |
 
 **通过门槛：** ADP-01 至 ADP-30、SCH-01 至 SCH-24 全部通过；真实宿主测试不得由 Mock 替代。模拟 Adapter 仅用于确定性单元/故障注入测试，不能作为 M5 首版真实宿主验收证据。
+
+
+## M. M2/M3/M4/M5 跨模块内容删除与防复活（DEL-01 至 DEL-40）
+
+以下四十项是首版删除安全的强制验收，不得以单模块单测替代。
+
+| ID | 场景 | 必须通过的结果 |
+|---|---|---|
+| DEL-01 | Forget 当前 FULL 记忆 | 立即 TOMBSTONE；普通 get/query/recall 不可见 |
+| DEL-02 | Forget 后调度器/Agent 请求同一记忆 | 不进入新 Context/Prompt/Host Command |
+| DEL-03 | Forget 后授权 Revive | 仅按 M2 权限和状态规则恢复；无效旧摘要不复用 |
+| DEL-04 | Purge 当前链尾 | 该逻辑记忆全部 revision 与主区/归档区内容进入清理 |
+| DEL-05 | Purge 历史链中存在多个 Blob | 所有目标版本引用均被登记；无遗漏 |
+| DEL-06 | 派生摘要来自多个来源，其中一项被 Purge | 摘要失效并从剩余合法源重建，或整体隔离/删除 |
+| DEL-07 | 某副本无 Derivation Manifest | 标记 UNKNOWN_LINEAGE，阻断读取/导出并进入核查 |
+| DEL-08 | 同一主区 Blob 被两个合法对象引用 | Purge 一个对象不破坏另一个有效对象 |
+| DEL-09 | 同内容 Hash 出现在不同 Project/Owner | 不发生无授权跨项目级联删除 |
+| DEL-10 | 同一作用域内删除内容换 Node ID 再导入 | scoped deletion marker 阻止复活 |
+| DEL-11 | Deletion Event 重复导入 | 相同 ID+Hash 幂等去重 |
+| DEL-12 | 相同 Deletion Event ID、不同 payload hash | 冲突隔离，不静默覆盖 |
+| DEL-13 | 两台设备离线产生不同删除事件 | 合并保留两边有效删除事件，不按时间戳覆盖 |
+| DEL-14 | 导入旧完整包，其中内容已在目标端 Purge | 先合并墓碑，旧内容拒绝进入正式库/索引 |
+| DEL-15 | 导入包含删除墓碑但不含正文 | 目标端恢复防复活约束，无内容重建 |
+| DEL-16 | 用户导入从未同步新墓碑的旧离线包 | 明确警告删除状态可能过期；不得声称已验证最新删除 |
+| DEL-17 | Task Event 有长文本 payload | 正文必须转 M2 内容对象；Event Journal 只保留引用/状态 |
+| DEL-18 | Checkpoint/Handoff Snapshot 来源被删除 | 派生视图立即失效；不再提供给接续 Agent |
+| DEL-19 | Deliverable/Proposal/Election Candidate 被 Purge | 主体、附件、摘要、Review Evidence 和相关缓存按来源闭包清理 |
+| DEL-20 | Token Meter/Telemetry 记录调用 | 不保存 Prompt/Completion 正文；只保存必要聚合元数据 |
+| DEL-21 | Scheduler Prompt/检索缓存命中已删除来源 | 删除版本/失效 generation 阻断缓存命中 |
+| DEL-22 | Host Command 尚未派发时收到 Purge | 命令转 CANCELLED_BY_DELETION，不再派发 |
+| DEL-23 | Host Command 已派发且上下文已发送 | 向 Adapter/Host 请求删除；未确认前状态为 EXTERNAL_CLEANUP_PENDING |
+| DEL-24 | Host/Adapter 不支持内容删除 | 标记 EXTERNAL_UNCONFIRMED，不显示全范围 Purge Complete |
+| DEL-25 | 第三方模型服务保留策略不可控 | 显示供应商边界与未确认副本，不宣称远程删除完成 |
+| DEL-26 | SOURCE_AND_DESCENDANTS 删除 RAW Event | 精确删除事件及所有 Digest/Node/索引/缓存后代；保留同 Session 无关事件 |
+| DEL-27 | OBJECT_AND_DESCENDANTS 保留 RAW 源事件 | 写入 suppression marker，Digest/重放不能重建该对象 |
+| DEL-28 | Digest Worker 在删除前入队、删除后提交 | 最终事务重新检查墓碑，拒绝写入新摘要 |
+| DEL-29 | M1 Outbox 项目/Owner 级 payload 引用已删对象 | 消费端按删除版本过滤；不能遗留重建通道 |
+| DEL-30 | Index/Embedding Worker 早于 Purge 开始计算 | 提交时检查删除版本；结果被丢弃且可观察 |
+| DEL-31 | Purge 与 Put/Revive/Import 并发 | 权威事务明确先后；删除提交后旧内容写入失败 |
+| DEL-32 | 文件删除成功后、Phase A 提交前模拟崩溃 | 设计不得出现物理文件已删但无持久墓碑/删除意图 |
+| DEL-33 | Phase A 提交后、清理 Worker 启动前模拟崩溃 | 重启后从持久 Cleanup Job 继续，删除意图不丢 |
+| DEL-34 | unlink 返回真实 EACCES/EPERM/EBUSY/I/O 错误 | 不得当作成功；保留失败状态和错误 |
+| DEL-35 | Cleanup Job 第一次失败、第二次成功 | failed 项能被重新领取并进入 done |
+| DEL-36 | Blob 文件本来就不存在（ENOENT） | 作为幂等成功；其他错误不可被吞掉 |
+| DEL-37 | Cleanup Worker 清理途中崩溃 | 已完成项安全幂等；未完成项自动恢复 |
+| DEL-38 | 同一 Purge 请求重复提交 | 返回同一删除请求状态；不产生新的不一致副作用 |
+| DEL-39 | 删除审计/Reason 字段尝试写入正文 | Schema/服务层拒绝自由文本正文；审计仅保留受控类别 |
+| DEL-40 | 用户查看 Purge 进度 | 明确区分本机受管完成、其他设备、Host/供应商及离线备份限制 |
+
+**首版门槛：** DEL-01 至 DEL-40 全部通过；同时与 AUTH、EVT、PM、ADP、SCH、SEL 测试交叉执行。测试必须包含真实文件系统故障/故障注入、进程崩溃窗口、重启恢复、跨设备旧包和真实 Host 回执；仅 Mock Worker happy path 不足以通过。
+
