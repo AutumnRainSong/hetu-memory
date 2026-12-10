@@ -22,7 +22,7 @@
 |---|---|---|
 | M1-C | Remember → Persist → Recall 业务闭环、权限执行链、MCP 接入 | 提供可信记忆读写与权限基础；不承担完整任务编排 |
 | M2 | Revision/Supersede、Minimize、Revive、Forget、Purge、Purge Ledger | 支持记忆版本与生命周期治理；不等同于任务状态机 |
-| M3 | RAW、Outbox、Session Digest、Watermark、背压和故障恢复 | 可为执行事件与摘要提供可靠处理基础；不负责 Agent 调度决策 |
+| M3 | 用户 RAW、记忆 Outbox、Session Digest、Watermark、背压和故障恢复 | 负责记忆后台事件；不拥有 M5 Task Event 业务语义。可在通用投递算法经验证后复用 Worker 技术，但不得混用业务表和状态机 |
 | M4 | 洛书、Proposal、讨论裁决、Embedding/HNSW、RRF 与发布验收 | 承接记忆提案、讨论、裁决和检索能力；不自动等于完整任务管理平台 |
 
 本轮核对的历史基线 README、主规格和第一版研发计划曾明确将河图定位为多 Agent **记忆协同**，并将 Agent 启动与运行交由 DSH、Claude Code 等宿主框架承担。该表述与 D-01/D-02/D-03 的新产品范围存在差异；本 PR 已对 README、主规格路线图和第一版研发计划做最小必要同步，后续全套 Markdown 清理与完整项目介绍改写仍待六项跨模块契约完成后统一进行。本轮用户已确认新增的完整任务协调能力（M5）必须纳入首版发布范围。该决定扩大首版产品范围，但不改变 D-01：河图负责协作规划与调度管理，宿主仍负责实际 Agent Runtime；M5 必须通过受信任 Adapter 与宿主衔接。M5 与 M1-C/M2/M3/M4 的依赖、数据归属和接口边界必须在实现前完成审查。
@@ -301,7 +301,7 @@ Agent 身份、人格、长期经验和私有观点归属 Agent；项目正式�
 |---|---|---|
 | M1-C | Remember/Persist/Recall、MCP 接入、身份与权限执行链 | 为 M5 提供可信读写、召回和权限基础；Task/Execution 不能绕过统一鉴权与写入闸门 |
 | M2 | Revision/Supersede、Minimize/Revive/Forget/Purge、Purge Ledger | 管理记忆对象的版本与生命周期；Task 状态不能复用记忆状态机。M5 生成的贡献/摘要若属于记忆对象，必须遵守 M2 的生命周期及删除承诺 |
-| M3 | RAW、Outbox、Session Digest、Watermark、背压和故障恢复 | 提供可靠事件/后台处理基础；任务状态事件可评估复用 Outbox/幂等机制，但不得把任务调度判断塞进 Digest Worker，也不得把 Task Event 与用户原始会话 RAW 混为一类 |
+| M3 | RAW、记忆 Outbox、Session Digest、Watermark、背压和故障恢复 | 提供记忆后台可靠处理；M5 使用独立 Task Event Journal、Host Command Outbox 和 Host Event Inbox。可以复用经过抽象验证的底层投递算法，但不能直接扩展当前记忆 Outbox 表、混用权限或消费状态 |
 | M4 | 洛书、Proposal、讨论裁决、Embedding/HNSW、RRF 和记忆检索 | 承接记忆贡献的提案/讨论/决策治理及检索；M5 引用或关联 Proposal/Decision，不再造一套重复的记忆提案状态机。M4 Proposal 状态与 M5 Task/Execution 状态必须分离 |
 | **M5（首版必需）** | Task/Execution/Subtask、任务去重、四种执行模式、负责人/依赖/看板、自动并行判断、Agent 推荐与分工、宿主 Adapter、进度监督、交叉评价/冲突处理、成果整合、Token 预算与成本观测 | 完整交付任务协调闭环；不自行实现通用 Agent Runtime，不绕过 M1-C 权限、M2 删除、M3 可靠事件、M4 Proposal/Decision 与检索能力 |
 | 宿主 Adapter | 向 DSH、Claude Code 等宿主投递经过授权的执行请求，接收执行状态/结果 | 是 M5 的对外运行连接，不是独立 Agent Runtime；首版至少需要一个真实宿主端到端 Adapter 才能证明自动协作闭环可用。优先候选为用户当前使用的 DSH，其他宿主按相同契约扩展 |
@@ -323,8 +323,11 @@ Agent 身份、人格、长期经验和私有观点归属 Agent；项目正式�
 
 - M5 的产品设计、数据关系和 API 契约可先行完成；实现应在 M1-C 的身份/权限/持久化契约稳定后推进。
 - M5 与 M2/M3/M4 不应被视为互相替代：M2 提供记忆生命周期，M3 提供可靠事件处理基础，M4 提供 Proposal/Decision/检索能力，M5 编排任务并引用这些能力。
-- 可以在 M2/M3/M4 接口稳定后并行开发 M5 不同子模块，但跨模块契约必须先冻结；不得为了赶进度复制一套权限、删除、Proposal 或 Outbox 机制。
+- 可以在 M2/M3/M4 接口稳定后并行开发 M5 不同子模块，但跨模块契约必须先冻结；不得为了赶进度复制一套权限、删除或 Proposal 机制。Task Event Journal 与 Host Command Outbox 属于 M5 任务领域记录，不是复制 M3 的记忆 Outbox；只允许在底层领取/退避/幂等 Worker 算法经验证后复用代码。
 - M5 任务/执行审计记录的保留、脱敏和删除必须与 owner/project 权限、Forget/Purge 及用户数据权利做专门映射；任务状态不能成为绕过删除承诺的残留通道。
+- M5 每次被接受的任务状态变化，必须与 Task Event Journal 同事务提交；对宿主的有副作用命令必须与状态/事件同事务写入 Host Command Outbox；宿主回调先持久化 Inbox 再应用。
+- M3 用户 Session RAW 与 M5 Task Event 不属于同一事件流；Task Event 不进入 Session Digest，也不使用 Digest watermark 作为任务顺序。
+- 当前 M1 Memory Outbox 的 kind、entity_id 授权范围和字段并非通用任务队列；不得只增加 task kind 就直接复用。详细语义见 [TASK-EVENTS-OUTBOX-CONTRACT.md](TASK-EVENTS-OUTBOX-CONTRACT.md)。
 
 ## 10. 架构边界与 D-01 用户决策（已确认）
 
