@@ -385,7 +385,7 @@ Agent 身份、人格、长期经验和私有观点归属 Agent；项目正式�
 
 详细规则见 [PORTABLE-PROJECT-MEMORY-CONTRACT.md](PORTABLE-PROJECT-MEMORY-CONTRACT.md)。
 
-## 10. M5 身份与任务动作权限边界（待审查建议）
+## 13. M5 身份与任务动作权限边界（待审查建议）
 
 M5 必须使用独立于 M1-C 记忆权限的任务动作授权层。当前 AuthContext 的 ownerId 表示工作空间，agentId 表示逻辑 Agent，projectIds 表示经验证的项目范围，capabilities 表达记忆操作；这些字段不能直接推导任务创建、Agent 分配、宿主派发、审批、取消或强制接管权限。
 
@@ -398,7 +398,7 @@ Host Adapter 仅凭绑定单条 command_id、命令类型、Host/Execution/Fence
 **本节状态：** 架构建议稿，待独立审查；不是新增用户决策，不得据此修改 M1-C AuthContext、Schema/API 或生产代码。
 
 
-## 13. Host Adapter 与 Scheduler 能力边界（待审查建议）
+## 14. Host Adapter 与 Scheduler 能力边界（待审查建议）
 
 Host Adapter 必须把 Adapter/Host 声明支持、经过验证、当前可用和本次操作已获授权分开表达。调度器选择的是 Agent + Host Instance + Workspace 组合，不能只依据 Agent 名称或模型自述能力分配任务。
 
