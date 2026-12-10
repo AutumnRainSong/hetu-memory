@@ -396,3 +396,14 @@ Host Adapter 仅凭绑定单条 command_id、命令类型、Host/Execution/Fence
 项目导入不恢复旧设备活跃授权、令牌或 Adapter 密钥；HANDOFF_READ_ONLY 的设备只能由用户/项目所有者显式 RECLAIM。完整规则和 AUTH-01 至 AUTH-34 见 [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md)。
 
 **本节状态：** 架构建议稿，待独立审查；不是新增用户决策，不得据此修改 M1-C AuthContext、Schema/API 或生产代码。
+
+
+## 13. Host Adapter 与 Scheduler 能力边界（待审查建议）
+
+Host Adapter 必须把 Adapter/Host 声明支持、经过验证、当前可用和本次操作已获授权分开表达。调度器选择的是 Agent + Host Instance + Workspace 组合，不能只依据 Agent 名称或模型自述能力分配任务。
+
+首版真实 Host Adapter 至少需要证明可信注册、协议兼容、StartExecution 幂等、真实执行状态核查/恢复、状态事件回传和可隔离工作区；暂停、恢复、取消仅在宿主真实支持并验证后开放。Adapter 的 ACCEPTED 不等于 Agent 已 STARTED；UNKNOWN 必须核查，不盲目重发。
+
+Scheduler 采用“模型给结构化 Plan Proposal → Schema/确定性规则验证 → 授权/审批 → 原子提交 → Dispatcher 派发”的链路。用户本次明确执行模式优先于项目默认、全局默认和模型建议；打开自动调度不等于授予模型无限派发权。
+
+完整能力目录、命令与回调协议、DSH 实测清单、降级策略和 ADP/SCH 验收见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。本节为建议基线，不宣称当前代码或 DSH 已实现/支持这些能力。
