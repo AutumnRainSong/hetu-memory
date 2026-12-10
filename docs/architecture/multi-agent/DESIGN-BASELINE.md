@@ -407,3 +407,16 @@ Host Adapter 必须把 Adapter/Host 声明支持、经过验证、当前可用�
 Scheduler 采用“模型给结构化 Plan Proposal → Schema/确定性规则验证 → 授权/审批 → 原子提交 → Dispatcher 派发”的链路。用户本次明确执行模式优先于项目默认、全局默认和模型建议；打开自动调度不等于授予模型无限派发权。
 
 完整能力目录、命令与回调协议、DSH 实测清单、降级策略和 ADP/SCH 验收见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。本节为建议基线，不宣称当前代码或 DSH 已实现/支持这些能力。
+
+
+## 15. M2 跨模块内容删除与 M5 派生数据防复活（待审查建议）
+
+M2 是内容生命周期权威；M5 任务事件、检查点、交接摘要、交付物、候选方案与 Scheduler 上下文不能成为绕过 Forget/Purge 的第二存储通道。
+
+所有可携带正文必须有来源/派生引用；Forget 立即隐藏并阻断新派生，Purge 按明确范围清理目标及全部受管派生副本。原始 RAW 是否一起删除取决于明确的 OBJECT_AND_DESCENDANTS 或 SOURCE_AND_DESCENDANTS 范围，不能误删整段 Session，也不能留下能自动重建已删内容的上游来源。
+
+Purge 采用“删除意图先持久提交 → 受管副本清理 Worker 异步执行 → 每个副本回执 → 按可控范围报告完成”的协议；不得在 SQLite 未提交事务中执行 Blob unlink/远程副作用。Blob 物理删除前必须验证剩余引用；旧包导入与索引重建前必须先应用删除墓碑。
+
+详细副本清单、删除状态、RAW/Digest、Host/第三方边界、跨设备传播和 DEL-01 至 DEL-40 见 [DATA-DELETION-PROPAGATION-CONTRACT.md](DATA-DELETION-PROPAGATION-CONTRACT.md)。当前代码核对的 P0/P1 差异见 COMPATIBILITY-REVIEW C-22 至 C-27。
+
+**本节状态：** 跨模块架构建议稿，待独立审查；不代表 M2 已完成，也不授权生产代码/数据库迁移。
