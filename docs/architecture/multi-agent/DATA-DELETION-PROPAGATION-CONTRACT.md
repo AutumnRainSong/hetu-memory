@@ -33,8 +33,8 @@
 这与主规格要求的“Ledger 提交点先行 → 后续物理清理”不一致。进程若在文件删除成功后、SQLite COMMIT 之前崩溃，SQLite 事务可能回滚 Ledger、marks 和节点删除，但物理 Blob 已经消失，留下仍然存在的节点引用一个已被删除的文件，且没有已提交墓碑用于恢复。
 
 证据：
-- [withTx 的提交顺序](../../src/storage/sqlite-provider.ts)；
-- [purge 在事务回调内执行文件删除](../../src/storage/sqlite-provider.ts)；
+- [withTx 的提交顺序](../../../src/storage/sqlite-provider.ts)；
+- [purge 在事务回调内执行文件删除](../../../src/storage/sqlite-provider.ts)；
 - [主规格 v1.5 §3.3 两阶段 Purge](../../agent-memory-module-design.md)。
 
 **要求：** 第一阶段数据库事务必须先提交删除意图、删除墓碑、资源冻结和清理任务；文件/索引/宿主清理只能在该提交之后由可恢复 Worker 执行。
@@ -45,7 +45,7 @@
 
 因此，一旦某项 mark 真正进入 `failed`，后续 reconcile 就不会自动重试它。当前实现的注释和历史 QA 对“失败保留、reconcile 补偿”的描述没有被实际状态转换闭环支持。
 
-证据：[purge 与 reconcile 的状态写入/领取条件](../../src/storage/sqlite-provider.ts)。
+证据：[purge 与 reconcile 的状态写入/领取条件](../../../src/storage/sqlite-provider.ts)。
 
 **要求：** 所有未完成状态（包括失败、租约超时和进程崩溃遗留）必须有可恢复领取路径；重试次数、下次重试时间、最后错误和最终人工处置状态均可观察，不能因一次失败被永久跳过。
 
@@ -53,7 +53,7 @@
 
 当前 `BlobStore.remove()` 除 `BlobPathError` 外，会吞掉其他异常并当作文件不存在处理。这样不仅会把 `ENOENT`（本来可以幂等视为已删除）视为成功，也可能把 `EACCES`、`EPERM`、`EBUSY` 或 I/O 错误误报为成功。
 
-证据：[BlobStore.remove](../../src/storage/blob-store.ts)。
+证据：[BlobStore.remove](../../../src/storage/blob-store.ts)。
 
 **要求：** 只允许明确的 `ENOENT` 作为幂等成功；其余错误必须传播给清理 Worker 并保留可重试状态。不能把权限拒绝、磁盘错误或文件锁冲突伪装成删除成功。
 
@@ -64,8 +64,8 @@
 因此，当多个有效对象共用同一内容寻址 Blob 时，删除其中一个对象可能连带删除仍被其他有效对象使用的文件。
 
 证据：
-- [mainRefFor 由 Hash 生成路径](../../src/storage/blob-store.ts)；
-- [purge 只读取目标 node_id 的 revisions 并删除相应引用](../../src/storage/sqlite-provider.ts)；
+- [mainRefFor 由 Hash 生成路径](../../../src/storage/blob-store.ts)；
+- [purge 只读取目标 node_id 的 revisions 并删除相应引用](../../../src/storage/sqlite-provider.ts)；
 - [主规格要求 GC 引用计数兜底](../../agent-memory-module-design.md)。
 
 **要求：** 物理 Blob 删除前必须证明该物理对象已无任何合法存储引用；或采用按授权/保留域隔离的 Blob 命名空间。引用检查、释放和新增引用必须具备并发一致性，不能依靠非事务性“先查再删”。
@@ -76,7 +76,7 @@
 
 “Ledger 与 marks 先行持久化”的测试是在 `purge()` 正常返回后读取数据库，并没有在文件删除前后注入崩溃验证事务提交顺序。
 
-证据：[R3-01 测试片段](../../tests/e2e/r3-security.spec.ts)。
+证据：[R3-01 测试片段](../../../tests/e2e/r3-security.spec.ts)。
 
 **要求：** 增加真实/注入式 unlink 失败、进程崩溃窗口、重启后重复对账和 failed→retry→done 的端到端测试。历史 R3 报告不能替代这些新测试。
 
@@ -86,7 +86,7 @@
 
 这说明当前代码快照还不能证明 M2 Forget 已实现闭环。它应作为首版 M2 实施与验收范围，而不是默认已有功能。
 
-证据：[当前 Storage SPI](../../src/storage/spi.ts)、[内容状态定义](../../src/storage/types.ts)。
+证据：[当前 Storage SPI](../../../src/storage/spi.ts)、[内容状态定义](../../../src/storage/types.ts)。
 
 ### 2.7 P1：当前 Purge Ledger 不是完整的跨设备删除事件模型
 
@@ -94,7 +94,7 @@
 
 本地 SQLite 自增序号不能直接作为多设备合并的全局先后依据；也不能单独表达来自 A、B 两台设备的并发删除事件。
 
-证据：[Migration 001 Purge Ledger](../../src/storage/migrations/001_init.ts)、[跨设备记忆契约](PORTABLE-PROJECT-MEMORY-CONTRACT.md)。
+证据：[Migration 001 Purge Ledger](../../../src/storage/migrations/001_init.ts)、[跨设备记忆契约](PORTABLE-PROJECT-MEMORY-CONTRACT.md)。
 
 **要求：** 本地 Ledger 可以保留本地序号，但跨设备传播必须有稳定删除事件身份、内容指纹、资源范围和因果元数据；合并按事件身份/载荷哈希去重，不能简单取最大本地自增序号。
 
@@ -102,7 +102,7 @@
 
 当前 `insertOutbox()` 允许 `entity_id` 为 Node ID、Project ID 或 Owner ID；当前 `purge()` 删除 Outbox 时只删除 `entity_id=node_id` 的条目。项目级/工作空间级 Outbox 的 payload 如果引用目标 Node、Hash 或派生对象，就必须有引用级失效和消费端删除校验，不能因为其 entity_id 不是 Node ID 而遗留可重建的内容副本。
 
-证据：[insertOutbox 授权实体范围](../../src/storage/sqlite-provider.ts)、[purge 的 Outbox 清理条件](../../src/storage/sqlite-provider.ts)。
+证据：[insertOutbox 授权实体范围](../../../src/storage/sqlite-provider.ts)、[purge 的 Outbox 清理条件](../../../src/storage/sqlite-provider.ts)。
 
 ### 2.9 P1：RAW 精确删除需要 M3 提供可追溯来源范围
 
@@ -110,7 +110,7 @@
 
 M2 若要只删除某条来源事实、同时保留同一 Session 的其他内容，必须由 M3 提供稳定、可校验的 Session/Event→Project/Owner 关系和 Digest 来源范围。不能仅凭模糊文本搜索或整个 session_id 推断删除范围。
 
-证据：[Migration 001 RAW 表](../../src/storage/migrations/001_init.ts)、[主规格 Session Digest 流程](../../agent-memory-module-design.md)。
+证据：[Migration 001 RAW 表](../../../src/storage/migrations/001_init.ts)、[主规格 Session Digest 流程](../../agent-memory-module-design.md)。
 
 ## 3. Forget、Purge 与 Minimize 的产品语义
 
