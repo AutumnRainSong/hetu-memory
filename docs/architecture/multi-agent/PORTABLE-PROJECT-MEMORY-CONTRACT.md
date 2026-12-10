@@ -89,11 +89,13 @@ GUI 必须提供两个一级操作，用户不需要理解底层数据库或索�
 - Project ID、origin fingerprint、格式版本和导出信息；
 - 项目正式记忆的完整事件历史、当前投影/决策和版本关系；
 - 项目知识图谱节点、边、来源和稳定 ID；
-- Task、TaskRequest、Assignment、Execution、检查点、交接、正式成果和验收记录；
+- Task、TaskRequest、Assignment、Execution、Task Event Journal、事件 Stream/因果关系、检查点、交接、正式成果和验收记录；
+- 未解决 Host Command 的 command_id、idempotency_key、命令类型和最后确认状态；Host Event Inbox 中与未决 Execution 核验有关的最小接收记录；
 - 正式决策、被采纳方案、必要选举审计和关键证据；
 - 必须随项目携带的附件/Blob 及内容指纹；
 - M2 删除/Forget/Purge 同步所需的最小删除标记和账本引用；
-- 事件因果元数据、设备来源、序列和最近共同快照信息；
+- 事件因果元数据、设备来源、Stream ID/Sequence 和最近共同快照信息；
+- 仅用于审计/恢复的待处理命令状态摘要；不携带旧设备 Dispatcher 的 claim_owner、lease_until、本机 Worker 锁和正在进行的网络请求；
 - 数据库 schema 与兼容性清单。
 
 不包含：
@@ -218,6 +220,20 @@ GUI 必须提供两个一级操作，用户不需要理解底层数据库或索�
 - 中断或失败时能回滚到导入前快照；
 - 不得把 staging 未完成状态误显示为成功导入。
 
+### 7.5 Task Event 与 Host Command 的跨设备规则
+
+完整项目包应携带 Task Event Journal 的已接受事实、源 Stream ID/Sequence、因果引用和 Task 当前状态。Task Event 是项目任务历史的一部分，不能因为换设备而清空。
+
+Host Command Outbox 的本地投递租约和 Worker 运行状态不属于项目记忆，不能原样迁移：
+- PENDING/CLAIMED/DISPATCHING 等来源于旧设备的命令，导入后统一标记 NEEDS_RECONCILIATION；
+- 命令的 command_id、idempotency_key、目标 Host/Execution 关联和最后确认结果摘要必须保留，以便目标设备核验；
+- 不导入 claim_owner、lease_until、本机重试定时器、旧进程句柄或正在进行的 HTTP 请求；
+- 新设备必须查询宿主真实状态或按授权隔离接管；未确认旧命令是否已产生副作用之前，不允许自动重发 StartExecution；
+- Host Event Inbox 中未解决回调可随包携带最小结构化信息，导入后重新校验来源/序号/Fence，不直接把旧设备的“已接收”状态当成新设备已验证；
+- 内部 Consumer Checkpoint/Receipt 是可重建投影，可在新设备从事件历史重新建立。
+
+详细事件语义见 [TASK-EVENTS-OUTBOX-CONTRACT.md](TASK-EVENTS-OUTBOX-CONTRACT.md)。完整包导入必须保持“历史可恢复、旧命令不盲重放”的双重保证。
+
 ### 7.4 Git 仓库状态与交接引用
 
 项目接续包必须能够解释并定位 Task Handoff Package 引用的 Git branch、commit、worktree 和相关文件版本。
@@ -314,6 +330,8 @@ GUI 应区分“生成导出包”和“完成交付/脱手”两个动作，避
 | PM-18 | 完整包在无原设备在线时导入 | 能独立验证并恢复，无外部原库依赖 |
 | PM-19 | 任务交接包引用本地 Git commit/branch | 完整包携带必要 Git 对象或明确远端依赖 | 目标设备能定位交接引用；不得丢失未提交工作树 |
 | PM-20 | 导出 Git 元数据时含私有 remote/credential/hook | 过滤认证信息并默认不执行 hooks | 目标设备不继承源设备凭据或不可信脚本 |
+| PM-21 | 完整包包含 PENDING/CLAIMED/DISPATCHING 宿主命令 | 保留命令身份和最后确认状态，导入后转 NEEDS_RECONCILIATION | 不迁移旧租约，不自动重发 StartExecution |
+| PM-22 | 完整包包含 Task Event Journal | 携带源 Stream ID/Sequence 和因果引用 | 目标设备恢复任务历史且重复导入幂等 |
 
 ## 12. 与其他模块的边界
 
