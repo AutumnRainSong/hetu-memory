@@ -615,3 +615,15 @@ Task Event Journal 和 Host Command Outbox 只能记录、保存已获授权的�
 7. 授权撤销后，尚未派发的命令应阻止领取；已派发或结果未知的命令进入核查/取消流程，不能伪装成未执行。
 
 完整主体、动作矩阵、Grant、用户确认和验收规则见 [TASK-AUTHORIZATION-CONTRACT.md](TASK-AUTHORIZATION-CONTRACT.md)。本节为跨契约边界，不冻结具体授权凭证或数据库字段。
+
+
+## 15. Host Adapter 能力与命令语义的交叉约束
+
+- Host Command Outbox 负责保存已授权命令，不负责证明宿主具备对应能力。
+- Dispatcher 领取命令前必须确认目标 Adapter/Host Instance 处于允许状态、协议兼容、所需 capability 已验证且当前可用；能力未知/降级或版本快照变化时，命令不得直接派发。
+- Adapter 对 START_EXECUTION 返回 ACCEPTED 只表示宿主接收，不代表 Agent 已运行；真实 Started 事实必须由可认证 Host Event 或查询结果确认。
+- 发送前再次核验命令 Grant、Task Revision、Assignment、Execution、Lane/Fence 和 capability snapshot；提交后出现能力漂移或结果未知时进入核查，不盲目重发。
+- Host 不支持 CANCEL/PAUSE/RESUME 时，不能创建伪成功状态。用户取消请求与宿主确认停止必须分开记录。
+- 完整能力状态和 Scheduler/Dispatcher 门禁见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。
+
+本节不修改本契约既有的状态/事件/命令原子性要求，也不把 Adapter 能力目录当作授权表。
