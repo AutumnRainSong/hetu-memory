@@ -338,3 +338,15 @@ Adapter 绝不能：
 - [ACCEPTANCE-TESTS.md](ACCEPTANCE-TESTS.md)：AUTH-01 至 AUTH-34 首版权限验收场景。
 
 **本契约出口：** 独立审查确认主体身份、授权来源、动作矩阵、Host Adapter 最小权限、事务重验、撤销、M2/M4 边界和跨设备行为无矛盾；之后才可另行授权进入 Schema/API/代码设计。
+
+
+## 15. Host Adapter 与 Scheduler 的授权边界补充
+
+- Scheduler Model Provider 不是授权主体，只能输出 Plan Proposal 和选择理由。
+- Deterministic Plan Validator 可以判定计划违反规则，但不能创造用户 Grant 或审批事实。
+- Plan Committer/Dispatcher 使用独立服务身份，只执行已经通过主体身份、资源范围、Grant、审批、Task 状态和能力验证的计划。
+- Adapter 的单命令凭证只能在本契约授权的 command_type、Host Instance、Agent Instance、Execution、Lane/Fence 和有效期内使用。
+- Host capability=SUPPORTED 不代表调用者有权使用该能力；Grant=ALLOW 也不代表宿主真的支持该能力。二者必须同时成立。
+- 用户打开自动调度，只能触发用户预授权范围内的自动流程；超出范围进入 APPROVAL_REQUIRED。
+
+能力状态、Host 命令和计划门禁见 [HOST-ADAPTER-SCHEDULER-CONTRACT.md](HOST-ADAPTER-SCHEDULER-CONTRACT.md)。
