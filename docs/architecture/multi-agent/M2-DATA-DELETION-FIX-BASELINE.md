@@ -37,22 +37,40 @@
 ### 2.1 P0-A/P0-B：统一两阶段 + 清理任务状态机（唯一清理机制）
 合同 §9 已定义 Phase A（事务内只写意图/墓碑/冻结/清理任务）与 Phase B（事务后 Worker 物理清理）。M1-C 主区 purge/reconcile 已实现两阶段；本基线固化「唯一清理机制」并补状态机残口：
 
-**统一 Cleanup Job 状态机**（在 M1-C `blob_cleanup_tasks` 的 `pending/claimed/failed/done` 之上补 `retry_wait` + `dead_letter`）：
+**统一 Cleanup Job 状态机**（正式状态名：`pending`/`leased`/`retry_wait`/`succeeded`/`dead_letter`；旧 `claimed`/`failed`/`done` 仅作 M1-C 兼容别名，不再作为 M2 权威状态）：
 
 ```
-                    ┌────────────────────────────────────────────┐
-pending ──领取(围栏)──▶ leased ──成功──▶ succeeded                 │
-   ▲                     │                                        │
-   │                     └ 失败 ──retry_count<max 且未到 retry_wait──▶ retry_wait ──到期──▶ pending
-   │                     └ 失败 ──retry_count>=max──▶ dead_letter（可见，可人工 re-enqueue）
-   └──租约到期/重试到期────────────────────────────────────────────┘
+                ┌──────────────── RETRY（backoff 到期，重新放回 pending）────────────────┐
+                │                                                                         │
+pending ─领取(围栏 CAS)─▶ leased ─成功─▶ succeeded                                        │
+   ▲                        │                                                            │
+   │                        ├ 失败且 attempt_count < max ─▶ retry_wait ─(next_attempt_at 到期)─▶ pending
+   │                        └ 失败且 attempt_count >= max ─▶ dead_letter（可见，人工 re-enqueue）
+   └──────── 租约到期（lease_expires_at <= now）重新领取 ─────────┘
 ```
 
-- 关键字段（在 `blob_cleanup_tasks` 或新表补充）：`job_id`（稳定幂等键）、`status`（pending/leased/retry_wait/succeeded/dead_letter）、`attempt_count`、`next_attempt_at`、`lease_owner`、`lease_expires_at`、`last_error`（受控错误码，非正文）、`completed_at`、`deletion_version`。
-- 领取围栏：`UPDATE ... SET status='leased', lease_owner=?, lease_expires_at=? WHERE status IN ('pending','retry_wait') AND (next_attempt_at IS NULL OR next_attempt_at<=now) AND (lease_expires_at IS NULL OR lease_expires_at<=now)`，`changes===1` 才获领。
-- `retry_wait`：失败后设 `next_attempt_at=now+backoff(attempt_count)`，避免立即无限重试刷盘；到期回 `pending`。
-- `dead_letter`：达 `max_attempt` 后进入可见死信，可人工排查 + 手动 re-enqueue；**不得静默丢弃任务/错误**。
-- M1-C 现有 `retry_count`/`last_error`/`claimed_at` 向上兼容：`failed`→`retry_wait`（带 next_attempt_at），`claimed`→`leased`，`done`→`succeeded`。
+- **关键字段**（在 `blob_cleanup_tasks` 补充，**实施时按整合后最新基线分配 Migration 编号，不固定为 010**，见 R5）：`job_id`（稳定幂等键）、`status`、`attempt_count`、`next_attempt_at`、`lease_owner`、`lease_expires_at`、`last_error`（受控错误码，非正文）、`completed_at`、`deletion_version`。
+- **字段职责与校验关系（claim_token / lease_owner / lease_expires_at）**：
+  - `lease_owner`：当前有效租约持有者标识（worker 身份）。
+  - `lease_expires_at`：租约到期时刻；`now >= lease_expires_at` 视为租约失效，可被重新领取。
+  - `claim_token`（M1-C 现有）保留为**领取时重新签发的一次性令牌**：每次「重新领取」都更换 `claim_token`（`claim_token = randomUUID()`），用于物理 tombstone 命名与最终写回校验。它与 `lease_owner`/`lease_expires_at` 共同构成三重围栏。
+- **领取 SQL（可执行伪 SQL，围栏与状态一致）**：
+  ```sql
+  UPDATE blob_cleanup_tasks
+     SET status='leased', lease_owner=:worker, lease_expires_at=:now+lease,
+         claim_token=:new_token, attempt_count=attempt_count+1
+   WHERE job_id=:id
+     AND status IN ('pending','retry_wait')
+     AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+     AND (lease_expires_at IS NULL OR lease_expires_at <= :now);
+  -- changes===1 才获领；==0 表示已被他人领取或未到重试时间
+  ```
+- **租约过期重领**：`lease_expires_at <= now` 行重新满足领取谓词；新领取者换 `claim_token`，旧 token 失效。
+- **旧 Worker 恢复防覆盖新 Worker**：所有终态写回都带上**完整围栏 CAS**（`WHERE job_id=? AND status='leased' AND lease_owner=? AND claim_token=?`），`changes===1` 才写回；旧 Worker 的 claim_token 已失效 → `changes=0` → 丢弃其迟到写回，不得覆盖新租约结果。
+- **同一 Worker 并发互斥**：`lease_owner` 已由某个 worker 持有且未到期时，同 worker 或他 worker 都不能重复领取（领取谓词 `status IN ('pending','retry_wait')` 排除了 `leased`）；同一 worker 内部再串行化（每个 job 同时最多一个执行者）。
+- **重试 / 退避 / dead_letter**：`backoff(attempt_count) = min(base * 2^(attempt_count-1), cap)`（base/cap 首版可配，如 base=1s、cap=60s）；写入 `last_error` 受控码 + `next_attempt_at`，状态 `retry_wait`。`attempt_count >= max_attempt`（如 5，可配）→ `dead_letter`。
+- **dead_letter 人工处置**：可见列表 + `last_error` + `attempt_count`；人工 `re-enqueue` 将 `status` 置回 `pending`、`attempt_count` 复位或保留（可配）、清 `last_error`；**不删除任务、不静默丢弃错误**。
+- **每次状态写回并发保护**：所有 `leased→succeeded/retry_wait/dead_letter` 的 UPDATE 必须带 `WHERE status='leased' AND lease_owner=:owner AND claim_token=:token`（changes===1 才生效）；`retry_wait→pending`（到期回放）与 `dead_letter→pending`（人工 reenqueue）分别由调度 Worker/人工带明确状态前置条件执行。
 
 **purge 与 reconcile 共用同一批 Job**：purge 阶段 A 只写 Deletion Event + 冻结 + 生成 Cleanup Job（不删文件）；reconcile/Worker 领取 Job 物理清理。索引/缓存/宿主/导出清理也是 Job 的一种 target type。崩溃后从持久 Job 恢复（§2.4 崩溃窗口）。
 
@@ -99,6 +117,28 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 - 内容指纹：默认用**稳定非内容资源身份 + Source Event ID**（不可猜测）；确需内容指纹时用**带密钥 HMAC-SHA256(scope || key || canonical)**，密钥服务端管理，跨设备用带 `key_id` 的可验证 HMAC（导出 DH 派生或预共享密钥，非原文明文）。不把裸 SHA-256 当绝对不可逆。
 - 落库 `deletion_event_id`/`scope`/`target ids`/`source lineage`/`fingerprint(hmac)`/`reason_category`/`created_at`/`policy_version`/`receipts`，不含正文。
 
+### 3.2b R3：三个概念严格区分（Deletion Event ID / Payload Hash / Scoped Fingerprint）
+三个标识不得混用：
+
+| 概念 | 定义 | 用途 | 生成/跨设备 |
+|---|---|---|---|
+| **Deletion Event ID** | 删除事件自身的稳定唯一标识（事件身份，非内容身份） | 幂等去重、跨设备因果合并、事件层冲突检测 | 服务端生成稳定 ID（如 `uuid` 或 `hash(device || causal_stream_seq)`）；跨设备随事件传播，只表达「这是同一删除事件」 |
+| **Payload Hash** | 事件载荷（字段/内容引用/范围描述）的完整性摘要 | 校验「同 Event ID 是否同内容」；同 ID 不同 payload 判冲突 | 对事件**载荷**做内容 hash（可用裸 SHA-256，因载荷不含被删正文）；同 ID + 不同 payload hash → 冲突隔离 |
+| **Scoped Fingerprint** | 范围化的目标内容指纹（防复活/目标匹配） | 旧内容/派生数据命中检测，阻止复活 | 带密钥 HMAC（`HMAC(key_id, scope || normalized_target_identity)` 或 `HMAC(key_id, scope || canonical)`），not 裸 SHA-256 |
+
+- **冲突规则**：`event_id` 相同 + `payload_hash` 相同 → 幂等；相同 + 不同 → 冲突隔离（`DEL-12`）；不同 `event_id` → 独立删除事件，按因果合并。
+- **HMAC 计算边界与密钥轮换**：`Scoped Fingerprint` 计算边界 = `key_id ⊗ scope ⊗ canonical_content`；轮换 = 密钥环 `{key_id → key}`，旧 `key_id` 保留用于验证历史指纹，新事件用新 `key_id`。
+- **离线设备缺当前密钥**：离线设备验证指纹时若无该 `key_id` 密钥 → 无法本地校验 = 将该事件标记 `UNVERIFIED` 并**隔离/阻断放行**（保守），待联网取得密钥环后重验；不得默认放行旧内容。
+- **Forget / Unforget / Purge 因果**：Forget 与 Unforget 成对撤销（各有独立事件 ID + payload hash）；Purge 是终态，`purge` 事件与 `forget` 事件若重叠范围，Purge 优先（`purge` 提交后 `unforget` 无从恢复）。多事件按因果排序，删除优先于普通数据恢复。
+- 实施约束可保留（密钥存储位置/轮换周期/DH 派生细节待安全审查），但**标识体系本身无歧义**。
+
+### 3.2c R4：Forget / Unforget 状态恢复
+- **Forget**：`forget(nodeId, auth, cas)`，`CAS(expectedRevision)`；`content_state=TOMBSTONE`，单事务，**同时保存 forget 前状态**（`pre_forget_state`（FULL/MINIMIZED/STUB）+ `content_ref`/`minimized_*` 引用，足够证明原状态）到 forget 事件/审计，供未来 Unforget。TOMBSTONE 立即阻断 get/query/recall + 摘要/派生/派发/导出。
+- **Unforget**：独立授权操作（需 `memory:revive` + owner/agent 归属），**非 Forget 的自动逆操作**。
+- **并发保护**：Unforget 用 CAS（`WHERE content_state='TOMBSTONE' AND forget_version=:expected`）或等价围栏；若 Forget 后对象已被 Purge/进一步变更，`changes===1` 不满足 → 拒绝，防止覆盖新状态。
+- **可恢复前提**：只有能证明原状态（保存了 `pre_forget_state` 与内容引用）时才允许 Unforget；**已 Purge 的数据不可 Unforget 恢复**（Purge 是终态，仅留最小墓碑）。
+- **派生/索引恢复**：Unforget **不得直接恢复已失效/过期的索引、缓存和派生数据**；须重新验证 Source Event ID 来源标记与派生血缘，必要时重新构建（索引从 blob 内容重建，Digest/Embedding 从有效来源重算）；命中删除墓碑的来源不可作为恢复来源。
+
 ### 3.3 P1-C：写入防复活（所有入口）
 - 权威删除标记 `DeletionEvent/MARKER`；所有写入入口（put/import/restore/derive/digest/embedding/proposal/handoff/outbox-replay/index-rebuild）在**同一事务边界**内查墓碑：
   - 以稳定来源身份（Source Event ID + lineage）+ 作用域指纹判定，**不靠文本匹配、不靠可再生 Node ID**。
@@ -143,25 +183,33 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 ---
 
 ## 5. 实施顺序（依赖排序）
-1. **M1-C 清理状态机补足**（P0-B 残口：retry_wait/dead_letter/next_attempt_at，Migration 010 对 `blob_cleanup_tasks` 补列；不改已冻结核心）。
-2. **忘记入口 Forget SPI**（P1-A）+ TOMBSTONE + `MARKER_CONFLICT` 接入 put/import（P1-C）。
+1. **M1-C 清理状态机补足**（P0-B 残口：retry_wait/dead_letter/next_attempt_at，对 `blob_cleanup_tasks` 补列；**Migration 编号按整合后最新基线分配下一个可用编号（当前已发布至 006），不固定为 010**；不改已冻结核心）。
+2. **忘记入口 Forget SPI**（P1-A）+ TOMBSTONE + Unforget + `MARKER_CONFLICT` 接入 put/import（P1-C/R4）。
 3. **M3 Source Event 身份协议**（P1-D 上游依赖，先于任何 SOURCE_AND_DESCENDANTS）。
-4. **Deletion Event 模型 + 跨设备传播**（P1-B/P1-D 合并/幂等/冲突隔离）。
+4. **Deletion Event 模型 + 跨设备传播**（P1-B/P1-D 合并/幂等/冲突隔离，含三概念区分 R3）。
 5. **M4 索引/缓存删除事件接入** + **M5 派生失效通知**。
 6. **Host Adapter 删除能力 + 回执**。
 7. **Minimize/Revive 启动恢复**（P1-E）+ Minimize 不自动删写入验收。
 8. **DEL 测试分级执行**（§7）+ 独立 QA。
 
+### 5.1 Migration 基线核对（R5，本轮不实施代码）
+- **已发布历史迁移**（`r4/employee1-continuation` 实际文件与 `migrate.ts` 注册）：`001_init`、`002_scope_revision`、`003_persona_private_edges`、`004_purge_blob_marks`、`005_blob_objects`、`006_generation_reservation`——**最高已发布版本为 006**。
+- **仅设计规划、尚未实现的迁移**：M1-C 设计（`r4/employee1-continuation` 的 `M1-C-IMPLEMENTATION-PLAN.md`）规划了身份/撤销表、`search_terms`、tombstone 列等，但**尚未在任何已发布迁移中落地**；本 M2 基线的 Cleanup 状态机补列（retry_wait/dead_letter/next_attempt_at 等）同样尚未实现。
+- **统一编号约定**：设计阶段不再写死具体编号；实施时按「整合后的最新基线」分配下一个可用号（当前为 007 起），由单一集成责任人在迁移落地时编号，避免 M1-C、M2、M3 各文档各自抢用 007/008/009 造成冲突。
+- **历史迁移兼容**：已发布 001-006 **不得重编号/重写**；新迁移仅可 `ADD COLUMN`/`CREATE TABLE`，Down 须 preflight 检查在线依赖与数据丢失风险；升级兼容、历史数据映射与失败处理沿用现有 `runMigrations` 的 `BEGIN IMMEDIATE`+回滚语义。
+
 ---
 
 ## 6. 待用户决策（D-PENDING，非已确认，不写入 DECISIONS.md）
 
+> 仅三项未决。**Minimize 归档永久保留已由用户确认（DECISIONS.md D-07），不再属于待决项。**
+
 ### 6.1 D-PENDING-01：Blob 共享边界
 - 推荐：首版**禁止跨项目物理 Blob 共享**（owner/project 隔离）；同项目内容去重保留需结合引用生命周期与并发回收论证。
-- 方案 A（禁全部去重）：安全最简，代价磁盘/写入放大（同内容多副本）。
-- 方案 B（同项目去重 + 跨项目隔离）：按 `owner+project` 命名空间 + M1-C 引用围栏，代价命名空间/身份复杂度。
-- 并发安全证明：M1-C `claimForDeletion NOT EXISTS blob_refs` 单 SQL 原子 + gen 路径隔离已满足；跨项目隔离用 owner/project 前缀物理分区。
-- 底线：**不得仅凭 Hash 判断可删**；Owner 隔离不能替代同 Owner 多引用保护（已由 blob_refs + 原子认领保证）。
+- **当前实现事实（R6 修正）**：现有 Blob 身份以 **Owner 命名空间**为基础（`ownerKeyFor(ownerId)` → `workspaces/<owner-key>/...`），**尚未实现 Project 级物理隔离**；相同 Owner 下不同 Project 仍共享同一物理命名空间，其引用保护由 `blob_refs`（(owner,ref,node,revision,kind,gen) 行）+ `claimForDeletion NOT EXISTS ref` 承担。**不得在文档中未经验证声称已实现 Project 级隔离。**
+- 方案 A（禁全部去重）：安全最简，磁盘/写入放大。
+- 方案 B（同项目去重 + 跨项目隔离）：按 owner+project 命名空间 + 引用围栏，代价命名空间/身份复杂度。
+- 底线：不得仅凭 Hash 判断可删；Owner 隔离不能替代同 Owner 多引用保护（已由 blob_refs + 原子认领保证）。
 
 ### 6.2 D-PENDING-02：离线设备与第三方删除边界
 - 只报告已验证删除状态；不承诺离线/第三方副本已删。明确区分：已同步设备 / 未同步设备 / 旧备份 / 外部 Host / 第三方模型服务 / 不支持删除或无法确认的副本。
@@ -169,24 +217,37 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 ### 6.3 D-PENDING-03：SOURCE_AND_DESCENDANTS 授权等级
 - Agent 发起删除申请，须项目权限用户明确批准。比较：普通对象删除 / 来源及全部派生 / 项目范围删除的权限、审批界面、影响范围预览、二次确认差异。
 
-### 6.4 D-PENDING-04：Minimize 归档保留策略
-- 已确认第一版默认永久保留、不自动删；不再提自动 TTL。容量优化仅提醒 + 限制新 Minimize + 用户主动 Purge。
-
 ---
 
-## 7. DEL 测试重新分级（DEL-01..40）
+## 7. DEL 测试重新分级（DEL-01..43）
 
-| 等级 | 依赖 | DEL |
-|---|---|---|
-| 当前 M2 可执行（M1-C 已支撑） | M1-C | DEL-01/03/04/05/08/09/10/31/32/33/34/35/36/37/38/39/40 |
-| 依赖 M1-C 完整（Forget/MARKER_CONFLICT） | M1-C | DEL-02/26/27/28/29/30 |
-| 依赖 M3（Source Event 身份/Digest） | M3 | DEL-06/26/27/28 |
-| 依赖 M4（索引/向量） | M4 | DEL-21/30 |
-| 依赖 M5（Task/Handoff/Proposal） | M5 | DEL-02/18/19/22/23 |
-| 依赖 Host Adapter（真实回执） | Host | DEL-23/24/25 |
-| 需要真实环境/故障注入 | 环境 | DEL-32/33/34/37 |
+> 每个测试标 **主依赖模块**（当前可执行前提）+ **附加依赖**。**Forget SPI 尚未实现 → DEL-02/03（Forget/Unforget/Revive 相关）不得标为「当前可执行」。** 状态名对齐 `pending/leased/retry_wait/succeeded/dead_letter`（不再用 `failed`/`done`）。
 
-**新增测试（本基线增补）**：purge 提交前崩溃数据/Blob 一致；提交后 Worker 前崩溃可恢复；Worker 删成功写回前崩溃幂等；reconcile 同两阶段；EACCES/EPERM/EBUSY/EIO 不误判；ENOENT 幂等；retry_wait/dead_letter 恢复；多 Worker 竞争领取；同 Blob 多引用保护；删除×新写/删除×Revive 并发；Forget 后派生立即受限；删除后 Source Event 无法经 put/import/outbox/索引复活；离线派生联网失效；缺失血缘隔离；Minimize 归档重启可恢复；归档满拒新 Minimize 不删旧；未授权 Purge 拒绝；本地/其他设备/Host 状态分列。
+| 等级（主依赖） | DEL |
+|---|---|
+| **当前 M2 可执行**（M1-C 已支撑两阶段/fencing/错误分类） | DEL-01, DEL-04, DEL-05, DEL-08, DEL-09, DEL-10, DEL-31, DEL-32, DEL-33, DEL-34, DEL-35, DEL-36, DEL-37, DEL-38, DEL-39, DEL-40 |
+| **依赖 M1-C 增量**（Forget/Unforget/MARKER_CONFLICT） | DEL-02, DEL-03, DEL-26, DEL-27, DEL-28, DEL-29, DEL-30 |
+| **依赖 M3**（Source Event ID / Digest / 血缘） | DEL-06, DEL-26, DEL-27, DEL-28, DEL-42（血缘不完整隔离） |
+| **依赖 M4**（FTS/HNSW/Graph 投影） | DEL-21, DEL-30 |
+| **依赖 M5**（Task/Checkpoint/Handoff/Proposal） | DEL-02（调度器/Agent 上下文）, DEL-18, DEL-19, DEL-22, DEL-23 |
+| **依赖 Host Adapter**（真实回执） | DEL-23, DEL-24, DEL-25 |
+| **需要真实环境/故障注入** | DEL-32, DEL-33, DEL-34, DEL-37 |
+
+**新增 Minimize 保留验收（R7 增补）**：
+| ID | 场景 | 依赖 | 必须通过结果 |
+|---|---|---|---|
+| DEL-41 | Minimize 归档在重启、时间推移、普通 GC/对账后仍保留 | M1-C | 归档原文未被删除；仍可授权 Revive |
+| DEL-42 | 归档容量不足时请求新的 Minimize | M1-C | 拒绝新 Minimize；**不删除已有归档** |
+| DEL-43 | 无法确认归属的归档文件 | M1-C | 进入隔离并报告，**不自动删除** |
+
+**其他增补测试**（本基线新增，非 DEL 序号，归入 §8 验收矩阵）：
+- purge/reconcile 提交前崩溃（数据+Blob 一致）；提交后 Worker 前崩溃可恢复；Worker 删成功写回前崩溃幂等；
+- EACCES/EPERM/EBUSY/EIO 不误判成功；ENOENT 幂等；
+- `retry_wait` 到期回 pending；`dead_letter` 可见 + 人工 reenqueue；多 Worker 竞争领取（fencing）；
+- 同 Blob 多引用保护（反例）；删除×新写/删除×Revive 并发；
+- Forget 后派生立即受限；删除后 Source Event 无法经 put/import/outbox/索引复活；
+- 离线派生联网失效；缺失血缘隔离；
+- 未授权 Purge 拒绝；本地/其他设备/Host 状态分列。
 
 ---
 

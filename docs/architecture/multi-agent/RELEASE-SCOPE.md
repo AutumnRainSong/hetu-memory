@@ -26,13 +26,13 @@
 因此，首版目标为 **M1-C + M2 + M3 + M4 + M5**（并包含其既有前置阶段）。任何一个必需里程碑未通过，均不得宣布首版完成。
 
 ### 2.1 M2 删除传播待用户决策（D-PENDING，非已确认）
-删除传播设计基线（`M2-DATA-DELETION-FIX-BASELINE.md` §6）列出 4 项待用户决策，尚未进入 `DECISIONS.md`：
-- D-PENDING-01 Blob 物理共享边界（推荐首版禁止跨项目共享）。
+删除传播设计基线（`M2-DATA-DELETION-FIX-BASELINE.md` §6）列出 3 项待用户决策，尚未进入 `DECISIONS.md`：
+- D-PENDING-01 Blob 物理共享边界（当前仅 Owner 命名空间隔离，未实现 Project 级隔离）。
 - D-PENDING-02 离线设备 / 第三方删除边界（只报告已验证）。
 - D-PENDING-03 SOURCE_AND_DESCENDANTS 授权等级与审批。
-- D-PENDING-04 Minimize 归档永久保留（已确认不自动删，不再提 TTL）。
 
 在用户批准前，不得把上述作为正式决议。
+> Minimize 归档原文默认永久保留、不自动删除，**已由用户确认并写入 `DECISIONS.md` D-07**，不再属于待决项。
 
 ## 3. M5 完整首版交付范围
 
