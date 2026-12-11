@@ -29,7 +29,7 @@
 - D-PENDING-01 Blob 共享边界（推荐首版禁跨项目共享；同项目去重待论证）。
 - D-PENDING-02 离线/第三方删除边界（只报已验证）。
 - D-PENDING-03 SOURCE_AND_DESCENDANTS 授权等级。
-- D-PENDING-04 Minimize 归档保留（已确认永久保留，不再提 TTL）。
+- ~~D-PENDING-04 Minimize 归档保留~~ → **已由用户确认为 DECISIONS.md D-07（永久保留、不自动删），移出待决项。**
 详见 baseline §6。此四项**未**写入 DECISIONS.md，待用户批准。
 
 ## 5. 编码前置完成度

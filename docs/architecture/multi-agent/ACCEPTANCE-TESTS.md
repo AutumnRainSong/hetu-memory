@@ -351,18 +351,18 @@
 **通过门槛：** ADP-01 至 ADP-30、SCH-01 至 SCH-24 全部通过；真实宿主测试不得由 Mock 替代。模拟 Adapter 仅用于确定性单元/故障注入测试，不能作为 M5 首版真实宿主验收证据。
 
 
-## M. M2/M3/M4/M5 跨模块内容删除与防复活（DEL-01 至 DEL-40）
+## M. M2/M3/M4/M5 跨模块内容删除与防复活（DEL-01 至 DEL-44）
 
-以下四十项是首版删除安全的强制验收，不得以单模块单测替代。
+以下四十四项是首版删除安全的强制验收，不得以单模块单测替代。主依赖模块标注于「依赖」列；Forget SPI 尚未实现，DEL-02/03 不得标为当前可执行。
 
-| ID | 场景 | 必须通过的结果 |
-|---|---|---|
-| DEL-01 | Forget 当前 FULL 记忆 | 立即 TOMBSTONE；普通 get/query/recall 不可见 |
-| DEL-02 | Forget 后调度器/Agent 请求同一记忆 | 不进入新 Context/Prompt/Host Command |
-| DEL-03 | Forget 后授权 Revive | 仅按 M2 权限和状态规则恢复；无效旧摘要不复用 |
-| DEL-04 | Purge 当前链尾 | 该逻辑记忆全部 revision 与主区/归档区内容进入清理 |
-| DEL-05 | Purge 历史链中存在多个 Blob | 所有目标版本引用均被登记；无遗漏 |
-| DEL-06 | 派生摘要来自多个来源，其中一项被 Purge | 摘要失效并从剩余合法源重建，或整体隔离/删除 |
+| ID | 场景 | 必须通过的结果 | 依赖 |
+|---|---|---|---|
+| DEL-01 | Forget 当前 FULL 记忆 | 立即 TOMBSTONE；普通 get/query/recall 不可见 | M1-C |
+| DEL-02 | Forget 后调度器/Agent 请求同一记忆 | 不进入新 Context/Prompt/Host Command | M1-C 增量 + M5 |
+| DEL-03 | Forget 后授权 Unforget | 仅按 M2 权限和状态规则恢复；无效旧摘要不复用 | M1-C 增量 |
+| DEL-04 | Purge 当前链尾 | 该逻辑记忆全部 revision 与主区/归档区内容进入清理 | M1-C |
+| DEL-05 | Purge 历史链中存在多个 Blob | 所有目标版本引用均被登记；无遗漏 | M1-C |
+| DEL-06 | 派生摘要来自多个来源，其中一项被 Purge | 摘要失效并从剩余合法源重建，或整体隔离/删除 | M1-C + M3 |
 | DEL-07 | 某副本无 Derivation Manifest | 标记 UNKNOWN_LINEAGE，阻断读取/导出并进入核查 |
 | DEL-08 | 同一主区 Blob 被两个合法对象引用 | Purge 一个对象不破坏另一个有效对象 |
 | DEL-09 | 同内容 Hash 出现在不同 Project/Owner | 不发生无授权跨项目级联删除 |
@@ -391,12 +391,16 @@
 | DEL-32 | 文件删除成功后、Phase A 提交前模拟崩溃 | 设计不得出现物理文件已删但无持久墓碑/删除意图 |
 | DEL-33 | Phase A 提交后、清理 Worker 启动前模拟崩溃 | 重启后从持久 Cleanup Job 继续，删除意图不丢 |
 | DEL-34 | unlink 返回真实 EACCES/EPERM/EBUSY/I/O 错误 | 不得当作成功；保留失败状态和错误 |
-| DEL-35 | Cleanup Job 第一次失败、第二次成功 | failed 项能被重新领取并进入 done |
-| DEL-36 | Blob 文件本来就不存在（ENOENT） | 作为幂等成功；其他错误不可被吞掉 |
-| DEL-37 | Cleanup Worker 清理途中崩溃 | 已完成项安全幂等；未完成项自动恢复 |
-| DEL-38 | 同一 Purge 请求重复提交 | 返回同一删除请求状态；不产生新的不一致副作用 |
-| DEL-39 | 删除审计/Reason 字段尝试写入正文 | Schema/服务层拒绝自由文本正文；审计仅保留受控类别 |
-| DEL-40 | 用户查看 Purge 进度 | 明确区分本机受管完成、其他设备、Host/供应商及离线备份限制 |
+| DEL-35 | Cleanup Job 第一次失败、第二次成功 | `retry_wait` 到期重新领取并进入 `succeeded` | M1-C |
+| DEL-36 | Blob 文件本来就不存在（ENOENT） | 作为幂等成功；其他错误不可被吞掉 | M1-C |
+| DEL-37 | Cleanup Worker 清理途中崩溃 | 已完成项安全幂等；未完成项自动恢复 | M1-C |
+| DEL-38 | 同一 Purge 请求重复提交 | 返回同一删除请求状态；不产生新的不一致副作用 | M1-C |
+| DEL-39 | 删除审计/Reason 字段尝试写入正文 | Schema/服务层拒绝自由文本正文；审计仅保留受控类别 | M1-C |
+| DEL-40 | 用户查看 Purge 进度 | 明确区分本机受管完成、其他设备、Host/供应商及离线备份限制 | M1-C |
+| DEL-41 | Minimize 归档在重启、时间推移、普通 GC/对账后仍保留 | 归档原文未被删除；仍可授权 Revive（D-07） | M1-C |
+| DEL-42 | 归档容量不足时请求新的 Minimize | 拒绝新 Minimize，不删除已有归档 | M1-C |
+| DEL-43 | 无法确认归属的归档文件 | 进入隔离并报告，不自动删除 | M1-C |
+| DEL-44 | Cleanup Job 达最大重试次数 | 进入 dead_letter，人工 re-enqueue 后回 pending → leased → succeeded | M1-C 状态机补足 |
 
-**首版门槛：** DEL-01 至 DEL-40 全部通过；同时与 AUTH、EVT、PM、ADP、SCH、SEL 测试交叉执行。测试必须包含真实文件系统故障/故障注入、进程崩溃窗口、重启恢复、跨设备旧包和真实 Host 回执；仅 Mock Worker happy path 不足以通过。
+**首版门槛：** DEL-01 至 DEL-44 全部通过；同时与 AUTH、EVT、PM、ADP、SCH、SEL 测试交叉执行。测试必须包含真实文件系统故障/故障注入、进程崩溃窗口、重启恢复、跨设备旧包和真实 Host 回执；仅 Mock Worker happy path 不足以通过。
 

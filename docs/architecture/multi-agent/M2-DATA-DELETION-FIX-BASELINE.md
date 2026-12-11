@@ -40,13 +40,11 @@
 **统一 Cleanup Job 状态机**（正式状态名：`pending`/`leased`/`retry_wait`/`succeeded`/`dead_letter`；旧 `claimed`/`failed`/`done` 仅作 M1-C 兼容别名，不再作为 M2 权威状态）：
 
 ```
-                ┌──────────────── RETRY（backoff 到期，重新放回 pending）────────────────┐
-                │                                                                         │
-pending ─领取(围栏 CAS)─▶ leased ─成功─▶ succeeded                                        │
-   ▲                        │                                                            │
-   │                        ├ 失败且 attempt_count < max ─▶ retry_wait ─(next_attempt_at 到期)─▶ pending
-   │                        └ 失败且 attempt_count >= max ─▶ dead_letter（可见，人工 re-enqueue）
-   └──────── 租约到期（lease_expires_at <= now）重新领取 ─────────┘
+pending ─领取(围栏 CAS)─▶ leased ─成功─▶ succeeded
+   ▲                        │
+   │                        ├ 失败且 attempt_count < max ─▶ retry_wait（保持，待 next_attempt_at 到期后由领取 SQL 直接领取）
+   │                        └ 失败且 attempt_count >= max ─▶ dead_letter（可见，人工 re-enqueue 回 pending）
+   └──────── leased 租约到期（lease_expires_at <= now）由领取 SQL 直接重新领取（换 claim_token）────────┘
 ```
 
 - **关键字段**（在 `blob_cleanup_tasks` 补充，**实施时按整合后最新基线分配 Migration 编号，不固定为 010**，见 R5）：`job_id`（稳定幂等键）、`status`、`attempt_count`、`next_attempt_at`、`lease_owner`、`lease_expires_at`、`last_error`（受控错误码，非正文）、`completed_at`、`deletion_version`。
@@ -60,17 +58,20 @@ pending ─领取(围栏 CAS)─▶ leased ─成功─▶ succeeded            
      SET status='leased', lease_owner=:worker, lease_expires_at=:now+lease,
          claim_token=:new_token, attempt_count=attempt_count+1
    WHERE job_id=:id
-     AND status IN ('pending','retry_wait')
-     AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-     AND (lease_expires_at IS NULL OR lease_expires_at <= :now);
-  -- changes===1 才获领；==0 表示已被他人领取或未到重试时间
+     AND (
+           status IN ('pending','retry_wait')
+        OR (status='leased' AND lease_expires_at <= :now)   -- 租约过期的 leased 可直接重新领取
+     )
+     AND (next_attempt_at IS NULL OR next_attempt_at <= :now);
+  -- changes===1 才获领；==0 表示已被他人有效持有、或未到重试时间
   ```
-- **租约过期重领**：`lease_expires_at <= now` 行重新满足领取谓词；新领取者换 `claim_token`，旧 token 失效。
+- **租约过期重领（与 SQL 一致）**：`status='leased' AND lease_expires_at <= :now` 的行直接满足领取谓词，领取即换 `claim_token` + `lease_owner` + 新 `lease_expires_at`；旧 claim_token 失效。**不经过显式 `leased→pending` 转换**（避免图文不一致）。
+- **retry_wait 到期（与 SQL 一致）**：`retry_wait` 在 `next_attempt_at <= now` 时**由领取 SQL 直接领取为 leased**，不先显式转 `pending`（`status IN ('pending','retry_wait')` 已覆盖）。未到 `next_attempt_at` 时 `changes=0`。
 - **旧 Worker 恢复防覆盖新 Worker**：所有终态写回都带上**完整围栏 CAS**（`WHERE job_id=? AND status='leased' AND lease_owner=? AND claim_token=?`），`changes===1` 才写回；旧 Worker 的 claim_token 已失效 → `changes=0` → 丢弃其迟到写回，不得覆盖新租约结果。
-- **同一 Worker 并发互斥**：`lease_owner` 已由某个 worker 持有且未到期时，同 worker 或他 worker 都不能重复领取（领取谓词 `status IN ('pending','retry_wait')` 排除了 `leased`）；同一 worker 内部再串行化（每个 job 同时最多一个执行者）。
+- **同一 Worker 并发互斥**：领取谓词对「仍有效的 `leased`（`lease_expires_at > now`）」不满足（既不在 `pending/retry_wait`，也不满足过期条件），故同一任务同一时刻只能有一个有效租约持有者；同一 worker 内部再串行化（每个 job 同时最多一个执行者）。
 - **重试 / 退避 / dead_letter**：`backoff(attempt_count) = min(base * 2^(attempt_count-1), cap)`（base/cap 首版可配，如 base=1s、cap=60s）；写入 `last_error` 受控码 + `next_attempt_at`，状态 `retry_wait`。`attempt_count >= max_attempt`（如 5，可配）→ `dead_letter`。
 - **dead_letter 人工处置**：可见列表 + `last_error` + `attempt_count`；人工 `re-enqueue` 将 `status` 置回 `pending`、`attempt_count` 复位或保留（可配）、清 `last_error`；**不删除任务、不静默丢弃错误**。
-- **每次状态写回并发保护**：所有 `leased→succeeded/retry_wait/dead_letter` 的 UPDATE 必须带 `WHERE status='leased' AND lease_owner=:owner AND claim_token=:token`（changes===1 才生效）；`retry_wait→pending`（到期回放）与 `dead_letter→pending`（人工 reenqueue）分别由调度 Worker/人工带明确状态前置条件执行。
+- **每次状态写回并发保护**：所有 `leased→succeeded/retry_wait/dead_letter` 的 UPDATE 必须带 `WHERE status='leased' AND lease_owner=:owner AND claim_token=:token`（changes===1 才生效）。`retry_wait`（`next_attempt_at` 到期后）与过期的 `leased` 均由**领取 SQL 直接领取为 leased**（不设显式 `retry_wait→pending` 转换）；`dead_letter→pending` 由人工 re-enqueue 带明确状态前置条件（`status='dead_letter'`）执行。
 
 **purge 与 reconcile 共用同一批 Job**：purge 阶段 A 只写 Deletion Event + 冻结 + 生成 Cleanup Job（不删文件）；reconcile/Worker 领取 Job 物理清理。索引/缓存/宿主/导出清理也是 Job 的一种 target type。崩溃后从持久 Job 恢复（§2.4 崩溃窗口）。
 
@@ -122,7 +123,7 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 
 | 概念 | 定义 | 用途 | 生成/跨设备 |
 |---|---|---|---|
-| **Deletion Event ID** | 删除事件自身的稳定唯一标识（事件身份，非内容身份） | 幂等去重、跨设备因果合并、事件层冲突检测 | 服务端生成稳定 ID（如 `uuid` 或 `hash(device || causal_stream_seq)`）；跨设备随事件传播，只表达「这是同一删除事件」 |
+| **Deletion Event ID** | 删除事件自身的稳定唯一标识（事件身份，非内容身份） | 幂等去重、跨设备因果合并、事件层冲突检测 | **创建时生成一次的不透明唯一 ID（如 UUID/安全随机），之后传播/导出/导入保持不变，不依赖事件内容计算**；只表达「这是同一删除事件」 |
 | **Payload Hash** | 事件载荷（字段/内容引用/范围描述）的完整性摘要 | 校验「同 Event ID 是否同内容」；同 ID 不同 payload 判冲突 | 对事件**载荷**做内容 hash（可用裸 SHA-256，因载荷不含被删正文）；同 ID + 不同 payload hash → 冲突隔离 |
 | **Scoped Fingerprint** | 范围化的目标内容指纹（防复活/目标匹配） | 旧内容/派生数据命中检测，阻止复活 | 带密钥 HMAC（`HMAC(key_id, scope || normalized_target_identity)` 或 `HMAC(key_id, scope || canonical)`），not 裸 SHA-256 |
 
@@ -146,7 +147,7 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 - 旧 Execution 迟到回调：执行权 fencing + 最终提交时查删除版本 → 丢弃/`CANCELLED_BY_DELETION`，不复活。
 
 ### 3.4 P1-D：离线派生失效与合并规则
-删除事件经 `Deletion Event ID`（稳定、含 scope + 因果 + 内容指纹）传播。规则（采纳推荐）：
+删除事件经 `Deletion Event ID`（创建时生成的不透明唯一 ID，见 §3.2b）传播，载荷内含 `scope`/`causation_refs`/`payload`/`scoped_fingerprint`。规则（采纳推荐）：
 1. 先验证并合并删除事件（集合/因果，不按本地 seq/时间戳）。
 2. **删除标记优先于普通数据包**。
 3. 据 X' 完整来源血缘识别受影响派生。
@@ -156,7 +157,7 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 7. 血缘不完整/无法验证 → 隔离，不默认放行。
 8. 同 Deletion Event ID 重复 → 幂等去重。
 9. 同 ID 不同 payload hash → 冲突隔离。
-- 稳定 `Deletion Event ID` = `hash(scope || target-prefix || content-fingerprint || causation)`（HMAC 或确定性，非本地 seq）；事件含 `scope`/`causation_refs`/`payload`/`content_fingerprint`。
+- **身份 vs 内容 vs 指纹**（与 §3.2b 严格一致）：`Deletion Event ID` = 事件身份（不透明唯一 ID，不含量计算）；`payload_hash` = 规范化载荷摘要（同 ID 查冲突）；`scoped_fingerprint` = `HMAC(key_id, scope || normalized_target)`（防复活/匹配）。事件字段含这三者，但 Event ID 本身不来自内容。
 
 ### 3.5 P1-E：Minimize/Revive 启动恢复（非破坏性）
 - 启动对账**不清理**可能属于有效 Minimize 的归档（默认永久保留）。
@@ -219,26 +220,29 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 
 ---
 
-## 7. DEL 测试重新分级（DEL-01..43）
+## 7. DEL 测试重新分级（DEL-01..44）
 
-> 每个测试标 **主依赖模块**（当前可执行前提）+ **附加依赖**。**Forget SPI 尚未实现 → DEL-02/03（Forget/Unforget/Revive 相关）不得标为「当前可执行」。** 状态名对齐 `pending/leased/retry_wait/succeeded/dead_letter`（不再用 `failed`/`done`）。
+> 每个测试标 **主依赖模块**（当前可执行前提）+ **附加依赖**。**Forget SPI 尚未实现 → DEL-02/03（Forget/Unforget/Revive 相关）不得标为「当前可执行」。** 状态名对齐 `pending/leased/retry_wait/succeeded/dead_letter`（不再用 `failed`/`done`）。**每个 DEL 编号唯一对应一个场景。**
 
 | 等级（主依赖） | DEL |
 |---|---|
 | **当前 M2 可执行**（M1-C 已支撑两阶段/fencing/错误分类） | DEL-01, DEL-04, DEL-05, DEL-08, DEL-09, DEL-10, DEL-31, DEL-32, DEL-33, DEL-34, DEL-35, DEL-36, DEL-37, DEL-38, DEL-39, DEL-40 |
 | **依赖 M1-C 增量**（Forget/Unforget/MARKER_CONFLICT） | DEL-02, DEL-03, DEL-26, DEL-27, DEL-28, DEL-29, DEL-30 |
-| **依赖 M3**（Source Event ID / Digest / 血缘） | DEL-06, DEL-26, DEL-27, DEL-28, DEL-42（血缘不完整隔离） |
+| **依赖 M3**（Source Event ID / Digest / 血缘） | DEL-06, DEL-26, DEL-27, DEL-28（血缘不完整隔离用 **DEL-07**） |
 | **依赖 M4**（FTS/HNSW/Graph 投影） | DEL-21, DEL-30 |
 | **依赖 M5**（Task/Checkpoint/Handoff/Proposal） | DEL-02（调度器/Agent 上下文）, DEL-18, DEL-19, DEL-22, DEL-23 |
 | **依赖 Host Adapter**（真实回执） | DEL-23, DEL-24, DEL-25 |
 | **需要真实环境/故障注入** | DEL-32, DEL-33, DEL-34, DEL-37 |
 
-**新增 Minimize 保留验收（R7 增补）**：
+> 说明：血缘不完整隔离对应合同 §18 的 **DEL-07（某副本无 Derivation Manifest → 标记 UNKNOWN_LINEAGE 阻断并核查）**，不再占用 DEL-42。DEL-42 唯一表示「Minimize 容量不足拒绝新操作」。
+
+**新增 Minimize 保留验收 + dead_letter（唯一编号）**：
 | ID | 场景 | 依赖 | 必须通过结果 |
 |---|---|---|---|
 | DEL-41 | Minimize 归档在重启、时间推移、普通 GC/对账后仍保留 | M1-C | 归档原文未被删除；仍可授权 Revive |
 | DEL-42 | 归档容量不足时请求新的 Minimize | M1-C | 拒绝新 Minimize；**不删除已有归档** |
 | DEL-43 | 无法确认归属的归档文件 | M1-C | 进入隔离并报告，**不自动删除** |
+| DEL-44 | Cleanup Job 达最大重试次数进入 dead_letter，人工 re-enqueue 后恢复 | M1-C 状态机补足 | dead_letter 可见；re-enqueue 后回 pending → leased → succeeded |
 
 **其他增补测试**（本基线新增，非 DEL 序号，归入 §8 验收矩阵）：
 - purge/reconcile 提交前崩溃（数据+Blob 一致）；提交后 Worker 前崩溃可恢复；Worker 删成功写回前崩溃幂等；
@@ -253,6 +257,8 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 
 ## 8. 设计冻结验收条件（10 条）
 1. 四 P0 方案完整，purge 与 reconcile 用同一清理机制。2. 五 P1 有明确可执行设计。3. Blob 引用增加与物理回收无未解决竞态。4. 删除事件稳定身份 + 幂等 + 冲突隔离。5. 离线派生失效规则确定。6. Minimize 永久保留同步到合同/UI/验收。7. M3 Source Event 身份与 M2 范围有协议。8. 未来模块测试标注依赖，不冒充当前能力。9. 无模块重复拥有最终删除权、无循环依赖。10. 独立审查方可据文档与测试场景复核。
+
+**首版 M2 删除传播测试门槛 = DEL-01 至 DEL-44 全部通过**（含 DEL-41/42/43 Minimize 归档永久保留三场景、DEL-44 dead_letter 恢复；三者不得只列测试表而遗漏于门槛）。
 
 ---
 
@@ -272,7 +278,7 @@ t5 期间若 A/B 迟到写入同内容：registerBlobRef 见 DELETING → BLOB_B
 
 ## 10. 与其他文档关系
 - 本基线是删除传播的**权威整改基线**；`DATA-DELETION-PROPAGATION-CONTRACT.md`（v1.1）语义不变量不变，代码事实章节升级到 M1-C 分支现状。
-- D-PENDING-01..04 仅在本文 §6 呈现为「待用户决策」，不入 DECISIONS.md。
+- D-PENDING-01/02/03 仅在本文 §6 呈现为「待用户决策」，不入 DECISIONS.md。**Minimize 归档保留已由用户确认为 DECISIONS.md D-07，不再属于待决项。**
 - 验收清单/发布范围/研发计划引用本文档作为删除传播的正式设计基线。
 
 **出口**：本基线完成即满足「可进入编码阶段」的前置设计条件；编码实施另行签发，不在本轮执行。
