@@ -18,12 +18,21 @@
 
 - 既有 M0/M1-A/M1-B/R4 基础按项目基线完成并保持通过；
 - M1-C：Remember → Persist → Recall、身份鉴权、项目成员关系、权限执行链和 MCP 接入通过验收；
-- M2：记忆版本、Minimize/Revive/Forget/Purge、Purge Ledger 及防复活验收通过；
+- M2：记忆版本、Minimize/Revive/Forget/Purge、Purge Ledger 及防复活验收通过（删除传播设计基线见 `DATA-DELETION-PROPAGATION-CONTRACT.md` v1.1 + `M2-DATA-DELETION-FIX-BASELINE.md`）；
 - M3：RAW/Outbox/Session Digest/Watermark/背压/异常恢复验收通过；
 - M4：洛书、Proposal/讨论/裁决、Embedding/HNSW/RRF、完整安全与性能毕业考通过；
 - **M5：完整多 Agent 任务协调与协作闭环通过验收，不得降级为接口预留、手动演示或发布后增强。**
 
 因此，首版目标为 **M1-C + M2 + M3 + M4 + M5**（并包含其既有前置阶段）。任何一个必需里程碑未通过，均不得宣布首版完成。
+
+### 2.1 M2 删除传播待用户决策（D-PENDING，非已确认）
+删除传播设计基线（`M2-DATA-DELETION-FIX-BASELINE.md` §6）列出 4 项待用户决策，尚未进入 `DECISIONS.md`：
+- D-PENDING-01 Blob 物理共享边界（推荐首版禁止跨项目共享）。
+- D-PENDING-02 离线设备 / 第三方删除边界（只报告已验证）。
+- D-PENDING-03 SOURCE_AND_DESCENDANTS 授权等级与审批。
+- D-PENDING-04 Minimize 归档永久保留（已确认不自动删，不再提 TTL）。
+
+在用户批准前，不得把上述作为正式决议。
 
 ## 3. M5 完整首版交付范围
 
