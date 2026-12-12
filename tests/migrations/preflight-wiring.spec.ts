@@ -6,7 +6,7 @@ import { preflight } from '../../src/storage/preflight.ts';
 
 describe('E6 — Migration 005/006 已在 MIGRATIONS 数组注册并可用', () => {
   it('MIGRATIONS 含版本 5 与 6', () => {
-    expect(MIGRATIONS.map(m => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(MIGRATIONS.map(m => m.version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     expect(MIGRATIONS[4].name).toBe('blob-objects-and-cleanup');
     expect(MIGRATIONS[5].name).toBe('generation-reservation');
   });
@@ -14,7 +14,7 @@ describe('E6 — Migration 005/006 已在 MIGRATIONS 数组注册并可用', () 
   it('全新库 runMigrations 应用全部 6 个迁移', () => {
     const db = new DatabaseSync(':memory:');
     const { applied } = runMigrations(db);
-    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(applied).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[])
       .map(r => r.name);
     for (const t of ['blob_objects', 'blob_refs', 'blob_cleanup_tasks'])
@@ -22,7 +22,7 @@ describe('E6 — Migration 005/006 已在 MIGRATIONS 数组注册并可用', () 
     // 全部应用后 pending 为空、无阻断
     const p = preflight(db, {});
     expect(p.pendingVersions).toEqual([]);
-    expect(p.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+    expect(p.appliedVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
     db.close();
   });
 

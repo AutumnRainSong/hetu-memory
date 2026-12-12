@@ -55,7 +55,7 @@ it('真实子进程在 rename 后、isolated 提交前中断，重启更换租�
     const tomb = join(root, ref + '.del-' + task.seq + '-' + task.tombstone_token);
     expect(existsSync(tomb)).toBe(true);
     expect(() => rollbackTo(db, 8)).toThrow('unresolved cleanup');
-    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(13);
+    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(14);
     runMigrations(db);
     db.exec('UPDATE blob_cleanup_tasks SET claimed_at=0');
     expect((await runCleanup(db, store, { worker: 'second' })).removed).toBe(1);

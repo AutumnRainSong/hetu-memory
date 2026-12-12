@@ -156,6 +156,8 @@ it('RAW 事件去重、背压、摘要水位、故障回滚和 GC', async () => 
   expect(count('digest_watermarks')).toBe(0);
   expect(count('digest_sources')).toBe(0);
   sp.raw.exec('DROP TRIGGER nope');
+  expect(await sp.digestNext('p', principal)).toBeNull();
+  sp.raw.exec('UPDATE digest_jobs SET due=0');
   await sp.reconcile();
   const digest = await sp.digestNext('p', principal);
   expect(digest).toBeTruthy();
@@ -259,4 +261,31 @@ it('融合双路召回、去重、项目授权和 top K', async () => {
   const hits = await hybridRecall(sp, a, 'memory', v, 1);
   expect(hits.map((h) => h.revision_id)).toEqual([x.revisionId]);
   expect(await hybridRecall(sp, { ...a, projectIds: ['q'] }, 'memory', v)).toEqual([]);
+});
+it('failed stream backs off without stalling another session, and leases survive crashes', async () => {
+  const policy = { quota: 500, ttlSeconds: 60 };
+  const first = { project: 'p', session: 's', role: 'user' as const, key: 'one', text: 'one' };
+  const { id } = await sp.ingestEvent(first, policy, principal);
+  await sp.ingestEvent({ ...first, key: 'two', text: 'two' }, policy, principal);
+  await sp.ingestEvent({ ...first, session: 'other', text: 'other' }, policy, principal);
+  sp.raw.exec(
+    "CREATE TRIGGER fail_digest BEFORE INSERT ON digest_sources BEGIN SELECT RAISE(ABORT,'private'); END",
+  );
+  await expect(sp.digestNext('p', principal)).rejects.toThrow('private');
+  sp.raw.exec('DROP TRIGGER fail_digest; UPDATE digest_jobs SET due=unixepoch()+60');
+  expect(sp.raw.prepare('SELECT source_id,last_error FROM digest_jobs').get()).toMatchObject({
+    source_id: id,
+    last_error: 'DIGEST_FAILED',
+  });
+  expect(await sp.digestNext('p', principal)).toBeTruthy();
+  expect(await sp.query({ text: 'other' }, a)).toHaveLength(1);
+  expect(await sp.digestNext('p', principal)).toBeNull();
+  sp.raw.exec("UPDATE digest_jobs SET due=0,token='previous',expires=unixepoch()+60");
+  expect(await sp.digestNext('p', principal)).toBeNull();
+  sp.raw.exec('UPDATE digest_jobs SET expires=0');
+  await sp.reconcile();
+  expect(await sp.digestNext('p', principal)).toBeTruthy();
+  expect(await sp.digestNext('p', principal)).toBeTruthy();
+  expect(count('digest_sources')).toBe(3);
+  expect(count('digest_jobs')).toBe(0);
 });

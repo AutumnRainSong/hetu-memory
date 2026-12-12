@@ -85,7 +85,8 @@ import { migration as m009 } from './migrations/009_tombstone.ts';
 import { migration as m010 } from './migrations/010_visibility.ts';
 import { migration as m011 } from './migrations/011_runtime.ts';
 import { migration as m012 } from './migrations/012_tasks.ts';
-import {migration as m013} from './migrations/013_cleanup.ts';
+import { migration as m013 } from './migrations/013_cleanup.ts';
+import { migration as m014 } from './migrations/014_digest.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
   m002 as Migration,
@@ -100,6 +101,7 @@ export const MIGRATIONS: Migration[] = [
   m011,
   m012,
   m013,
+  m014,
 ];
 
 function ensureMetaTable(db: Db): void {

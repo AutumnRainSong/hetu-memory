@@ -15,7 +15,8 @@
     "migrate": "node --experimental-strip-types src/storage/migrate.ts",
     "schema:check": "node scripts/validate-luoshu.mjs",
     "typecheck": "tsc -p tsconfig.typetest.json --noEmit",
-    "stdio": "node --experimental-transform-types src/host/stdio.ts"
+    "stdio": "node --experimental-transform-types src/host/stdio.ts",
+    "worker": "node --experimental-transform-types src/host/worker.ts"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

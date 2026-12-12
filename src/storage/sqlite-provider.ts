@@ -10,6 +10,7 @@
  *  - Minimize / Revive 走真实 Blob 读写（BlobStore）+ 路径逃逸防护
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
+import { randomUUID } from 'node:crypto';
 import { append, type EventInput, type RawPolicy } from './session.ts';
 import {
   unit,
@@ -267,7 +268,7 @@ export class SqliteStorageProvider implements StorageTx {
   private async publish(
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
-    event?: { id: string; stream: string; seq: number; hash: string },
+    event?: { token: string; id: string; stream: string; seq: number; hash: string },
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
@@ -357,6 +358,14 @@ export class SqliteStorageProvider implements StorageTx {
               node.scope.project_id,
             );
           if (!currentSource) throw Error('CANCELLED_BY_DELETION');
+          if (
+            !this.db
+              .prepare(
+                'DELETE FROM digest_jobs WHERE source_id=? AND token=? AND expires>unixepoch()',
+              )
+              .run(event.id, event.token).changes
+          )
+            throw Error('STALE_DIGEST');
           node.provenance.origin = 'session-digest';
           node.provenance.source_refs = [event.id];
         }
@@ -575,27 +584,65 @@ export class SqliteStorageProvider implements StorageTx {
   }
 
   async digestNext(project: string, resolve: ResolvePrincipal) {
-    const p = resolve(),
-      owner = p.authContext.ownerId;
-    const sample = materialize(sessionCommand(owner, project, 'check'), p.authContext.agentId);
-    verify(this.db, () => p, sample.node);
-    const item = this.db
-      .prepare(
-        `SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
-      JOIN raw_events r ON r.id=s.raw_id JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
-      LEFT JOIN digest_watermarks w ON w.session_id=s.stream
-      WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL AND s.seq>coalesce(w.watermark,0) AND NOT EXISTS (SELECT 1 FROM session_sources prior WHERE prior.stream=s.stream AND prior.seq>coalesce(w.watermark,0) AND prior.seq<s.seq AND prior.suppressed=0)
-      ORDER BY r.id LIMIT 1`,
-      )
-      .get(owner, project) as
-      | { id: string; stream: string; seq: number; hash: string; role: string; text: string }
-      | undefined;
+    const token = randomUUID();
+    const item = await this.withTx(() => {
+      const p = resolve(),
+        owner = p.authContext.ownerId;
+      const sample = materialize(sessionCommand(owner, project, 'check'), p.authContext.agentId);
+      verify(this.db, () => p, sample.node);
+      // A delayed head blocks only its own stream. The write lock covers selection and lease.
+      const source = this.db
+        .prepare(
+          `SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
+        JOIN raw_events r ON r.id=s.raw_id JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
+        LEFT JOIN digest_watermarks w ON w.session_id=s.stream LEFT JOIN digest_jobs j ON j.source_id=s.id
+        WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL
+        AND coalesce(j.due,0)<=unixepoch() AND coalesce(j.expires,0)<=unixepoch()
+        AND s.seq>coalesce(w.watermark,0) AND NOT EXISTS
+        (SELECT 1 FROM session_sources prior WHERE prior.stream=s.stream AND prior.seq>coalesce(w.watermark,0)
+          AND prior.seq<s.seq AND prior.suppressed=0)
+        ORDER BY r.id LIMIT 1`,
+        )
+        .get(owner, project) as
+        | { id: string; stream: string; seq: number; hash: string; role: string; text: string }
+        | undefined;
+      if (!source) return null;
+      this.db
+        .prepare(
+          `INSERT INTO digest_jobs(source_id,token,expires,attempts) VALUES(?,?,unixepoch()+300,1)
+        ON CONFLICT(source_id) DO UPDATE SET token=excluded.token,expires=excluded.expires,attempts=attempts+1`,
+        )
+        .run(source.id, token);
+      return { ...source, token, owner, agent: p.authContext.agentId, jti: p.jti };
+    });
     if (!item) return null;
-    const summary =
-      item.role + ' ' + Array.from(item.text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
-    return this.publish(sessionCommand(owner, project, summary), resolve, item);
+    try {
+      if (sha256(JSON.stringify([item.role, item.text])) !== item.hash)
+        throw Error('SOURCE_HASH_MISMATCH');
+      const summary =
+        item.role + ' ' + Array.from(item.text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
+      return await this.publish(
+        sessionCommand(item.owner, project, summary),
+        () => {
+          const p = resolve();
+          if (p.authContext.agentId !== item.agent || p.jti !== item.jti)
+            throw Error('AUTH_CHANGED');
+          return p;
+        },
+        item,
+      );
+    } catch (error) {
+      await this.withTx(() => {
+        this.db
+          .prepare(
+            `UPDATE digest_jobs SET token=NULL,expires=NULL,due=unixepoch()+min(60,1<<min(attempts-1,6)),
+          last_error='DIGEST_FAILED' WHERE source_id=? AND token=?`,
+          )
+          .run(item.id, token);
+      });
+      throw error;
+    }
   }
-
   async indexVector(rev: RevisionId, values: Float32Array, auth: AuthContext) {
     const v = unit(values);
     return this.withTx(() => {
