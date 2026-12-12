@@ -12,6 +12,7 @@
  *  - 引用归零与转 DELETING 由**单条 SQL** 原子完成（解决 TOCTOU 的唯一正确方式）。
  *  - 只有持有 `claim_token` 的 worker 能推进 DELETING→DELETED 与任务终态。
  */
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from './sqlite.ts';
 import { BlobStore } from './blob-store.ts';
 
@@ -21,7 +22,7 @@ export type Db = InstanceType<typeof DatabaseSync>;
 export const CLEANUP_LEASE = 300;
 
 /** 阶段一预留认领与阶段二执行认领共用的 worker 身份。
- *  同一身份预留的 claimed 任务可被立即续跑；其他 worker 必须等 5 分钟超时后接管。 */
+ *  仅同一身份且无 token 的旧预留可立即续跑；其他 worker 必须等 5 分钟超时后接管。 */
 export const PURGE_WORKER = 'purge-worker';
 
 // ───────────────────────── A-2 · 登记引用 ─────────────────────────
@@ -327,7 +328,7 @@ export async function runCleanup(
 ): Promise<RunCleanupResult> {
   const limit = opts.limit ?? 25;
   const worker = opts.worker ?? opts.batchKey ?? PURGE_WORKER;
-  const claimToken = `run-${worker}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const claimToken = randomUUID();
 
   const tasks = db
     .prepare(
@@ -338,14 +339,14 @@ export async function runCleanup(
            WHERE status IN ('pending','failed')
               OR (status='claimed'
                   AND (claimed_at IS NULL
-                       OR unixepoch('now') - claimed_at >= ?
-                       OR claimed_by = ?))
+                       OR (claim_token IS NULL AND claimed_by = ?)
+                       OR unixepoch('now') - claimed_at >= ?))
            ORDER BY seq
            LIMIT ?
         )
         RETURNING seq, owner_key, blob_ref, gen, kind`
     )
-    .all(claimToken, worker, CLEANUP_LEASE, worker, limit) as {
+    .all(claimToken, worker, worker, CLEANUP_LEASE, limit) as {
     seq: number;
     owner_key: string;
     blob_ref: string;
@@ -427,14 +428,27 @@ export async function runCleanup(
       const genPath = BlobStore.genRefFor(t.blob_ref, taskGen);
 
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
-        // P0-A 物理隔离删除协议：按 task.gen 的世代路径删；canonical（gen0）就是 logicalRef 本身。
-        const isolated = await blobs.isolateForDelete(genPath, t.seq, claimToken);
-        if (isolated === 'isolated') {
-          await blobs.unlinkTombstone(genPath, t.seq, claimToken);
+        // Persist the physical identity before rename. Lease takeover changes only claim_token.
+        const fence = "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'";
+        const keys = [t.seq,t.owner_key,t.blob_ref,taskGen,claimToken];
+        const row = db.prepare(`UPDATE blob_cleanup_tasks SET
+          tombstone_token=CASE WHEN tombstone_state='not_isolated' THEN ? ELSE tombstone_token END,
+          tombstone_state=CASE WHEN tombstone_state='not_isolated' THEN 'isolating' ELSE tombstone_state END
+          WHERE ${fence} RETURNING tombstone_token AS token,tombstone_state AS phase`)
+          .get(randomUUID(),...keys) as {token:string;phase:string}|undefined;
+        if (!row) continue;
+        if (!row.token || !/^[a-zA-Z0-9_-]+$/.test(row.token)) throw Error('invalid tombstone identity');
+        const advance = (from:string,to:string) => db.prepare(
+          `UPDATE blob_cleanup_tasks SET tombstone_state=? WHERE ${fence} AND tombstone_state=? AND tombstone_token=?`
+        ).run(to,...keys,from,row.token).changes === 1;
+        if (row.phase==='isolating') {
+          await blobs.isolateForDelete(genPath,t.seq,row.token);
+          if (!advance('isolating','isolated')) continue;
         }
-        // 若 task.gen>0：同时在 canonical（logicalRef，gen0）上无动作（它是别的世代）。当前代 gen0 即 canonical。
-        if (taskGen === 0 && isolated === 'absent') {
-          // canonical 本就不存在 → ENOENT 幂等成功，object 仍按下面推进
+        // ENOENT on canonical can mean the previous process already renamed it.
+        if(row.phase!=='removed'){
+          await blobs.unlinkTombstone(genPath,t.seq,row.token);
+          if (!advance('isolated','removed')) continue;
         }
       } else if (blobs.unlinkIfExists) {
         await blobs.unlinkIfExists(genPath);

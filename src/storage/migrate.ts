@@ -79,6 +79,9 @@ export interface Migration {
   down?: string | ((db: Db) => void);
 }
 
+import {migration as m007} from './migrations/007_identity.ts';
+import {migration as m008} from './migrations/008_terms.ts';
+import {migration as m009} from './migrations/009_tombstone.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
   m002 as Migration,
@@ -86,6 +89,7 @@ export const MIGRATIONS: Migration[] = [
   m004 as Migration,
   m005 as Migration,
   m006 as Migration,
+  m007, m008, m009,
 ];
 
 function ensureMetaTable(db: Db): void {

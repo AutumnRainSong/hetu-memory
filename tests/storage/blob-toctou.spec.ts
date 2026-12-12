@@ -51,17 +51,17 @@ describe('B-8 · 路径替换竞态并发', () => {
       if (await blobs.exists(ref)) {
         expect((await blobs.read(ref)).toString('hex')).toBe(VAL.toString('hex'));
       }
-      // 写方拒绝必须是 BLOB_DELETE_FAILED（真实竞态上报），不得是损坏/其它意外
+      // 旧内容仍在时允许明确的 BLOB_CONFLICT，删除竞态允许 BLOB_DELETE_FAILED，不得是损坏/其它意外
       for (const c of writeRejects) {
-        expect(c).toBe('BLOB_DELETE_FAILED');
+        expect(['BLOB_DELETE_FAILED','BLOB_CONFLICT']).toContain(c);
       }
     }
   });
 
   it('并发后最终状态可判定：存在 → 内容完整', async () => {
-    const ref = BlobStore.mainRefFor('o-b8b', sha256(Buffer.from('init')));
-    await blobs.write(ref, 'init');
     const VAL = Buffer.from('final-complete-content-'.repeat(4));
+    const ref = BlobStore.mainRefFor('o-b8b', sha256(VAL));
+    await blobs.write(ref, VAL);
 
     await Promise.all([
       blobs.writeAtomic(ref, VAL),

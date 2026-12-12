@@ -32,7 +32,7 @@ describe('E1 — 全新空库（尚无 nodes/meta）只读 preflight', () => {
     expect(p.kind).toBe('PREFLIGHT_REPORT');
     expect(p.isFreshDatabase).toBe(true);
     expect(p.appliedVersions).toEqual([]);
-    expectPending(p, [1, 2, 3, 4, 5, 6]);
+    expectPending(p, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(p.nodeCount).toBe(0);
     expect(p.unmappedRevisions).toEqual([]);
     expect(p.supersededAmbiguous).toEqual([]);
@@ -51,7 +51,7 @@ describe('E1 — 全新空库（尚无 nodes/meta）只读 preflight', () => {
     const p = preflight(db);
     expect(p.isFreshDatabase).toBe(false);
     expect(p.appliedVersions).toEqual([1]);
-    expectPending(p, [2, 3, 4, 5, 6]);
+    expectPending(p, [2, 3, 4, 5, 6, 7, 8, 9]);
     expect(p.nodeCount).toBe(0);
     // 006 表在 005 之后，尚未建；005 表不存在 → 计数为 0
     expect(p.cleanupTasksIncomplete).toBe(0);
@@ -64,7 +64,7 @@ describe('E2 — runMigrations(dryRun) 复用 preflight 且兼容旧 DRY_RUN_REP
     expect(report.kind).toBe('DRY_RUN_REPORT');
     expect(report.isFreshDatabase).toBe(true);
     expect(report.appliedVersions).toEqual([]);
-    expectPending(report, [1, 2, 3, 4, 5, 6]);
+    expectPending(report, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
     expect(report.nodeCount).toBe(0);
     expect(report.unmapped).toEqual([]);
     expect(report.text).toMatch(/PREFLIGHT_REPORT/);

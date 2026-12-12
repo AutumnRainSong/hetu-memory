@@ -30,7 +30,7 @@ describe('E1 — preflight 模块独立性与契约字段完整性', () => {
     const p = preflight(db);
     expect(p.kind).toBe('PREFLIGHT_REPORT');
     // pendingVersions 依赖 migrate 的 MIGRATIONS —— 若循环依赖导致未初始化会在此暴露
-    expect(p.pendingVersions).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(p.pendingVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     db.close();
   });
 
