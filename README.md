@@ -2,13 +2,13 @@
 
 > **多个 Agent，共享共同经历，保留各自解读，沉淀可追溯的共同知识。**
 >
-> 跨 Agent 框架的通用记忆系统 · 本地优先 · 数据归用户
+> 跨 Agent 框架的通用记忆与任务协调系统 · 项目接续优先 · 本地优先 · 数据归用户
 
 ---
 
 ## 河图是什么
 
-河图是一个**跨框架的 Agent 记忆系统**。它让不同框架启动的 Agent（DSH、Claude Code、Cursor、自研 Agent）共享同一套长期记忆：既共享项目经历，又保留各自独立的人格与私人观点，并通过提案、讨论、裁决形成可追溯的共同结论。
+河图是一个**跨框架的 Agent 记忆与协作系统**。它让不同框架中的 Agent（DSH、Claude Code、Cursor、自研 Agent）共享项目记忆、正式决策与执行经验，同时保留各自独立的人格和私人观点。河图还将提供项目状态接续、任务交接与受控多 Agent 协作能力：日常以顺序接续为默认，并行执行作为特殊模式。Agent 的实际启动和运行仍由宿主框架负责，河图通过 Host Adapter 进行任务协调与状态衔接。
 
 **它不是聊天历史保存工具。** 聊天历史是原始流水，河图是经过提炼、关联、版本化、可治理的记忆图谱。
 
@@ -127,7 +127,7 @@ sequenceDiagram
 
 ## 当前真实进度
 
-> 最后更新：2026-11-27 · 分支 `fix/review-r3`（Review R3 定点修订中）
+> 历史工程状态快照：2026-11-27（该表保留原记录；当前架构范围与 D-01/D-02/D-03 以本 README 上方更新和 M5 设计目录为准）
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
@@ -138,7 +138,8 @@ sequenceDiagram
 | **M1-C** | Remember → Persist → Recall 业务闭环 + Token 验证 + 权限执行链 | ⏳ R3 验收通过后启动 |
 | **M2** | 生命周期（Minimize / Forget / Purge） | ⏳ 未开始 |
 | **M3** | 后台可靠性（RAW / Digest / 背压） | ⏳ 未开始 |
-| **M4** | 洛书 / Proposal / 讨论裁决 / Embedding / 发布 | ⏳ 未开始 |
+| **M4** | 洛书 / Proposal / 讨论裁决 / Embedding / HNSW | ⏳ 未开始 |
+| **M5** | 任务管理、项目接续、任务交接、自动调度、宿主 Adapter、评价与冲突处理、Token 成本控制 | 🔧 设计收敛中；完整 M5 为首版必需 |
 
 **工程现状**：13 个测试文件、**153 项测试通过**；CI（lint + tsc + 类型契约 + vitest + 依赖审计）通过，`npm audit` 0 漏洞。
 存储引擎已实现并通过 R2/R3 修订（`SqliteStorageProvider`：强制 AuthContext 失败关闭、Sensitivity SQL 前置硬过滤、shared_list 白名单、
@@ -147,6 +148,13 @@ sequenceDiagram
 
 **尚未实现（明确边界）**：Token 解析、会话绑定、项目成员关系查询（M1-C）；主区 Blob 的 GC 策略（M2）；Proposal/讨论裁决（M4）。
 
+## 架构方向更新（2026-12-09）
+
+- **D-01**：河图负责任务协作规划与调度管理；Agent 的实际启动和运行仍由宿主负责，通过 Adapter 衔接。
+- **D-02**：完整 M5 纳入首版发布门槛。首版必须完成 M1-C、M2、M3、M4、M5 及其既有前置阶段。
+- **D-03**：项目接续优先、顺序执行默认、并行是受控特殊模式。
+- 当前 M5 设计文件位于 [`docs/architecture/multi-agent/`](docs/architecture/multi-agent/README.md)。M5 尚处于设计阶段，不代表已有生产实现。
+
 ## 研发路线
 
 1. **阶段一 · 产品目标校准**（当前）—— README、主规格、研发计划、交接文档统一
@@ -154,7 +162,7 @@ sequenceDiagram
 3. **阶段三 · M1-B Storage Engine** —— CAS、事务原子性、Outbox、并发安全
 4. **阶段四 · 业务闭环与多 Agent 协同** —— 记忆写入召回、共享授权、提案讨论裁决
 
-> **范围边界**：河图负责多 Agent 的**记忆协同**，不负责 Agent 的**调度与运行**。Agent 由 DSH / Claude Code 等框架启动；河图提供共享记忆、独立人格、协作记录与一致的记忆治理机制。
+> **范围边界（D-01）**：河图负责多 Agent 的**任务协作规划、调度管理与记忆治理**；DSH / Claude Code 等宿主框架负责 Agent 的实际启动和运行。河图通过受信任的 Host Adapter 衔接宿主，不自行实现通用 Agent Runtime。
 
 ## 文档导航
 
@@ -167,6 +175,7 @@ sequenceDiagram
 | [docs/development/工程设计决策清单.md](docs/development/工程设计决策清单.md) | DDR 决策登记册 |
 | [docs/development/模块接口与依赖关系.md](docs/development/模块接口与依赖关系.md) | 模块契约与依赖图 |
 | [docs/development/研发验收标准.md](docs/development/研发验收标准.md) | 阶段验收门禁 |
+| [docs/architecture/multi-agent/README.md](docs/architecture/multi-agent/README.md) | M5 多 Agent 协作架构、任务接续、验收与决策记录 |
 | [continue_bro.md](continue_bro.md) | AI 结对执行者入职文档 |
 | [docs/执行者.md](docs/执行者.md) | 实现团队画像 |
 | [docs/reviews/](docs/reviews/) | 审查与协商档案 |
