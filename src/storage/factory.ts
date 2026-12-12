@@ -35,7 +35,7 @@ export interface CreateStorageOptions {
 export function createStorage(provider: SqliteStorageProvider, opts: CreateStorageOptions = {}): StorageHandles {
   const service: StorageProvider = {
     get: (ref, auth, opts) => provider.get(ref, auth, opts),
-    put: (node, edges, outbox, auth, cas) => provider.put(node, edges, outbox, auth, cas),
+    put: (node, edges, outbox, auth, cas) => provider.putExisting(node, edges, outbox, auth, cas),
     query: (q, auth) => provider.query(q, auth),
     graphTraverse: (from, budget, auth) => provider.graphTraverse(from, budget, auth),
     vectorSearch: (v, budget, auth) => provider.vectorSearch(v, budget, auth),

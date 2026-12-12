@@ -58,3 +58,31 @@ it('精简移除正文索引，恢复重建，清除级联删除',async()=>{
  expect(await sp.purge(nodeId,a,'user',cas)).toMatchObject({ok:true});
  expect(count('search_terms')).toBe(0);
 });
+const owner:AuthContext={...a,capabilities:[...a.capabilities,'memory:forget']};
+it('Forget 隐藏历史及派生链，独立恢复权限，旧派生不会复活',async()=>{
+ const src=await sp.persistMemory(cmd(),principal);
+ const child=cmd('p','summary');child.provenance.source_refs=[src.revisionId];
+ child.relations=[{type:'link',to:src.nodeId,weight:1}];
+ const derived=await sp.persistMemory(child,principal);
+ const b={maxNodes:5,maxEdges:4,maxFanOut:3,maxTimeMs:500};
+ expect((await sp.graphTraverse({kind:'node',nodeId:derived.nodeId},b,a)).nodes).toHaveLength(2);
+ const cas={expectedRevision:src.revisionId};
+ expect((await sp.forget(src.nodeId,a,cas)).ok).toBe(false);
+ expect((await sp.forget(src.nodeId,owner,cas)).ok).toBe(true);
+ expect(await sp.query({},a)).toEqual([]);
+ expect(await sp.get({kind:'revision',revisionId:src.revisionId},a,{includeArchived:true})).toBeNull();
+ expect((await sp.graphTraverse({kind:'node',nodeId:derived.nodeId},b,a)).nodes).toEqual([]);
+ expect((await sp.unforget(src.nodeId,{...a,capabilities:['memory:forget']},cas)).ok).toBe(false);
+ expect((await sp.unforget(src.nodeId,a,cas)).ok).toBe(true);
+ expect((await sp.query({},a)).map(h=>h.node_id)).toEqual([src.nodeId]);
+});
+it('Forget 后 Purge 清除归档，拒绝同项目重放，其他项目仍可写',async()=>{
+ const src=await sp.persistMemory(cmd(),principal);
+ const cas={expectedRevision:src.revisionId};
+ expect((await sp.minimize(src.nodeId,a,cas)).ok).toBe(true);
+ expect((await sp.forget(src.nodeId,owner,cas)).ok).toBe(true);
+ expect((await sp.purge(src.nodeId,a,'user',cas)).ok).toBe(true);
+ expect(sp.raw.prepare("SELECT COUNT(*) n FROM blob_objects WHERE state='DELETED'").get()?.n).toBe(2);
+ await expect(sp.persistMemory(cmd(),principal)).rejects.toThrow('MARKER_CONFLICT');
+ expect((await sp.persistMemory(cmd('q'),principal)).nodeId).toBeTruthy();
+});

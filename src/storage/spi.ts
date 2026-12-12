@@ -90,7 +90,9 @@ export interface StorageTx extends StorageProvider {
     cas?: Cas
   ): Promise<TxResult>;
 
-  /** 精简：需 memory:minimize 能力 + 对目标可见 */
+  persistMemory(command: import('./persist.ts').PersistMemoryCommand, resolve: import('./persist.ts').ResolvePrincipal): Promise<{nodeId:NodeId;revisionId:RevisionId}>;
+  forget(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult>;
+  unforget(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult>;
   minimize(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult>;
 
   /** 恢复：需 memory:revive 能力 + 对目标可见 */

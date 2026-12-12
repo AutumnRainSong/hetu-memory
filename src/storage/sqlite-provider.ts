@@ -10,7 +10,7 @@
  *  - Minimize / Revive 走真实 Blob 读写（BlobStore）+ 路径逃逸防护
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
-import {verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
+import {mainPath,verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
@@ -144,6 +144,10 @@ export class SqliteStorageProvider implements StorageTx {
 
   // ───────────────────────── 读（全部强制授权） ─────────────────────────
 
+  private hidden(rev:string){
+    return !!this.db.prepare('SELECT 1 FROM unavailable WHERE revision_id=?').get(rev);
+  }
+
   async get(
     ref: NodeRef,
     auth: AuthContext,
@@ -154,7 +158,7 @@ export class SqliteStorageProvider implements StorageTx {
     if (!row) return null;
     const node = this.rowToNode(row);
     if (!isVisible(a, this.scopeViewOf(node), node.sensitivity)) return null;
-    if (!opts.includeArchived && node.content_state === 'TOMBSTONE') return null;
+    if (this.hidden(row.revision_id)) return null;
     return node;
   }
 
@@ -179,6 +183,7 @@ export class SqliteStorageProvider implements StorageTx {
     // 权限 + 敏感级在 SQL 层前置过滤（P0-A5）
     const where: string[] = [
       "n.version_state='CURRENT'",
+      "n.revision_id NOT IN (SELECT revision_id FROM unavailable)",
       "n.content_state IN ('FULL','MINIMIZED','STUB')",
       'n.owner_id = ?',
     ];
@@ -276,7 +281,15 @@ export class SqliteStorageProvider implements StorageTx {
           if(!c.ok)throw Error(c.error);
         }
         if(!this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND content_hash=? AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL").get(owner,ref,reserved.gen,node.content_hash))throw Error('STATE_CONFLICT');
+        for(const source of node.provenance.source_refs){
+          const src=this.loadRow({kind:'revision',revisionId:asRevisionId(source)});
+          if(!src||src.version_state!=='CURRENT'||src.content_state!=='FULL'||this.hidden(source)||
+            !isVisible(current.authContext,this.rowToScope(src),this.rowToNode(src).sensitivity)||
+            JSON.stringify(this.rowToScope(src))!==JSON.stringify(this.scopeViewOf(node))||
+            SENSITIVITY_LEVEL[this.rowToNode(src).sensitivity]>SENSITIVITY_LEVEL[node.sensitivity])throw Error('UNKNOWN_LINEAGE');
+        }
         this.insertNode(node);
+        for(const source of new Set(node.provenance.source_refs))this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source,node.revision_id);
         for(const e of edges)this.insertEdge(e,current.authContext);
         for(const o of outbox)this.insertOutbox(o,node.node_id,node.scope,current.authContext);
         if(!registerBlobRef(this.db,{ownerKey:owner,blobRef:ref,nodeId:node.node_id,revisionId:node.revision_id,kind:'main',contentHash:node.content_hash}).ok)throw Error('BLOB_BUSY');
@@ -292,8 +305,74 @@ export class SqliteStorageProvider implements StorageTx {
     }
   }
 
-  async graphTraverse(_f: NodeRef, _b: TraverseBudget, _a: AuthContext): Promise<Subgraph> {
-    return UNIMPLEMENTED('graphTraverse（图谱扩散）');
+  async graphTraverse(from:NodeRef,b:TraverseBudget,auth:AuthContext):Promise<Subgraph>{
+    const a=assertValidAuth(auth), nodes:MemoryNode[]=[],edges:Edge[]=[];
+    if([b.maxNodes,b.maxTimeMs,b.maxFanOut,b.maxEdges].some(x=>!Number.isSafeInteger(x)||x<0))throw Error('INVALID_BUDGET');
+    const end=performance.now()+b.maxTimeMs;
+    const visible=(ref:NodeRef)=>{
+      const row=this.loadRow(ref);
+      if(!row||row.version_state!=='CURRENT'||this.hidden(row.revision_id))return;
+      const node=this.rowToNode(row);
+      if(isVisible(a,node.scope,node.sensitivity))return node;
+    };
+    const root=visible(from);
+    if(!root||!b.maxNodes||!b.maxTimeMs)return {nodes,edges};
+    nodes.push(root);
+    const seen=new Set([root.node_id]);
+    const outgoing=this.db.prepare(`SELECT * FROM edges WHERE "from"=? AND type!='supersedes' ORDER BY weight DESC,"to",type LIMIT ?`);
+    for(const n of nodes){
+      if(performance.now()>=end||edges.length>=b.maxEdges)break;
+      for(const edge of outgoing.all(n.node_id,b.maxFanOut) as unknown as Exclude<Edge,{type:'supersedes'}>[]){
+        if(performance.now()>=end||edges.length>=b.maxEdges)break;
+        const next=visible({kind:'node',nodeId:edge.to});
+        if(!next)continue;
+        if(!seen.has(next.node_id)){
+          if(nodes.length>=b.maxNodes)continue;
+          seen.add(next.node_id);
+          nodes.push(next);
+        }
+        edges.push(edge);
+      }
+    }
+    return {nodes,edges};
+  }
+
+  private invalidateDerived(nodeId:string){
+    this.db.prepare(`WITH RECURSIVE children(id) AS (
+      SELECT target FROM derivations WHERE source IN (SELECT revision_id FROM nodes WHERE node_id=?)
+      UNION SELECT target FROM derivations JOIN children ON source=children.id)
+      INSERT OR IGNORE INTO invalidated SELECT id FROM children`).run(nodeId);
+    this.db.exec(`DELETE FROM search_terms WHERE revision_id IN (SELECT revision_id FROM unavailable);
+      DELETE FROM outbox WHERE entity_id IN (SELECT node_id FROM nodes WHERE revision_id IN (SELECT revision_id FROM unavailable))`);
+  }
+
+  async forget(nodeId:NodeId,auth:AuthContext,cas:Cas):Promise<TxResult>{
+    return this.changeVisibility(nodeId,auth,cas,false);
+  }
+  async unforget(nodeId:NodeId,auth:AuthContext,cas:Cas):Promise<TxResult>{
+    return this.changeVisibility(nodeId,auth,cas,true);
+  }
+  private changeVisibility(nodeId:NodeId,auth:AuthContext,cas:Cas,restore:boolean){
+    return this.withTx<TxResult>(()=>{
+      const a=assertValidAuth(auth);
+      const r=this.loadRow({kind:'node',nodeId});
+      if(!r||!hasCap(a,restore?'memory:revive':'memory:forget')||!isVisible(a,this.rowToScope(r),this.rowToNode(r).sensitivity))return {ok:false,error:'PERMISSION_DENIED'};
+      if(r.revision_id!==cas.expectedRevision)return {ok:false,error:'CAS_CONFLICT'};
+      if(this.db.prepare('SELECT 1 FROM invalidated WHERE revision_id=?').get(r.revision_id))return {ok:false,error:'INVALID_STATE'};
+      if(restore){
+        const changed=this.db.prepare(`UPDATE nodes SET (content_state,minimized_blob_ref,minimized_blob_hash)=
+          (SELECT previous,archive_ref,archive_hash FROM forgotten_nodes WHERE revision_id=?)
+          WHERE revision_id=? AND content_state='TOMBSTONE' AND EXISTS(SELECT 1 FROM forgotten_nodes WHERE revision_id=?)`).run(r.revision_id,r.revision_id,r.revision_id);
+        if(!changed.changes)return {ok:false,error:'INVALID_STATE'};
+        this.db.prepare('DELETE FROM forgotten_nodes WHERE node_id=?').run(nodeId);
+      }else{
+        if(r.content_state==='TOMBSTONE')return {ok:false,error:'INVALID_STATE'};
+        this.db.prepare('INSERT INTO forgotten_nodes VALUES(?,?,?,?,?)').run(nodeId,r.revision_id,r.content_state,r.minimized_blob_ref,r.minimized_blob_hash);
+        this.db.prepare("UPDATE nodes SET content_state='TOMBSTONE',minimized_blob_ref=NULL,minimized_blob_hash=NULL WHERE revision_id=?").run(r.revision_id);
+        this.invalidateDerived(nodeId);
+      }
+      return {ok:true,revision_id:cas.expectedRevision};
+    });
   }
 
   async vectorSearch(_v: Float32Array, _n: number, _a: AuthContext): Promise<Hit[]> {
@@ -317,12 +396,32 @@ export class SqliteStorageProvider implements StorageTx {
     return this.putWithRevision(node, edges, outbox, auth, cas);
   }
 
+  /** Service facade gate. The storage-level putWithRevision remains internal to trusted callers. */
+  async putExisting(input:MemoryNode, links:Edge[], jobs:OutboxEntry[], principal:AuthContext, expected?:Cas):Promise<TxResult>{
+    const [node,edges,outbox,auth,cas]=structuredClone([input,links,jobs,principal,expected] as const);
+    const denied={ok:false,error:'PERMISSION_DENIED'} as const;
+    if(node.minimized_blob_ref||node.minimized_blob_hash||node.provenance.agent_id!==auth.agentId||
+       !isVisible(auth,node.scope,node.sensitivity)||node.version_state!=='CURRENT'||
+       node.provenance.source_refs.length||node.scope.owner_id!==auth.ownerId)return denied;
+    if(!node.content_ref)return node.content_state==='STUB'?this.putWithRevision(node,edges,outbox,auth,cas):denied;
+    if(!this.blobs||node.content_state!=='FULL'||!/^sha256:[a-f0-9]{64}$/.test(node.content_hash)||
+       node.content_ref!==mainPath(auth.ownerId,node.scope.project_id,node.content_hash))return denied;
+    const active=()=>this.db.prepare(`SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=?
+      AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL`).get(ownerKeyFor(auth.ownerId),node.content_ref,node.content_hash)?.gen;
+    const gen=active();
+    if(typeof gen!=='number')return denied;
+    try{
+      await this.blobs.readVerified(BlobStore.genRefFor(node.content_ref,gen),node.content_hash);
+    }catch{return denied;}
+    return this.putWithRevision(node,edges,outbox,auth,cas,()=>active()===gen);
+  }
+
   async putWithRevision(
     node: MemoryNode,
     edges: Edge[],
     outbox: OutboxEntry[],
     auth: AuthContext,
-    cas?: Cas
+    cas?: Cas, guard?:()=>boolean
   ): Promise<TxResult> {
     try {
       const a = assertValidAuth(auth);
@@ -351,7 +450,10 @@ export class SqliteStorageProvider implements StorageTx {
       }
 
       return await this.withTx<TxResult>(() => {
+        if(guard&&!guard())return {ok:false,error:'STATE_CONFLICT'};
         if (cas) {
+          const previous=this.loadRow({kind:'node',nodeId:node.node_id});
+          if(previous&&(!isVisible(a,this.rowToScope(previous),this.rowToNode(previous).sensitivity)||this.hidden(previous.revision_id)))return {ok:false,error:'PERMISSION_DENIED'};
           const tail = this.db
             .prepare("SELECT revision_id FROM nodes WHERE node_id=? AND version_state='CURRENT'")
             .get(nodeIdStr(node.node_id)) as { revision_id: string } | undefined;
@@ -428,7 +530,7 @@ export class SqliteStorageProvider implements StorageTx {
       if (revisionIdStr(cas.expectedRevision) !== row.revision_id) {
         return { ok: false, error: 'CAS_CONFLICT', currentRevision: asRevisionId(row.revision_id) };
       }
-      if (row.content_state !== 'FULL' || !row.content_ref) {
+      if (this.hidden(row.revision_id)||row.content_state !== 'FULL' || !row.content_ref) {
         return { ok: false, error: 'INVALID_STATE' };
       }
 
@@ -458,6 +560,7 @@ export class SqliteStorageProvider implements StorageTx {
       //    而不是旧实现「SELECT refCount 后再 INSERT pending」的非原子方式。
       const ownerKeyForRow = ownerKeyFor(row.owner_id);
       return await this.withTx<TxResult>(() => {
+        if(this.hidden(row.revision_id))return {ok:false,error:'INVALID_STATE'};
         const reg = registerArchiveForMinimize(this.db, {
           ownerKey: ownerKeyForRow,
           archiveRef,
@@ -529,7 +632,7 @@ export class SqliteStorageProvider implements StorageTx {
       if (revisionIdStr(cas.expectedRevision) !== row.revision_id) {
         return { ok: false, error: 'CAS_CONFLICT', currentRevision: asRevisionId(row.revision_id) };
       }
-      if (row.version_state !== 'CURRENT' || row.content_state !== 'MINIMIZED') {
+      if (this.hidden(row.revision_id)||row.version_state !== 'CURRENT' || row.content_state !== 'MINIMIZED') {
         // R3-03：只能恢复当前版本；已被替代的历史版本按状态机拒绝直接 Revive
         return { ok: false, error: 'INVALID_STATE' };
       }
@@ -594,6 +697,7 @@ export class SqliteStorageProvider implements StorageTx {
 
       // ④ R4-C2：主区恢复成功后，在事务内用带 ref/hash CAS 的条件更新提交状态
       return await this.withTx<TxResult>(() => {
+        if(this.hidden(row.revision_id))return {ok:false,error:'INVALID_STATE'};
         const spec = buildReviveUpdate({
           revisionId: row.revision_id,
           expectedRef: row.minimized_blob_ref!,
@@ -668,7 +772,7 @@ export class SqliteStorageProvider implements StorageTx {
 
         const all = this.db
           .prepare(
-            'SELECT revision_id, content_hash, content_ref, minimized_blob_ref FROM nodes WHERE node_id=?'
+            'SELECT n.revision_id, content_hash, content_ref, COALESCE(minimized_blob_ref,f.archive_ref) AS minimized_blob_ref FROM nodes n LEFT JOIN forgotten_nodes f USING(revision_id) WHERE n.node_id=?'
           )
           .all(row.node_id) as {
           revision_id: string;
@@ -677,6 +781,8 @@ export class SqliteStorageProvider implements StorageTx {
           minimized_blob_ref: string | null;
         }[];
 
+        this.invalidateDerived(row.node_id);
+        this.db.prepare(`INSERT OR IGNORE INTO blocked_content SELECT owner_id,json_array(layer,project_id,agent_id),content_hash FROM nodes WHERE node_id=?`).run(row.node_id);
         // planPurge 内部完成 ①②③④（含节点/边/覆盖层/outbox 删除），此处不得重复删除
         const plan = planPurge(this.db, {
           ownerKey: ownerKeyFor(row.owner_id),
@@ -905,16 +1011,16 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
       // supersedes 由 DB 触发器保证同 node_id + 序号方向；这里校验这两个 revision 都可读
       const both = this.db
         .prepare(
-          `SELECT revision_id, node_id, owner_id, layer, agent_id, visibility,
+          `SELECT n.*,
                   (SELECT value FROM sensitivity_overlay so WHERE so.node_id = n.node_id) AS sensitivity_value,
-                  shared_with
+                  n.shared_with
            FROM nodes n WHERE revision_id IN (?,?)`
         )
         .all(fromStr, toStr) as unknown as NodeRow[];
       if (both.length !== 2) throw new ForbiddenError('PERMISSION_DENIED: supersedes 边端点必须存在');
       for (const r of both) {
         const mnode = this.rowToNode(r);
-        if (!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
+        if (this.hidden(r.revision_id)||!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
           throw new ForbiddenError('PERMISSION_DENIED: supersedes 边端点不在授权范围');
         }
       }
@@ -930,7 +1036,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     const nodes = this.db
       .prepare(
         `SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id = n.node_id) AS sensitivity_value
-         FROM nodes n WHERE n.node_id IN (?,?)`
+         FROM nodes n WHERE n.node_id IN (?,?) AND version_state='CURRENT'`
       )
       .all(fromStr, toStr) as unknown as NodeRow[];
     if (nodes.length !== 2) {
@@ -939,7 +1045,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     }
     for (const r of nodes) {
       const mnode = this.rowToNode(r);
-      if (!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
+      if (this.hidden(r.revision_id)||!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
         throw new ForbiddenError('PERMISSION_DENIED: 不能连接不可见的节点（跨工作空间或他人私有）');
       }
     }
@@ -1053,7 +1159,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     if (/AUTH_CONTEXT_REQUIRED|PERMISSION_DENIED/.test(msg)) return { ok: false, error: 'PERMISSION_DENIED' };
     if (/BLOB_PATH_REJECTED/.test(msg)) return { ok: false, error: 'PERMISSION_DENIED' };
     if (/ARCHIVE_MISSING/.test(msg)) return { ok: false, error: 'ARCHIVE_MISSING' };
-    if (/STATE_CONFLICT/.test(msg)) return { ok: false, error: 'STATE_CONFLICT' };
+    if (/STATE_CONFLICT|MARKER_CONFLICT/.test(msg)) return { ok: false, error: 'STATE_CONFLICT' };
     if (/MEM_IMMUTABLE/.test(msg)) return { ok: false, error: 'STATE_CONFLICT' };
     if (/PURGED_FINAL/.test(msg)) return { ok: false, error: 'PURGED_FINAL' };
     if (/STUB_IMMUTABLE/.test(msg)) return { ok: false, error: 'STUB_IMMUTABLE' };

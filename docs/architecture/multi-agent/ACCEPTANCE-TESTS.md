@@ -359,7 +359,7 @@
 |---|---|---|---|
 | DEL-01 | Forget 当前 FULL 记忆 | 立即 TOMBSTONE；普通 get/query/recall 不可见 | M1-C 增量 + M2 |
 | DEL-02 | Forget 后调度器/Agent 请求同一记忆 | 不进入新 Context/Prompt/Host Command | M1-C 增量 + M2 + M5 |
-| DEL-03 | Forget 后授权 Revive | 仅按 M2 权限和状态规则恢复；无效旧摘要不复用 | M1-C 增量 + M2 |
+| DEL-03 | Forget 后授权 Unforget | 仅按 M2 权限和状态规则恢复；无效旧摘要不复用 | M1-C 增量 + M2 |
 | DEL-04 | Purge 当前链尾 | 该逻辑记忆全部 revision 与主区/归档区内容进入清理 | M1-C + M2 |
 | DEL-05 | Purge 历史链中存在多个 Blob | 所有目标版本引用均被登记；无遗漏 | M1-C + M2 |
 | DEL-06 | 派生摘要来自多个来源，其中一项被 Purge | 摘要失效并从剩余合法源重建，或整体隔离/删除 | M2 + M3 |

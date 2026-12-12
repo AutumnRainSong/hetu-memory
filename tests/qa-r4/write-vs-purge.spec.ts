@@ -11,7 +11,7 @@
  * 对每种顺序都断言同一不变量（这正是契约要求的最终一致性，且真实走 provider API）。
  * 顺序 1：purge 先提交 → 新写后。顺序 2：新写先提交 → purge 后。
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
 import { BlobStore } from '../../src/storage/blob-store.ts';
 import { runMigrations } from '../../src/storage/migrate.ts';
@@ -22,7 +22,7 @@ import {
 
 describe('F-13 · write-vs-purge', () => {
   let c: { dir: string; dbPath: string; blobRoot: string };
-  beforeAll(() => { c = tempDbDir('hetu-qa-r4-f13-'); });
+  beforeEach(() => { c = tempDbDir('hetu-qa-r4-f13-'); });
 
   // 在一个已登记 blob 引用的节点上，验证 purge 与新写的两种顺序都不产生悬空引用。
   async function assertInvariant(persist: boolean, order: 'purge-first' | 'write-first') {
@@ -55,6 +55,9 @@ describe('F-13 · write-vs-purge', () => {
       // write-first：另一连接写一个引用同一 blob 的新 revision
       await p2.put(node('mQ', 'rQ', { content_hash: asContentHash(contentHash), content_ref: blobRef, scope: scopeOf() }), [], [], authA);
       expect(Number((p1.raw.prepare('SELECT COUNT(*) c FROM blob_refs WHERE owner_key=? AND blob_ref=?').get(ownerKey, blobRef) as any).c)).toBe(2);
+      expect((await p1.purge(asNodeId('mP'),authA,'user-request',{expectedRevision:asRevisionId('rP')})).ok).toBe(true);
+      expect(await blobs.exists(blobRef)).toBe(true);
+      expect(p1.raw.prepare('SELECT count(*) n FROM blob_refs WHERE blob_ref=?').get(blobRef)?.n).toBe(1);
     }
 
     p1.close();
@@ -69,5 +72,5 @@ describe('F-13 · write-vs-purge', () => {
     await assertInvariant(true, 'write-first');
   });
 
-  afterAll(() => { safeRm(c.dir); });
+  afterEach(() => { safeRm(c.dir); });
 });
