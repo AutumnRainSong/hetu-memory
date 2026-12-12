@@ -58,3 +58,11 @@ export function indexText(db:Db,id:string,text:string){
  const insert=db.prepare('INSERT INTO search_terms(term,revision_id,tf) VALUES(?,?,?)');
  for(const [term,tf] of counts)insert.run(term,id,tf);
 }
+export function sessionCommand(owner:string,project:string,content:string):PersistMemoryCommand{
+ return {content,modality:'text',scope:{owner_id:owner,project_id:project,agent_id:null,layer:'project',visibility:'project_agents',shared_with:[]},sensitivity:'restricted',provenance:{method:'rule',confidence:1,source_refs:[]},relations:[],outboxIntents:[{kind:'index'}]};
+}
+export function unit(v:Float32Array){
+ const norm=Math.sqrt(v.reduce((sum,x)=>sum+x*x,0));
+ if(!Number.isFinite(norm)||!norm)throw Error('INVALID_VECTOR');
+ return v.map(x=>x/norm);
+}

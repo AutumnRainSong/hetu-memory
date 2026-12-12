@@ -86,3 +86,43 @@ it('Forget 后 Purge 清除归档，拒绝同项目重放，其他项目仍可�
  await expect(sp.persistMemory(cmd(),principal)).rejects.toThrow('MARKER_CONFLICT');
  expect((await sp.persistMemory(cmd('q'),principal)).nodeId).toBeTruthy();
 });
+import {gcRaw} from '../../src/storage/session.ts';
+import {createStorage} from '../../src/storage/factory.ts';
+it('RAW 事件去重、背压、摘要水位、故障回滚和 GC',async()=>{
+ const event={project:'p',session:'s',role:'user' as const,key:'1',text:'12345678'};
+ const policy={quota:10,ttlSeconds:60};
+ expect(await sp.ingestEvent(event,policy,principal)).toMatchObject({pressure:'high'});
+ expect(await sp.ingestEvent(event,policy,principal)).toMatchObject({duplicate:true});
+ await expect(sp.ingestEvent({...event,text:'change'},policy,principal)).rejects.toThrow('EVENT_CONFLICT');
+ await expect(sp.ingestEvent({...event,key:'2'},policy,principal)).rejects.toThrow('WRITE_PAUSED');
+ sp.raw.exec('UPDATE session_sources SET expires=0');
+ expect(gcRaw(sp.raw)).toBe(0);
+ sp.raw.exec("CREATE TRIGGER nope BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'broken'); END");
+ await expect(sp.digestNext('p',principal)).rejects.toThrow('broken');
+ expect(count('digest_watermarks')).toBe(0);
+ expect(count('digest_sources')).toBe(0);
+ sp.raw.exec('DROP TRIGGER nope');
+ await sp.reconcile();
+ const digest=await sp.digestNext('p',principal);
+ expect(digest).toBeTruthy();
+ expect(await sp.digestNext('p',principal)).toBeNull();
+ expect(gcRaw(sp.raw)).toBe(1);
+ expect((await sp.query({text:'12345678'},a))).toHaveLength(1);
+ expect((await sp.query({text:'12345678'},{...a,maxSensitivity:'normal'}))).toEqual([]);
+});
+it('向量召回应用权限和失效过滤，旧 Worker 无法回填',async()=>{
+ const src=await sp.persistMemory(cmd(),principal);
+ const v=new Float32Array([3,4]);
+ await sp.indexVector(src.revisionId,v,a);
+ expect((await sp.vectorSearch(v,1,a))[0].score).toBeCloseTo(1);
+ expect(await sp.vectorSearch(v,1,{...a,projectIds:[]})).toEqual([]);
+ await sp.forget(src.nodeId,owner,{expectedRevision:src.revisionId});
+ expect(count('embeddings')).toBe(0);
+ await expect(sp.indexVector(src.revisionId,v,a)).rejects.toThrow('CANCELLED_BY_DELETION');
+});
+it('service.put 拒绝跨项目借用文件',async()=>{
+ const src=await sp.persistMemory(cmd(),principal);
+ const n=(await sp.get({kind:'node',nodeId:src.nodeId},a))!;
+ n.scope.project_id='q';
+ expect(await createStorage(sp).service.put(n,[],[],a)).toMatchObject({ok:false,error:'PERMISSION_DENIED'});
+});

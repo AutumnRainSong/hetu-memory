@@ -10,7 +10,8 @@
  *  - Minimize / Revive 走真实 Blob 读写（BlobStore）+ 路径逃逸防护
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
-import {mainPath,verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
+import {append,type EventInput,type RawPolicy} from './session.ts';
+import {unit,sessionCommand,mainPath,verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
@@ -82,9 +83,6 @@ interface NodeRow {
   shared_with: string;
   sensitivity_value?: string | null;
 }
-
-const UNIMPLEMENTED = (what: string) =>
-  Promise.reject(new Error(`UNIMPLEMENTED: ${what} — 属 M4 范围`));
 
 export class SqliteStorageProvider implements StorageTx {
   private readonly db: InstanceType<typeof DatabaseSync>;
@@ -251,6 +249,10 @@ export class SqliteStorageProvider implements StorageTx {
   }
 
   async persistMemory(input:PersistMemoryCommand, resolve:ResolvePrincipal) {
+    return this.publish(input,resolve);
+  }
+
+  private async publish(input:PersistMemoryCommand, resolve:ResolvePrincipal,event?:{id:string;stream:string;seq:number;hash:string}){
     const store=this.blobs;
     if(!store) throw Error('BLOB_ROOT_REQUIRED');
     const first=resolve();
@@ -288,8 +290,19 @@ export class SqliteStorageProvider implements StorageTx {
             JSON.stringify(this.rowToScope(src))!==JSON.stringify(this.scopeViewOf(node))||
             SENSITIVITY_LEVEL[this.rowToNode(src).sensitivity]>SENSITIVITY_LEVEL[node.sensitivity])throw Error('UNKNOWN_LINEAGE');
         }
+        if(event){
+          const currentSource=this.db.prepare('SELECT 1 FROM session_sources WHERE id=? AND hash=? AND stream=? AND seq=? AND owner=? AND project=? AND suppressed=0 AND raw_id IS NOT NULL').get(event.id,event.hash,event.stream,event.seq,node.scope.owner_id,node.scope.project_id);
+          if(!currentSource)throw Error('CANCELLED_BY_DELETION');
+          node.provenance.origin='session-digest';
+          node.provenance.source_refs=[event.id];
+        }
         this.insertNode(node);
-        for(const source of new Set(node.provenance.source_refs))this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source,node.revision_id);
+        if(event){
+          this.db.prepare('INSERT INTO digest_sources VALUES(?,?)').run(event.id,node.revision_id);
+          this.db.prepare('INSERT INTO digest_watermarks(session_id,watermark) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET watermark=excluded.watermark,updated_at=CURRENT_TIMESTAMP WHERE watermark=excluded.watermark-1').run(event.stream,event.seq);
+          if(!this.db.prepare("UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='digest' AND entity_id=? AND seq=? AND consumed_at IS NULL").run(event.stream,event.seq).changes)throw Error('STALE_DIGEST');
+        }
+        if(!event)for(const source of new Set(node.provenance.source_refs))this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source,node.revision_id);
         for(const e of edges)this.insertEdge(e,current.authContext);
         for(const o of outbox)this.insertOutbox(o,node.node_id,node.scope,current.authContext);
         if(!registerBlobRef(this.db,{ownerKey:owner,blobRef:ref,nodeId:node.node_id,revisionId:node.revision_id,kind:'main',contentHash:node.content_hash}).ok)throw Error('BLOB_BUSY');
@@ -375,8 +388,54 @@ export class SqliteStorageProvider implements StorageTx {
     });
   }
 
-  async vectorSearch(_v: Float32Array, _n: number, _a: AuthContext): Promise<Hit[]> {
-    return UNIMPLEMENTED('vectorSearch（HNSW 向量检索）');
+  async ingestEvent(event:EventInput,policy:RawPolicy,resolve:ResolvePrincipal){
+    return this.withTx(()=>{
+      const p=resolve();
+      const {node}=materialize(sessionCommand(p.authContext.ownerId,event.project,'check'),p.authContext.agentId);
+      verify(this.db,()=>p,node);
+      return append(this.db,p.authContext.ownerId,event,policy);
+    });
+  }
+
+  async digestNext(project:string,resolve:ResolvePrincipal){
+    const p=resolve(),owner=p.authContext.ownerId;
+    const sample=materialize(sessionCommand(owner,project,'check'),p.authContext.agentId);
+    verify(this.db,()=>p,sample.node);
+    const item=this.db.prepare(`SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
+      JOIN raw_events r ON r.id=s.raw_id JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
+      LEFT JOIN digest_watermarks w ON w.session_id=s.stream
+      WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL AND s.seq=coalesce(w.watermark,0)+1
+      ORDER BY r.id LIMIT 1`).get(owner,project) as {id:string;stream:string;seq:number;hash:string;role:string;text:string}|undefined;
+    if(!item)return null;
+    const summary=item.role+' '+Array.from(item.text.trim().replace(/\s+/gu,' ')).slice(0,240).join('');
+    return this.publish(sessionCommand(owner,project,summary),resolve,item);
+  }
+
+  async indexVector(rev:RevisionId,values:Float32Array,auth:AuthContext){
+    const v=unit(values);
+    return this.withTx(()=>{
+      const r=this.loadRow({kind:'revision',revisionId:rev});
+      if(!r||r.version_state!=='CURRENT'||r.content_state!=='FULL'||this.hidden(rev))throw Error('CANCELLED_BY_DELETION');
+      if(!hasCap(auth,'memory:write')||!isVisible(auth,this.rowToScope(r),this.rowToNode(r).sensitivity))throw new ForbiddenError('PERMISSION_DENIED');
+      this.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(rev,new Uint8Array(v.buffer));
+    });
+  }
+
+  async vectorSearch(values:Float32Array,budget:number,auth:AuthContext):Promise<Hit[]>{
+    const a=assertValidAuth(auth),v=unit(values),hits:Hit[]=[];
+    if(!Number.isSafeInteger(budget)||budget<0)throw Error('INVALID_BUDGET');
+    if(!budget)return hits;
+    const candidates=this.db.prepare(`SELECT n.*,so.value sensitivity_value,e.vector FROM nodes n JOIN embeddings e USING(revision_id)
+      LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE owner_id=? AND content_state='FULL' AND version_state='CURRENT'
+      AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=?`);
+    for(const r of candidates.iterate(a.ownerId,v.byteLength) as unknown as Iterable<NodeRow & {vector:Uint8Array}>){
+      const n=this.rowToNode(r);
+      if(!isVisible(a,n.scope,n.sensitivity))continue;
+      const x=new Float32Array(Uint8Array.from(r.vector).buffer);
+      const score=x.reduce((sum,val,i)=>sum+val*v[i],0);
+      hits.push({node_id:n.node_id,revision_id:n.revision_id,scope:n.scope,score});
+    }
+    return hits.sort((x,y)=>y.score-x.score||x.revision_id.localeCompare(y.revision_id)).slice(0,budget);
   }
 
   /** 维护面：返回某 owner 命名空间下该内容的主区定位（R4：必须显式给 ownerId，防跨工作空间探测） */
