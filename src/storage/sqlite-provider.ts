@@ -103,7 +103,8 @@ export class SqliteStorageProvider implements StorageTx {
     const run = async (): Promise<T> => {
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        const out = await fn();
+        const pending=fn();
+        const out=pending instanceof Promise ? await pending : pending;
         this.db.exec('COMMIT');
         return out;
       } catch (e) {
@@ -116,30 +117,6 @@ export class SqliteStorageProvider implements StorageTx {
     return next;
   }
 
-  /** P0-A 补偿：写后 Commit 失败 / Hash 不符 → 对失败 gen 做 abort（转 DELETING + pending Cleanup），
-    *  绝不留下无引用孤儿文件；共享引用绝不受影响。 */
-  private async abortOrphanGen(ownerKey: string, blobRef: string, gen: number): Promise<void> {
-    if (!this.blobs) return;
-    const ref = BlobStore.genRefFor(blobRef, gen);
-    await this.blobs.unlinkIfExists(ref).catch(() => {});
-    await this.withTx(() => {
-      // 对象若仍是该 gen 的 WRITING → abort 转 DELETING + pending task；否则（已 ACTIVE/被接管）不触碰。
-      const r = abortReservation(this.db, {
-        owner_key: ownerKey,
-        blob_ref: blobRef,
-        kind: 'main',
-        gen,
-        reserveToken: '',
-      });
-      void r; // abort 以 token='' 不会命中非空 WRITING，故仅用 unlink 保障物理清理。
-      // 统一兜底：直接登记 pending task（对未 commit 的 WRITING gen 也可回收文件）。
-      this.db.prepare(
-        `INSERT Or IGNORE INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status)
-         VALUES(?,?,?,?, 'pending')`
-      ).run(ownerKey, blobRef, 'main', gen);
-    });
-  }
-
   // ───────────────────────── 读（全部强制授权） ─────────────────────────
 
   private hidden(rev:string){
@@ -149,7 +126,7 @@ export class SqliteStorageProvider implements StorageTx {
   async get(
     ref: NodeRef,
     auth: AuthContext,
-    opts: { includeArchived?: boolean } = {}
+    _opts: { includeArchived?: boolean } = {}
   ): Promise<MemoryNode | null> {
     const a = assertValidAuth(auth);
     const row = this.loadRow(ref);
@@ -363,9 +340,19 @@ export class SqliteStorageProvider implements StorageTx {
     return this.changeVisibility(nodeId,auth,cas,false);
   }
   async unforget(nodeId:NodeId,auth:AuthContext,cas:Cas):Promise<TxResult>{
-    return this.changeVisibility(nodeId,auth,cas,true);
+    const r=this.loadRow({kind:'node',nodeId});
+    if(!r||!hasCap(auth,'memory:revive')||!isVisible(auth,this.rowToScope(r),this.rowToNode(r).sensitivity))return {ok:false,error:'PERMISSION_DENIED'};
+    const previous=this.db.prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?').get(r.revision_id)?.previous;
+    let text=r.stub_summary??'';
+    if(previous==='FULL'&&r.content_ref){
+      const gen=this.db.prepare("SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL").get(ownerKeyFor(r.owner_id),r.content_ref,r.content_hash)?.gen;
+      if(typeof gen!=='number'||!this.blobs)return {ok:false,error:'ARCHIVE_MISSING'};
+      try{text=(await this.blobs.readVerified(BlobStore.genRefFor(r.content_ref,gen),r.content_hash)).toString('utf8');}
+      catch{return {ok:false,error:'ARCHIVE_MISSING'};}
+    }
+    return this.changeVisibility(nodeId,auth,cas,true,text,previous);
   }
-  private changeVisibility(nodeId:NodeId,auth:AuthContext,cas:Cas,restore:boolean){
+  private changeVisibility(nodeId:NodeId,auth:AuthContext,cas:Cas,restore:boolean,text='',previous?:unknown){
     return this.withTx<TxResult>(()=>{
       const a=assertValidAuth(auth);
       const r=this.loadRow({kind:'node',nodeId});
@@ -373,11 +360,13 @@ export class SqliteStorageProvider implements StorageTx {
       if(r.revision_id!==cas.expectedRevision)return {ok:false,error:'CAS_CONFLICT'};
       if(this.db.prepare('SELECT 1 FROM invalidated WHERE revision_id=?').get(r.revision_id))return {ok:false,error:'INVALID_STATE'};
       if(restore){
+        if(!previous||previous!==this.db.prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?').get(r.revision_id)?.previous)return {ok:false,error:'STATE_CONFLICT'};
         const changed=this.db.prepare(`UPDATE nodes SET (content_state,minimized_blob_ref,minimized_blob_hash)=
           (SELECT previous,archive_ref,archive_hash FROM forgotten_nodes WHERE revision_id=?)
           WHERE revision_id=? AND content_state='TOMBSTONE' AND EXISTS(SELECT 1 FROM forgotten_nodes WHERE revision_id=?)`).run(r.revision_id,r.revision_id,r.revision_id);
         if(!changed.changes)return {ok:false,error:'INVALID_STATE'};
         this.db.prepare('DELETE FROM forgotten_nodes WHERE node_id=?').run(nodeId);
+        indexText(this.db,r.revision_id,text);
       }else{
         if(r.content_state==='TOMBSTONE')return {ok:false,error:'INVALID_STATE'};
         this.db.prepare('INSERT INTO forgotten_nodes VALUES(?,?,?,?,?)').run(nodeId,r.revision_id,r.content_state,r.minimized_blob_ref,r.minimized_blob_hash);
@@ -579,7 +568,7 @@ export class SqliteStorageProvider implements StorageTx {
       if (!this.blobs) return { ok: false, error: 'ARCHIVE_MISSING' };
 
       const row = this.db
-        .prepare("SELECT * FROM nodes WHERE node_id=? AND version_state='CURRENT'")
+        .prepare("SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'")
         .get(nodeIdStr(nodeId)) as NodeRow | undefined;
       if (!row) return { ok: false, error: 'INVALID_STATE' };
       const node = this.rowToNode(row);
@@ -681,7 +670,7 @@ export class SqliteStorageProvider implements StorageTx {
       if (!this.blobs) return { ok: false, error: 'ARCHIVE_MISSING' };
 
       const row = this.db
-        .prepare('SELECT * FROM nodes WHERE revision_id=?')
+        .prepare('SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE revision_id=?')
         .get(revisionIdStr(revisionId)) as NodeRow | undefined;
       if (!row) return { ok: false, error: 'PURGED_FINAL' };
       const node = this.rowToNode(row);
@@ -726,37 +715,15 @@ export class SqliteStorageProvider implements StorageTx {
       //  - 新 gen（非复用）：Write(gen) → Verify → Commit
       //  - 复用既有 ACTIVE：仅当对应 gen 文件缺失时补齐（内容恒为已验证的归档内容）
       const targetGenPath = BlobStore.genRefFor(mainRef, reserve.gen);
-      const fileExists = await this.blobs.exists(targetGenPath);
-      if (reserve.reserveToken && !fileExists) {
-        const writtenHash = await this.blobs.write(targetGenPath, content);
-        if (writtenHash !== row.content_hash) {
-          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
-          return { ok: false, error: 'ARCHIVE_MISSING' };
-        }
-        await this.blobs.readVerified(targetGenPath, writtenHash);
-        const committed = await this.withTx(() => {
-          return commitReservation(this.db, {
-            owner_key: ownerKey, blob_ref: mainRef, kind: 'main', gen: reserve.gen,
-            reserveToken: reserve.reserveToken, reserveAt: reserve.reserveAt,
-            contentHash: String(row.content_hash),
-          });
-        });
-        if (!committed.ok) {
-          await this.abortOrphanGen(ownerKey, mainRef, reserve.gen);
-          return { ok: false, error: 'STATE_CONFLICT' };
-        }
-      } else if (!reserve.reserveToken && !fileExists) {
-        // 复用既有 ACTIVE 但文件缺失（如之前被 Purge 物理删除后逻辑行仍 ACTIVE）→ 补齐同内容，不改 gen。
-        const writtenHash = await this.blobs.write(targetGenPath, content);
-        if (writtenHash !== row.content_hash) {
-          return { ok: false, error: 'ARCHIVE_MISSING' };
-        }
-        await this.blobs.readVerified(targetGenPath, writtenHash);
-      }
-
-      // ④ R4-C2：主区恢复成功后，在事务内用带 ref/hash CAS 的条件更新提交状态
-      return await this.withTx<TxResult>(() => {
-        if(this.hidden(row.revision_id))return {ok:false,error:'INVALID_STATE'};
+      const identity={owner_key:ownerKey,blob_ref:mainRef,kind:'main' as const,gen:reserve.gen,
+        reserveToken:reserve.reserveToken,reserveAt:reserve.reserveAt,contentHash:row.content_hash};
+      try{
+        if(!await this.blobs.exists(targetGenPath))await this.blobs.write(targetGenPath,content);
+        await this.blobs.readVerified(targetGenPath,row.content_hash);
+        return await this.withTx<TxResult>(()=>{
+        if(this.hidden(row.revision_id))throw Error('STATE_CONFLICT');
+        if(reserve.reserveToken&&!commitReservation(this.db,identity).ok)throw Error('STATE_CONFLICT');
+        if(!this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL AND content_hash=?").get(ownerKey,mainRef,reserve.gen,row.content_hash))throw Error('STATE_CONFLICT');
         const spec = buildReviveUpdate({
           revisionId: row.revision_id,
           expectedRef: row.minimized_blob_ref!,
@@ -764,13 +731,17 @@ export class SqliteStorageProvider implements StorageTx {
           mainRef,
         });
         const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
-        const verdict = assertSingleRow(changes);
-        if (!verdict.ok) {
-          return { ok: false, error: 'STATE_CONFLICT' };
-        }
+        if(!assertSingleRow(changes).ok)throw Error('STATE_CONFLICT');
+        if(!registerBlobRef(this.db,{ownerKey,blobRef:mainRef,kind:'main',nodeId:row.node_id,revisionId:row.revision_id,contentHash:row.content_hash}).ok)throw Error('STATE_CONFLICT');
         indexText(this.db,row.revision_id,content.toString('utf8'));
-        return { ok: true, revision_id: asRevisionId(row.revision_id) };
-      });
+        return {ok:true,revision_id:asRevisionId(row.revision_id)};
+        });
+      }catch(error){
+        if(reserve.reserveToken)await this.withTx(()=>{
+          if(this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND state='WRITING' AND kind='main' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL").get(ownerKey,mainRef,reserve.gen,reserve.reserveToken,reserve.reserveAt,row.content_hash))abortReservation(this.db,identity);
+        });
+        throw error;
+      }
     } catch (e) {
       return this.asTxError(e);
     }
@@ -811,10 +782,10 @@ export class SqliteStorageProvider implements StorageTx {
       // ── 阶段一：逻辑删除（单一事务）──
       const phase1 = await this.withTx<
         | { ok: false; error: ErrorCodeName; currentRevision?: RevisionId }
-        | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge> }
+        | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge>;jobs:number[] }
       >(() => {
         const row = this.db
-          .prepare("SELECT * FROM nodes WHERE node_id=? AND version_state='CURRENT'")
+          .prepare("SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'")
           .get(nodeIdStr(nodeId)) as NodeRow | undefined;
         if (!row) return { ok: false as const, error: 'PURGED_FINAL' as const };
         const node = this.rowToNode(row);
@@ -856,7 +827,8 @@ export class SqliteStorageProvider implements StorageTx {
           reason: reasonCategory,
         });
 
-        return { ok: true as const, revisionId: asRevisionId(row.revision_id), plan };
+        const jobs=plan.scheduled.map(({ref})=>Number(this.db.prepare("SELECT seq FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=? AND status='pending' ORDER BY seq DESC LIMIT 1").get(plan.ownerKey,ref)?.seq));
+        return { ok: true as const, revisionId: asRevisionId(row.revision_id), plan,jobs };
       });
 
       if (!phase1.ok) return phase1;
@@ -873,21 +845,12 @@ export class SqliteStorageProvider implements StorageTx {
 
       if (this.blobs && phase1.plan.scheduled.length > 0) {
         try {
-          const res = await runCleanup(this.db, this.blobs, { limit: 100 });
-          const failedList = res.failed.map(f => ({ ref: f.ref, error: f.error }));
-          cleanup = {
-            status:
-              failedList.length === 0 && res.removed === res.attempted
-                ? 'completed'
-                : res.removed > 0
-                  ? 'partial'
-                  : 'scheduled',
-            scheduled: phase1.plan.scheduled.length,
-            retained: phase1.plan.retained,
-            completedNow: res.removed,
-            failed: failedList,
-            pendingRetry: res.attempted - res.removed + failedList.length > 0 ? failedList.length : 0,
-          };
+          await runCleanup(this.db, this.blobs, { limit: 100 });
+          const jobs=phase1.jobs.map(seq=>this.db.prepare("SELECT status,blob_ref,last_error FROM blob_cleanup_tasks WHERE seq=?").get(seq??null));
+          const completed=jobs.filter(r=>r?.status==='done').length;
+          cleanup={...cleanup,status:completed===jobs.length?'completed':completed?'partial':'scheduled',
+            completedNow:completed,pendingRetry:jobs.length-completed,
+            failed:jobs.filter(r=>r?.status==='failed').map(r=>({ref:String(r?.blob_ref),error:String(r?.last_error)}))};
         } catch {
           cleanup.pendingRetry = phase1.plan.scheduled.length;
         }

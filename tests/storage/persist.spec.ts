@@ -74,6 +74,7 @@ it('Forget 隐藏历史及派生链，独立恢复权限，旧派生不会复活
  expect((await sp.graphTraverse({kind:'node',nodeId:derived.nodeId},b,a)).nodes).toEqual([]);
  expect((await sp.unforget(src.nodeId,{...a,capabilities:['memory:forget']},cas)).ok).toBe(false);
  expect((await sp.unforget(src.nodeId,a,cas)).ok).toBe(true);
+ expect((await sp.query({text:"memory"},a)).length).toBe(1);
  expect((await sp.query({},a)).map(h=>h.node_id)).toEqual([src.nodeId]);
 });
 it('Forget 后 Purge 清除归档，拒绝同项目重放，其他项目仍可写',async()=>{
