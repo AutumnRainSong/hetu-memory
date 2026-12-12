@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,13 +33,13 @@ it('standalone workers: distinct audiences, project isolation, revocation and de
     const principal = () => ({ authContext, jti: 'a1', exp: 4102444800 });
     const keys = generateKeyPairSync('ed25519');
     writeFileSync(pub, keys.publicKey.export({ type: 'spki', format: 'pem' }));
-    const launch = (mode: string, arg: string, aud = 'hetu-digest') => {
+    const launch = (mode: string, arg?: string, aud = 'hetu-digest') => {
       const data = Buffer.from(JSON.stringify({ ...principal(), aud })).toString('base64url');
       const grant =
         data + '.' + sign(null, Buffer.from(data), keys.privateKey).toString('base64url');
       return spawnSync(
         process.execPath,
-        ['--experimental-transform-types', 'src/host/worker.ts', mode, arg],
+        ['--experimental-transform-types', 'src/host/worker.ts', mode, ...(arg ? [arg] : [])],
         {
           timeout: 8000,
           encoding: 'utf8',
@@ -81,8 +81,9 @@ it('standalone workers: distinct audiences, project isolation, revocation and de
         "INSERT INTO blob_cleanup_tasks(owner_key,blob_ref,kind,status,dead_letter_at) VALUES(?,?,'main','failed',unixepoch())",
       )
       .run(ownerKeyFor('o'), ref).lastInsertRowid;
-    const listing = launch('dead-letters', '1');
+    const listing = launch('dead-letters');
     expect(listing.status).toBe(0);
+    expect(JSON.parse(listing.stdout)).toMatchObject([{ job_id: job }]);
     expect(listing.stdout).not.toContain(ref);
     expect(JSON.parse(launch('cleanup', '--once').stdout).dead).toBe(1);
     expect(await store.exists(ref)).toBe(true);
@@ -95,3 +96,48 @@ it('standalone workers: distinct audiences, project isolation, revocation and de
     rmSync(dir, { recursive: true, force: true });
   }
 }, 45000);
+
+it('resident cleanup observes a new job after startup and never touches archived content without a job', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hetu-poll-'));
+  const dbPath = join(dir, 'db'),
+    blobRoot = join(dir, 'blobs');
+  mkdirSync(blobRoot);
+  const sp = new SqliteStorageProvider({ dbPath, blobRoot });
+  const db = sp.raw;
+  runMigrations(db);
+  const store = new BlobStore(blobRoot);
+  const hash = sha256('test'),
+    ref = BlobStore.mainRefFor('o', hash),
+    archive = BlobStore.archiveRefFor('o', hash);
+  await store.write(ref, 'test');
+  await store.write(archive, 'test');
+  const child = spawn(
+    process.execPath,
+    ['--experimental-transform-types', 'src/host/worker.ts', 'cleanup'],
+    {
+      env: { ...process.env, HETU_DB: dbPath, HETU_BLOBS: blobRoot, HETU_POLL_MS: '100' },
+      timeout: 12000,
+    },
+  );
+  const exit = new Promise((resolve) => child.once('close', resolve));
+  try {
+    const { createInterface } = await import('node:readline');
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    expect(JSON.parse((await lines.next()).value).attempted).toBe(0);
+    db.prepare(
+      "INSERT INTO blob_objects(owner_key,blob_ref,kind,state,content_hash) VALUES(?,?,'main','DELETING',?)",
+    ).run(ownerKeyFor('o'), ref, hash);
+    db.prepare(
+      "INSERT INTO blob_cleanup_tasks(owner_key,blob_ref,kind,status) VALUES(?,?,'main','pending')",
+    ).run(ownerKeyFor('o'), ref);
+    expect(JSON.parse((await lines.next()).value).removed).toBe(1);
+    expect(await store.exists(ref)).toBe(false);
+    expect(await store.exists(archive)).toBe(true);
+  } finally {
+    child.kill('SIGTERM');
+    const status = await exit;
+    sp.close();
+    rmSync(dir, { recursive: true, force: true });
+    if (process.platform !== 'win32') expect(status).toBe(0);
+  }
+}, 20000);
