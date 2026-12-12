@@ -10,11 +10,12 @@
  *  - Minimize / Revive 走真实 Blob 读写（BlobStore）+ 路径逃逸防护
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
+import {verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
 import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
 import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
-import { reserveGeneration, commitReservation, abortReservation } from './reservation.ts';
+import { reserveGeneration, commitReservation, takeoverReservation, abortReservation } from './reservation.ts';
 import { downPreflight } from './down-preflight.ts';
 import type { MaintenanceApi } from './maintenance.ts';
 import {
@@ -225,30 +226,70 @@ export class SqliteStorageProvider implements StorageTx {
       params.push(sc.agent_id);
     }
 
-    if (q.text && q.text.trim()) {
-      const terms = q.text.trim().split(/\s+/).filter(Boolean).slice(0, 8);
-      for (const t of terms) {
-        where.push('(n.stub_summary LIKE ? OR n.content_ref LIKE ?)');
-        params.push(`%${t}%`, `%${t}%`);
+    const terms=[...new Set(tokens(q.text??''))].slice(0,8);
+    const visible=`SELECT n.*, so.value AS sensitivity_value FROM nodes n
+      LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE ${where.join(' AND ')}`;
+    // Corpus statistics only use authorized, visible current revisions.
+    const sql=terms.length?`WITH visible AS (${visible}),
+      lengths AS (SELECT t.revision_id, SUM(tf) len FROM search_terms t JOIN visible USING(revision_id) GROUP BY t.revision_id),
+      stats AS (SELECT COUNT(*) total,AVG(len) mean FROM lengths),
+      matched AS (SELECT t.*,len,COUNT(*) OVER(PARTITION BY term) df FROM search_terms t JOIN lengths USING(revision_id)
+        WHERE term IN (${terms.map(()=>'?').join(',')})),
+      ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
+        FROM matched CROSS JOIN stats GROUP BY revision_id)
+      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,revision_id LIMIT 100`:
+      `${visible} ORDER BY n.revision_sequence DESC,n.revision_id LIMIT 100`;
+    const rows=this.db.prepare(sql).all(...params,...terms) as unknown as (NodeRow & {score?:number})[];
+    return rows.map(r=>({node:this.rowToNode(r),score:r.score??1}))
+      .filter(({node})=>isVisible(a,this.scopeViewOf(node),node.sensitivity))
+      .map(({node,score})=>({node_id:node.node_id,revision_id:node.revision_id,scope:node.scope,score}));
+  }
+
+  async persistMemory(input:PersistMemoryCommand, resolve:ResolvePrincipal) {
+    const store=this.blobs;
+    if(!store) throw Error('BLOB_ROOT_REQUIRED');
+    const first=resolve();
+    const {node,ref,text,edges,outbox,owner}=materialize(input,first.authContext.agentId);
+    const identity={owner_key:owner,blob_ref:ref,kind:'main' as const,content_hash:node.content_hash};
+    const reserved=await this.withTx(()=>{
+      verify(this.db,()=>first,node);
+      const r=reserveGeneration(this.db,{...identity,size_bytes:Buffer.byteLength(text)});
+      if(!r.ok && r.error==='IN_PROGRESS'){
+        const old=this.db.prepare("SELECT gen,reserve_token,reserve_at FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='WRITING' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL").get(owner,ref,node.content_hash) as {gen:number;reserve_token:string;reserve_at:number}|undefined;
+        if(old){
+          const next=takeoverReservation(this.db,{...identity,expectedGen:old.gen,oldToken:old.reserve_token,oldReserveAt:old.reserve_at});
+          if(next.ok)return {...next,gen:next.newGen,reused:false};
+        }
       }
+      if(!r.ok)throw Error(r.error);
+      return r;
+    });
+    const path=BlobStore.genRefFor(ref,reserved.gen);
+    try{
+      if(!reserved.reused)await store.writeAtomic(path,text);
+      await store.readVerified(path,node.content_hash);
+      return await this.withTx(()=>{
+        const current=verify(this.db,resolve,node);
+        if(current.jti!==first.jti||current.exp!==first.exp)throw new ForbiddenError('principal changed');
+        if('reserveToken' in reserved){
+          const c=commitReservation(this.db,{...identity,...reserved,contentHash:node.content_hash});
+          if(!c.ok)throw Error(c.error);
+        }
+        if(!this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND content_hash=? AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL").get(owner,ref,reserved.gen,node.content_hash))throw Error('STATE_CONFLICT');
+        this.insertNode(node);
+        for(const e of edges)this.insertEdge(e,current.authContext);
+        for(const o of outbox)this.insertOutbox(o,node.node_id,node.scope,current.authContext);
+        if(!registerBlobRef(this.db,{ownerKey:owner,blobRef:ref,nodeId:node.node_id,revisionId:node.revision_id,kind:'main',contentHash:node.content_hash}).ok)throw Error('BLOB_BUSY');
+        indexText(this.db,node.revision_id,text);
+        return {nodeId:node.node_id,revisionId:node.revision_id};
+      });
+    }catch(error){
+      if('reserveToken' in reserved)await this.withTx(()=>{
+        const owned=this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND gen=? AND state='WRITING' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL").get(owner,ref,reserved.gen,reserved.reserveToken,reserved.reserveAt,node.content_hash);
+        if(owned)abortReservation(this.db,{...identity,...reserved});
+      });
+      throw error;
     }
-
-    const sql = `SELECT n.*, so.value AS sensitivity_value
-                 FROM nodes n
-                 LEFT JOIN sensitivity_overlay so ON so.node_id = n.node_id
-                 WHERE ${where.join(' AND ')}
-                 ORDER BY n.revision_sequence DESC LIMIT 100`;
-    const rows = this.db.prepare(sql).all(...params) as unknown as NodeRow[];
-
-    return rows
-      .map(r => this.rowToNode(r))
-      .filter(n => isVisible(a, this.scopeViewOf(n), n.sensitivity)) // 兜底二次校验（防御 SQL 与 TS 规则漂移）
-      .map(n => ({
-        node_id: n.node_id,
-        revision_id: n.revision_id,
-        score: 1.0,
-        scope: n.scope,
-      }));
   }
 
   async graphTraverse(_f: NodeRef, _b: TraverseBudget, _a: AuthContext): Promise<Subgraph> {
@@ -333,6 +374,7 @@ export class SqliteStorageProvider implements StorageTx {
         } else {
           this.insertNode(node);
         }
+        if(node.stub_summary)indexText(this.db,node.revision_id,node.stub_summary);
         for (const e of edges) this.insertEdge(e, a);
         for (const o of outbox) this.insertOutbox(o, nodeIdStr(node.node_id), node.scope, a);
 
@@ -393,7 +435,8 @@ export class SqliteStorageProvider implements StorageTx {
       // ① 读取主区原始内容
       let original: Buffer;
       try {
-        original = await this.blobs.read(row.content_ref);
+        const current=this.db.prepare("SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'").get(ownerKeyFor(row.owner_id),row.content_ref) as {gen:number}|undefined;
+        original = await this.blobs.read(BlobStore.genRefFor(row.content_ref,current?.gen??0));
       } catch {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
@@ -402,7 +445,7 @@ export class SqliteStorageProvider implements StorageTx {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
       // ③ 写入归档区（R4：owner 命名空间 + 内容寻址，同 owner 内跨 Revision 去重）
-      const archiveRef = BlobStore.archiveRefFor(row.owner_id, row.content_hash);
+      const archiveRef = row.content_ref.includes('/projects/') ? row.content_ref.replace('/blobs/','/archive/') : BlobStore.archiveRefFor(row.owner_id, row.content_hash);
       const archiveHash = await this.blobs.write(archiveRef, original);
       // ④ 校验归档文件真实存在且 Hash 一致（write/read 已内建符号链接安全解析）
       await this.blobs.readVerified(archiveRef, archiveHash);
@@ -460,6 +503,7 @@ export class SqliteStorageProvider implements StorageTx {
           // 本对象本就不是 ACTIVE，说明不应删除 —— 静默接受，不视为错误。
           return { ok: false, error: 'STATE_CONFLICT' };
         }
+        indexText(this.db,row.revision_id,row.stub_summary??'');
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
       });
     } catch (e) {
@@ -501,7 +545,7 @@ export class SqliteStorageProvider implements StorageTx {
       }
       // ③ 恢复到主区：走 Reservation → Write(gen) → Verify → Commit（P0-A 业务闭环）
       const ownerKey = ownerKeyFor(row.owner_id);
-      const mainRef = BlobStore.mainRefFor(row.owner_id, row.content_hash);
+      const mainRef = row.content_ref ?? BlobStore.mainRefFor(row.owner_id, row.content_hash);
       const reserve = await this.withTx<
         { ok: true; gen: number; reserveToken: string; reserveAt: number } | { ok: false }
       >(() => {
@@ -561,6 +605,7 @@ export class SqliteStorageProvider implements StorageTx {
         if (!verdict.ok) {
           return { ok: false, error: 'STATE_CONFLICT' };
         }
+        indexText(this.db,row.revision_id,content.toString('utf8'));
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
       });
     } catch (e) {
