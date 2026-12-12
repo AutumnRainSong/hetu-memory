@@ -66,3 +66,94 @@ export function gcRaw(db: Db) {
     )
     .run().changes;
 }
+
+type Source = { id: string; seq: number; hash: string; role: string; text: string };
+export type DigestBatch = { token: string; stream: string; items: Source[] };
+
+// Watermarks never decrease. Source deletion can explicitly reopen older outbox rows.
+export function claimBatch(
+  db: Db,
+  owner: string,
+  project: string,
+  token: string,
+): DigestBatch | null {
+  const head = db
+    .prepare(
+      `SELECT s.stream,s.seq FROM outbox o
+    JOIN session_sources s ON s.stream=o.entity_id AND s.seq=o.seq
+    LEFT JOIN digest_jobs j ON j.source_id=s.id
+    WHERE o.kind='digest' AND o.consumed_at IS NULL AND s.owner=? AND s.project=?
+    AND s.suppressed=0 AND s.raw_id IS NOT NULL
+    AND coalesce(j.due,0)<=unixepoch() AND coalesce(j.expires,0)<=unixepoch()
+    AND NOT EXISTS (SELECT 1 FROM outbox prev JOIN session_sources p ON p.stream=prev.entity_id AND p.seq=prev.seq
+      WHERE prev.kind='digest' AND prev.consumed_at IS NULL AND prev.entity_id=s.stream AND prev.seq<s.seq AND p.suppressed=0)
+    ORDER BY s.raw_id LIMIT 1`,
+    )
+    .get(owner, project);
+  if (!head) return null;
+  const stream = String(head.stream);
+  const rows = db
+    .prepare(
+      `SELECT s.id,s.seq,s.hash,r.role,r.text,
+    coalesce(j.due,0)<=unixepoch() AND coalesce(j.expires,0)<=unixepoch() AS ready
+    FROM session_sources s JOIN raw_events r ON r.id=s.raw_id
+    JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
+    LEFT JOIN digest_jobs j ON j.source_id=s.id
+    WHERE s.stream=? AND s.owner=? AND s.project=? AND s.seq>=? AND s.suppressed=0
+    AND o.consumed_at IS NULL ORDER BY s.seq LIMIT 8`,
+    )
+    .all(stream, owner, project, Number(head.seq)) as (Source & { ready: number })[];
+  const items: Source[] = [];
+  const claim =
+    db.prepare(`INSERT INTO digest_jobs(source_id,token,expires,attempts) VALUES(?,?,unixepoch()+300,1)
+        ON CONFLICT(source_id) DO UPDATE SET token=excluded.token,expires=excluded.expires,attempts=attempts+1`);
+  for (const row of rows) {
+    if (!row.ready || row.seq !== Number(head.seq) + items.length) break;
+    claim.run(row.id, token);
+    items.push(row);
+  }
+  return items.length ? { token, stream, items } : null;
+}
+export function summarize(batch: DigestBatch) {
+  return batch.items
+    .map(({ role, text, hash }) => {
+      if (sha256(JSON.stringify([role, text])) !== hash) throw Error('SOURCE_HASH_MISMATCH');
+      return role + ' ' + Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
+    })
+    .join('\n');
+}
+export function verifyBatch(db: Db, batch: DigestBatch, owner: string, project: string | null) {
+  for (const s of batch.items) {
+    const raw = db
+      .prepare(
+        `SELECT r.text,r.role FROM session_sources s JOIN raw_events r ON r.id=s.raw_id
+      WHERE s.id=? AND s.hash=? AND s.stream=? AND s.seq=? AND s.owner=? AND s.project=? AND s.suppressed=0`,
+      )
+      .get(s.id, s.hash, batch.stream, s.seq, owner, project);
+    if (!raw) throw Error('CANCELLED_BY_DELETION');
+    if (sha256(JSON.stringify([raw.role, raw.text])) !== s.hash)
+      throw Error('SOURCE_HASH_MISMATCH');
+    if (
+      !db
+        .prepare('DELETE FROM digest_jobs WHERE source_id=? AND token=? AND expires>unixepoch()')
+        .run(s.id, batch.token).changes
+    )
+      throw Error('STALE_DIGEST');
+  }
+}
+export function completeBatch(db: Db, batch: DigestBatch, revision: string) {
+  for (const s of batch.items) {
+    db.prepare('INSERT INTO digest_sources VALUES(?,?)').run(s.id, revision);
+    if (
+      !db
+        .prepare(
+          "UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='digest' AND entity_id=? AND seq=? AND consumed_at IS NULL",
+        )
+        .run(batch.stream, s.seq).changes
+    )
+      throw Error('STALE_DIGEST');
+  }
+  db.prepare(
+    'INSERT INTO digest_watermarks(session_id,watermark) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET watermark=excluded.watermark,updated_at=CURRENT_TIMESTAMP WHERE watermark<excluded.watermark',
+  ).run(batch.stream, batch.items.at(-1)!.seq);
+}

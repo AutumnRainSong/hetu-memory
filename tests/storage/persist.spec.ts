@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
-import { runMigrations } from '../../src/storage/migrate.ts';
+import { rollbackTo, runMigrations } from '../../src/storage/migrate.ts';
 import type { PersistMemoryCommand } from '../../src/storage/persist.ts';
 import type { AuthContext } from '../../src/auth/context.ts';
 const a: AuthContext = {
@@ -269,9 +269,13 @@ it('failed stream backs off without stalling another session, and leases survive
   await sp.ingestEvent({ ...first, key: 'two', text: 'two' }, policy, principal);
   await sp.ingestEvent({ ...first, session: 'other', text: 'other' }, policy, principal);
   sp.raw.exec(
-    "CREATE TRIGGER fail_digest BEFORE INSERT ON digest_sources BEGIN SELECT RAISE(ABORT,'private'); END",
+    "CREATE TRIGGER fail_digest BEFORE INSERT ON digest_sources WHEN (SELECT count(*) FROM digest_sources)=1 BEGIN SELECT RAISE(ABORT,'private'); END",
   );
   await expect(sp.digestNext('p', principal)).rejects.toThrow('private');
+  expect(count('digest_sources')).toBe(0);
+  expect(count('nodes')).toBe(0);
+  expect(count('digest_watermarks')).toBe(0);
+  expect(count('digest_jobs')).toBe(2);
   sp.raw.exec('DROP TRIGGER fail_digest; UPDATE digest_jobs SET due=unixepoch()+60');
   expect(sp.raw.prepare('SELECT source_id,last_error FROM digest_jobs').get()).toMatchObject({
     source_id: id,
@@ -285,7 +289,98 @@ it('failed stream backs off without stalling another session, and leases survive
   sp.raw.exec('UPDATE digest_jobs SET expires=0');
   await sp.reconcile();
   expect(await sp.digestNext('p', principal)).toBeTruthy();
-  expect(await sp.digestNext('p', principal)).toBeTruthy();
+  expect(await sp.digestNext('p', principal)).toBeNull();
   expect(count('digest_sources')).toBe(3);
   expect(count('digest_jobs')).toBe(0);
+});
+
+async function appendTurns(n: number) {
+  const ids: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const { id } = await sp.ingestEvent(
+      {
+        project: 'p',
+        session: 'batch',
+        role: i % 2 ? 'assistant' : 'user',
+        key: String(i),
+        text: 'turn' + i,
+      },
+      { quota: 1000, ttlSeconds: 600 },
+      principal,
+    );
+    ids.push(id);
+  }
+  return ids;
+}
+const admin = () => 'admin';
+const inspectTurn = (id: string) => previewSource(sp.raw, 'o', 'p', id, admin);
+it('batches eight ordered turns, then rebuilds below the watermark without replaying later turns', async () => {
+  const ids = await appendTurns(9);
+  const digest = (await sp.digestNext('p', principal))!;
+  const node = await sp.get({ kind: 'revision', revisionId: digest.revisionId }, a);
+  expect(node?.provenance.source_refs).toEqual(ids.slice(0, 8));
+  expect(count('digest_sources')).toBe(8);
+  expect(() => rollbackTo(sp.raw, 14)).toThrow('shared digest');
+  await sp.digestNext('p', principal);
+  expect(count('nodes')).toBe(2);
+  const approval = inspectTurn(ids[0]!);
+  expect(approval.rebuild).toEqual(ids.slice(1, 8));
+  sp.raw.exec("DELETE FROM outbox WHERE kind='digest' AND consumed_at IS NOT NULL");
+  purgeSource(sp.raw, approval, admin);
+  expect(await sp.query({ text: 'turn1' }, a)).toHaveLength(0);
+  const next = (await sp.digestNext('p', principal))!;
+  expect(
+    (await sp.get({ kind: 'revision', revisionId: next.revisionId }, a))?.provenance.source_refs,
+  ).toEqual(ids.slice(1, 8));
+  expect(await sp.query({ text: 'turn0' }, a)).toEqual([]);
+  expect(await sp.query({ text: 'turn1' }, a)).toHaveLength(1);
+  expect(await sp.query({ text: 'turn8' }, a)).toHaveLength(1);
+  expect(sp.raw.prepare('SELECT watermark FROM digest_watermarks').get()?.watermark).toBe(9);
+  expect(await sp.digestNext('p', principal)).toBeNull();
+});
+it('cancels a leased batch if a source is deleted before publication', async () => {
+  const ids = await appendTurns(2);
+  let calls = 0;
+  await expect(
+    sp.digestNext('p', () => {
+      if (++calls === 2) purgeSource(sp.raw, inspectTurn(ids[1]!), admin);
+      return principal();
+    }),
+  ).rejects.toThrow('CANCELLED_BY_DELETION');
+  expect(count('nodes')).toBe(0);
+  expect(count('digest_jobs')).toBe(1);
+  sp.raw.exec('UPDATE digest_jobs SET due=0');
+  await sp.digestNext('p', principal);
+  expect(await sp.query({ text: 'turn1' }, a)).toEqual([]);
+  expect(await sp.query({ text: 'turn0' }, a)).toHaveLength(1);
+});
+it.each(['forgotten', 'collected'])('does not regenerate %s digest content', async (mode) => {
+  const ids = await appendTurns(2);
+  const d = (await sp.digestNext('p', principal))!;
+  const old = inspectTurn(ids[0]!);
+  if (mode === 'forgotten')
+    await sp.forget(
+      d.nodeId,
+      { ...a, capabilities: [...a.capabilities, 'memory:forget'] },
+      { expectedRevision: d.revisionId },
+    );
+  else {
+    sp.raw.exec('UPDATE session_sources SET expires=0 WHERE seq=2');
+    expect(gcRaw(sp.raw)).toBe(1);
+  }
+  expect(() => purgeSource(sp.raw, old, admin)).toThrow('STALE_APPROVAL');
+  const current = inspectTurn(ids[0]!);
+  expect(current.rebuild).toEqual([]);
+  purgeSource(sp.raw, current, admin);
+  expect(await sp.digestNext('p', principal)).toBeNull();
+  expect(count('nodes')).toBe(0);
+});
+it('preserves single-source links through 014 upgrade and validates foreign keys', async () => {
+  const ids = await appendTurns(1);
+  await sp.digestNext('p', principal);
+  rollbackTo(sp.raw, 14);
+  runMigrations(sp.raw);
+  expect(inspectTurn(ids[0]!).revisions).toHaveLength(1);
+  expect(sp.raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  expect(await sp.digestNext('p', principal)).toBeNull();
 });

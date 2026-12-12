@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
 import { BlobStore, ownerKeyFor, sha256 } from '../../src/storage/blob-store.ts';
 import { runMigrations } from '../../src/storage/migrate.ts';
+import { previewSource, purgeSource } from '../../src/storage/source-purge.ts';
 import type { AuthContext } from '../../src/auth/context.ts';
 
 it('standalone workers: distinct audiences, project isolation, revocation and dead-letter recovery', async () => {
@@ -61,12 +62,25 @@ it('standalone workers: distinct audiences, project isolation, revocation and de
         { quota: 500, ttlSeconds: 600 },
         principal,
       );
+    const turn = await sp.ingestEvent(
+      { session: 'one', key: 'reply', role: 'assistant', project: 'p', text: 'ephemeral' },
+      { quota: 500, ttlSeconds: 600 },
+      principal,
+    );
     expect(launch('digest', '--once', 'hetu-stdio').status).toBe(1);
     const r = launch('digest', '--once');
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual({ processed: 1, failed: 0, stuck: 0 });
     expect(JSON.parse(launch('digest', '--once').stdout).processed).toBe(0);
     expect(db.prepare('SELECT project_id FROM nodes').all()).toEqual([{ project_id: 'p' }]);
+    const admin = () => 'admin';
+    const approval = previewSource(db, 'o', 'p', turn.id, admin);
+    expect(approval.rebuild).toHaveLength(1);
+    purgeSource(db, approval, admin);
+    expect(await sp.query({ text: 'private' }, authContext)).toEqual([]);
+    expect(JSON.parse(launch('digest', '--once').stdout).processed).toBe(1);
+    expect(await sp.query({ text: 'private' }, authContext)).toHaveLength(1);
+    expect(await sp.query({ text: 'ephemeral' }, authContext)).toEqual([]);
     db.exec("INSERT INTO token_revocation VALUES('a1',1,4102444800)");
     expect(launch('digest', '--once').status).toBe(1);
     const store = new BlobStore(blobRoot),

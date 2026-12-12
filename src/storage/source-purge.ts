@@ -42,8 +42,19 @@ function inspect(db: Db, owner: string, project: string, id: string) {
   }[];
   if (affected.some((r) => r.owner_id !== owner || r.project_id !== project))
     throw Error('SCOPE_CONFLICT');
-  const impact = sha256(JSON.stringify([owner, project, id, source, affected]));
-  return { source, affected, impact };
+  const peers = db
+    .prepare(
+      `SELECT s.id,s.stream,s.seq,s.hash,s.raw_id,s.suppressed,s.owner,s.project,
+    n.content_state='FULL' AND n.version_state='CURRENT' AND NOT EXISTS(SELECT 1 FROM unavailable WHERE revision_id=d.revision) AS visible
+    FROM digest_sources d JOIN session_sources s USING(id) JOIN nodes n ON n.revision_id=d.revision
+    WHERE d.revision=(SELECT revision FROM digest_sources WHERE id=?) AND s.id<>? ORDER BY s.seq`,
+    )
+    .all(id, id);
+  if (peers.some((p) => p.owner !== owner || p.project !== project || p.stream !== source.stream))
+    throw Error('SCOPE_CONFLICT');
+  const rebuild = peers.filter((p) => p.visible && !p.suppressed && p.raw_id !== null);
+  const impact = sha256(JSON.stringify([owner, project, id, source, affected, peers]));
+  return { source, affected, impact, rebuild };
 }
 export function previewSource(
   db: Db,
@@ -54,13 +65,14 @@ export function previewSource(
 ) {
   const user = authorize(owner, project, 'preview');
   if (!user) throw Error('DENIED');
-  const { impact, affected } = inspect(db, owner, project, id);
+  const { impact, affected, rebuild } = inspect(db, owner, project, id);
   return {
     owner,
     project,
     user,
     source: id,
     impact,
+    rebuild: rebuild.map((p) => p.id),
     revisions: affected.map((r) => r.revision_id),
   };
 }
@@ -73,8 +85,16 @@ export function purgeSource(db: Db, approval: SourceApproval, authorize: Authori
       authorize(owner, project, 'purge', { owner, project, user, source: id, impact }) !== user
     )
       throw Error('DENIED');
-    const { source, affected, impact: current } = inspect(db, owner, project, id);
+    const { source, affected, rebuild, impact: current } = inspect(db, owner, project, id);
     if (impact !== current) throw Error('STALE_APPROVAL');
+    // Detach recoverable peers before the node deletion trigger suppresses all linked sources.
+    for (const peer of rebuild) {
+      db.prepare('DELETE FROM digest_sources WHERE id=?').run(peer.id);
+      db.prepare(
+        `INSERT INTO outbox(kind,entity_id,seq) VALUES('digest',?,?)
+        ON CONFLICT(kind,entity_id,seq) DO UPDATE SET consumed_at=NULL`,
+      ).run(peer.stream, peer.seq);
+    }
     let scheduled = 0;
     for (const nodeId of new Set(affected.map((r) => r.node_id))) {
       db.prepare(

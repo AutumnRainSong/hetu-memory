@@ -34,7 +34,7 @@ it('012 upgrade keeps outstanding jobs, their physical identities and failure co
       },
     ]);
     expect(() => rollbackTo(db, 12)).toThrow('unresolved cleanup');
-    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(14);
+    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(15);
     expect(deadLetters(db)).toHaveLength(1);
     expect(requeueCleanup(db, 2)).toBe(true);
     expect(

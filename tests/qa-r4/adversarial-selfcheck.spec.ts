@@ -66,7 +66,7 @@ describe('R4 · 异常/安全', () => {
 describe('R5 · 全局回归 smoke', () => {
   it('全新库 1..6 + register→claim→pending', () => {
     const v = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[]).map(r => r.version);
-    expect(v).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+    expect(v).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
     db.exec('BEGIN IMMEDIATE');
     registerBlobRef(db, { ownerKey: OK, blobRef: REF, nodeId: 'n', revisionId: 'r', kind: 'main', contentHash: HASH });
     db.prepare('DELETE FROM blob_refs WHERE owner_key=? AND blob_ref=?').run(OK, REF);

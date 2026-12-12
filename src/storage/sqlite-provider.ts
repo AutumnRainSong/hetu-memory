@@ -11,7 +11,16 @@
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
 import { randomUUID } from 'node:crypto';
-import { append, type EventInput, type RawPolicy } from './session.ts';
+import {
+  claimBatch,
+  summarize,
+  verifyBatch,
+  completeBatch,
+  type DigestBatch,
+  append,
+  type EventInput,
+  type RawPolicy,
+} from './session.ts';
 import {
   unit,
   sessionCommand,
@@ -268,7 +277,7 @@ export class SqliteStorageProvider implements StorageTx {
   private async publish(
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
-    event?: { token: string; id: string; stream: string; seq: number; hash: string },
+    event?: DigestBatch,
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
@@ -345,47 +354,12 @@ export class SqliteStorageProvider implements StorageTx {
             throw Error('UNKNOWN_LINEAGE');
         }
         if (event) {
-          const currentSource = this.db
-            .prepare(
-              'SELECT 1 FROM session_sources WHERE id=? AND hash=? AND stream=? AND seq=? AND owner=? AND project=? AND suppressed=0 AND raw_id IS NOT NULL',
-            )
-            .get(
-              event.id,
-              event.hash,
-              event.stream,
-              event.seq,
-              node.scope.owner_id,
-              node.scope.project_id,
-            );
-          if (!currentSource) throw Error('CANCELLED_BY_DELETION');
-          if (
-            !this.db
-              .prepare(
-                'DELETE FROM digest_jobs WHERE source_id=? AND token=? AND expires>unixepoch()',
-              )
-              .run(event.id, event.token).changes
-          )
-            throw Error('STALE_DIGEST');
+          verifyBatch(this.db, event, node.scope.owner_id, node.scope.project_id);
           node.provenance.origin = 'session-digest';
-          node.provenance.source_refs = [event.id];
+          node.provenance.source_refs = event.items.map((s) => s.id);
         }
         this.insertNode(node);
-        if (event) {
-          this.db.prepare('INSERT INTO digest_sources VALUES(?,?)').run(event.id, node.revision_id);
-          this.db
-            .prepare(
-              'INSERT INTO digest_watermarks(session_id,watermark) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET watermark=excluded.watermark,updated_at=CURRENT_TIMESTAMP WHERE watermark<excluded.watermark',
-            )
-            .run(event.stream, event.seq);
-          if (
-            !this.db
-              .prepare(
-                "UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='digest' AND entity_id=? AND seq=? AND consumed_at IS NULL",
-              )
-              .run(event.stream, event.seq).changes
-          )
-            throw Error('STALE_DIGEST');
-        }
+        if (event) completeBatch(this.db, event, node.revision_id);
         if (!event)
           for (const source of new Set(node.provenance.source_refs))
             this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source, node.revision_id);
@@ -591,36 +565,13 @@ export class SqliteStorageProvider implements StorageTx {
       const sample = materialize(sessionCommand(owner, project, 'check'), p.authContext.agentId);
       verify(this.db, () => p, sample.node);
       // A delayed head blocks only its own stream. The write lock covers selection and lease.
-      const source = this.db
-        .prepare(
-          `SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
-        JOIN raw_events r ON r.id=s.raw_id JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
-        LEFT JOIN digest_watermarks w ON w.session_id=s.stream LEFT JOIN digest_jobs j ON j.source_id=s.id
-        WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL
-        AND coalesce(j.due,0)<=unixepoch() AND coalesce(j.expires,0)<=unixepoch()
-        AND s.seq>coalesce(w.watermark,0) AND NOT EXISTS
-        (SELECT 1 FROM session_sources prior WHERE prior.stream=s.stream AND prior.seq>coalesce(w.watermark,0)
-          AND prior.seq<s.seq AND prior.suppressed=0)
-        ORDER BY r.id LIMIT 1`,
-        )
-        .get(owner, project) as
-        | { id: string; stream: string; seq: number; hash: string; role: string; text: string }
-        | undefined;
-      if (!source) return null;
-      this.db
-        .prepare(
-          `INSERT INTO digest_jobs(source_id,token,expires,attempts) VALUES(?,?,unixepoch()+300,1)
-        ON CONFLICT(source_id) DO UPDATE SET token=excluded.token,expires=excluded.expires,attempts=attempts+1`,
-        )
-        .run(source.id, token);
-      return { ...source, token, owner, agent: p.authContext.agentId, jti: p.jti };
+      const batch = claimBatch(this.db, owner, project, token);
+      if (!batch) return null;
+      return { ...batch, owner, agent: p.authContext.agentId, jti: p.jti };
     });
     if (!item) return null;
     try {
-      if (sha256(JSON.stringify([item.role, item.text])) !== item.hash)
-        throw Error('SOURCE_HASH_MISMATCH');
-      const summary =
-        item.role + ' ' + Array.from(item.text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
+      const summary = summarize(item);
       return await this.publish(
         sessionCommand(item.owner, project, summary),
         () => {
@@ -636,9 +587,9 @@ export class SqliteStorageProvider implements StorageTx {
         this.db
           .prepare(
             `UPDATE digest_jobs SET token=NULL,expires=NULL,due=unixepoch()+min(60,1<<min(attempts-1,6)),
-          last_error='DIGEST_FAILED' WHERE source_id=? AND token=?`,
+          last_error='DIGEST_FAILED' WHERE token=?`,
           )
-          .run(item.id, token);
+          .run(token);
       });
       throw error;
     }
