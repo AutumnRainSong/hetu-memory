@@ -1,7 +1,8 @@
 import type { Migration } from '../migrate.ts';
 export const migration: Migration = {
- version:10,name:'visibility-and-lineage',
- up:`
+  version: 10,
+  name: 'visibility-and-lineage',
+  up: `
  CREATE TABLE forgotten_nodes(
  node_id TEXT PRIMARY KEY,
  revision_id TEXT UNIQUE NOT NULL REFERENCES nodes(revision_id) ON DELETE CASCADE,
@@ -27,10 +28,13 @@ export const migration: Migration = {
  SELECT revision_id FROM invalidated UNION SELECT revision_id FROM nodes WHERE content_state='TOMBSTONE'
  OR node_id IN (SELECT node_id FROM forgotten_nodes);
  `,
- down(db){
- for(const table of ['forgotten_nodes','invalidated','blocked_content','derivations']){
- if(db.prepare('SELECT 1 FROM '+table+' LIMIT 1').get())throw Error('MIGRATION_ABORTED: deletion metadata present');
- }
- db.exec('DROP VIEW unavailable; DROP TRIGGER guard_reimport; DROP TABLE blocked_content; DROP TABLE invalidated; DROP TABLE derivations; DROP TABLE forgotten_nodes');
- }
+  down(db) {
+    for (const table of ['forgotten_nodes', 'invalidated', 'blocked_content', 'derivations']) {
+      if (db.prepare('SELECT 1 FROM ' + table + ' LIMIT 1').get())
+        throw Error('MIGRATION_ABORTED: deletion metadata present');
+    }
+    db.exec(
+      'DROP VIEW unavailable; DROP TRIGGER guard_reimport; DROP TABLE blocked_content; DROP TABLE invalidated; DROP TABLE derivations; DROP TABLE forgotten_nodes',
+    );
+  },
 };

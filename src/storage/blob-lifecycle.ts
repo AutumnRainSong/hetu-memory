@@ -28,8 +28,7 @@ export const PURGE_WORKER = 'purge-worker';
 // ───────────────────────── A-2 · 登记引用 ─────────────────────────
 
 export type RegisterRefResult =
-  | { ok: true; inserted: boolean; preexisting: boolean }
-  | { ok: false; error: 'BLOB_BUSY' };
+  { ok: true; inserted: boolean; preexisting: boolean } | { ok: false; error: 'BLOB_BUSY' };
 
 export interface RegisterBlobRefArgs {
   ownerKey: string;
@@ -55,11 +54,9 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
   const existing = db
     .prepare(
       `SELECT state, gen, kind FROM blob_objects
-        WHERE owner_key=? AND blob_ref=?`
+        WHERE owner_key=? AND blob_ref=?`,
     )
-    .get(args.ownerKey, args.blobRef) as
-    | { state: string; gen: number; kind: string }
-    | undefined;
+    .get(args.ownerKey, args.blobRef) as { state: string; gen: number; kind: string } | undefined;
 
   if (existing && existing.state === 'DELETING') return { ok: false, error: 'BLOB_BUSY' };
 
@@ -72,7 +69,7 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
          SET state='ACTIVE', deleted_at=NULL,
              content_hash=excluded.content_hash,
              size_bytes=COALESCE(excluded.size_bytes, blob_objects.size_bytes)
-         WHERE blob_objects.state IN ('ACTIVE','DELETED')`
+         WHERE blob_objects.state IN ('ACTIVE','DELETED')`,
     ).run(args.ownerKey, args.blobRef, args.kind, args.contentHash, args.sizeBytes ?? null);
   } else if (existing.state === 'ACTIVE') {
     // 已 ACTIVE：kind 不符 → fail-closed（同一 (owner,ref) 只能有一种权威 kind）
@@ -92,7 +89,7 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
   const ins = db
     .prepare(
       `INSERT OR IGNORE INTO blob_refs(owner_key, blob_ref, node_id, revision_id, kind, gen)
-       VALUES(?,?,?,?,?,?)`
+       VALUES(?,?,?,?,?,?)`,
     )
     .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind, gen);
   const inserted = Number(ins.changes) === 1;
@@ -102,11 +99,10 @@ export function registerBlobRef(db: Db, args: RegisterBlobRefArgs): RegisterRefR
   const ex = db
     .prepare(
       `SELECT gen, node_id, revision_id, kind FROM blob_refs
-        WHERE owner_key=? AND blob_ref=? AND revision_id=? AND kind=?`
+        WHERE owner_key=? AND blob_ref=? AND revision_id=? AND kind=?`,
     )
     .get(args.ownerKey, args.blobRef, args.revisionId, args.kind) as
-    | { gen: number; node_id: string; revision_id: string; kind: string }
-    | undefined;
+    { gen: number; node_id: string; revision_id: string; kind: string } | undefined;
   const match =
     ex &&
     Number(ex.gen) === gen &&
@@ -128,8 +124,7 @@ export function refCountFor(db: Db, ownerKey: string, blobRef: string): number {
 // ───────────────────── A-3 · 原子删除认领（契约 §4.1） ─────────────────────
 
 export type ClaimResult =
-  | { ok: true; seq: number; claimToken: string }
-  | { ok: false; reason: 'HAS_REFS' | 'NOT_ACTIVE' };
+  { ok: true; seq: number; claimToken: string } | { ok: false; reason: 'HAS_REFS' | 'NOT_ACTIVE' };
 
 export interface ClaimArgs {
   ownerKey: string;
@@ -153,34 +148,32 @@ export interface ClaimArgs {
  */
 export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
   // 若未显式给出 expectedGen，则以对象当前 gen 为准（gen-aware，防止 gen>0 对象被按 gen0 误认领）。
-  const gen = c.expectedGen ?? (() => {
-    const o = db
-      .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
-      .get(c.ownerKey, c.blobRef) as { gen: number } | undefined;
-    return o ? Number(o.gen) : 0;
-  })();
+  const gen =
+    c.expectedGen ??
+    (() => {
+      const o = db
+        .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+        .get(c.ownerKey, c.blobRef) as { gen: number } | undefined;
+      return o ? Number(o.gen) : 0;
+    })();
 
-  const sql =
-    `UPDATE blob_objects SET state='DELETING'
+  const sql = `UPDATE blob_objects SET state='DELETING'
         WHERE owner_key=:owner AND blob_ref=:ref AND state='ACTIVE'
           AND gen=:refgen
           AND NOT EXISTS (
             SELECT 1 FROM blob_refs WHERE owner_key=:owner AND blob_ref=:ref AND gen=:refgen
           )`;
-  const res = db
-    .prepare(sql)
-    .run({ owner: c.ownerKey, ref: c.blobRef, refgen: gen });
+  const res = db.prepare(sql).run({ owner: c.ownerKey, ref: c.blobRef, refgen: gen });
 
   if (Number(res.changes) !== 1) {
     const row = db
       .prepare(
         `SELECT state,
                 (SELECT COUNT(*) FROM blob_refs WHERE owner_key=? AND blob_ref=?) AS refs
-           FROM blob_objects WHERE owner_key=? AND blob_ref=?`
+           FROM blob_objects WHERE owner_key=? AND blob_ref=?`,
       )
       .get(c.ownerKey, c.blobRef, c.ownerKey, c.blobRef) as
-      | { state: string; refs: number }
-      | undefined;
+      { state: string; refs: number } | undefined;
     if (row && Number(row.refs) > 0) return { ok: false, reason: 'HAS_REFS' };
     return { ok: false, reason: 'NOT_ACTIVE' };
   }
@@ -191,7 +184,7 @@ export function claimForDeletion(db: Db, c: ClaimArgs): ClaimResult {
     .prepare(
       `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, gen, status, claim_token,
         claimed_by, claimed_at, created_at, updated_at)
-       VALUES(?,?,?,?, 'pending', NULL, NULL, NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))`
+       VALUES(?,?,?,?, 'pending', NULL, NULL, NULL, strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
     )
     .run(c.ownerKey, c.blobRef, c.kind, gen);
 
@@ -244,7 +237,7 @@ export function planPurge(db: Db, a: PlanPurgeArgs): PurgePlan {
 
   // 1) Ledger 先行（持久化擦除意图；防复活拦截键 content_hash）
   const ledger = db.prepare(
-    `INSERT INTO purge_ledger(node_id, content_hash, operator, reason_category) VALUES(?,?,?,?)`
+    `INSERT INTO purge_ledger(node_id, content_hash, operator, reason_category) VALUES(?,?,?,?)`,
   );
   for (const r of a.revisions) ledger.run(a.nodeId, r.contentHash, a.operator, a.reason);
 
@@ -257,7 +250,7 @@ export function planPurge(db: Db, a: PlanPurgeArgs): PurgePlan {
 
   // 3) 删引用（引用归零；其他 node 的引用不动）
   const delRef = db.prepare(
-    'DELETE FROM blob_refs WHERE owner_key=? AND node_id=? AND revision_id=?'
+    'DELETE FROM blob_refs WHERE owner_key=? AND node_id=? AND revision_id=?',
   );
   for (const r of a.revisions) delRef.run(a.ownerKey, a.nodeId, r.revisionId);
 
@@ -277,7 +270,7 @@ export function planPurge(db: Db, a: PlanPurgeArgs): PurgePlan {
   db.prepare('DELETE FROM edges WHERE type <> ? AND ("from"=? OR "to"=?)').run(
     'supersedes',
     a.nodeId,
-    a.nodeId
+    a.nodeId,
   );
   const delSuper = db.prepare('DELETE FROM edges WHERE type=? AND ("from"=? OR "to"=?)');
   for (const r of a.revisions) delSuper.run('supersedes', r.revisionId, r.revisionId);
@@ -324,7 +317,7 @@ export interface CleanupOptions {
 export async function runCleanup(
   db: Db,
   blobs: WorkerLike,
-  opts: CleanupOptions = {}
+  opts: CleanupOptions = {},
 ): Promise<RunCleanupResult> {
   const limit = opts.limit ?? 25;
   const worker = opts.worker ?? opts.batchKey ?? PURGE_WORKER;
@@ -344,7 +337,7 @@ export async function runCleanup(
            ORDER BY seq
            LIMIT ?
         )
-        RETURNING seq, owner_key, blob_ref, gen, kind`
+        RETURNING seq, owner_key, blob_ref, gen, kind`,
     )
     .all(claimToken, worker, worker, CLEANUP_LEASE, limit) as {
     seq: number;
@@ -363,9 +356,7 @@ export async function runCleanup(
     //    重新创建新 generation（对象复活为 ACTIVE）。A 恢复后若执行，必须不误删新 canonical。
     //    对 gen-aware 任务：仅当对象 ACTIVE 且 gen 与 task.gen 相关……见下。
     const revived = db
-      .prepare(
-        `SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?`
-      )
+      .prepare(`SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?`)
       .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
 
     // 对象已复活为 ACTIVE（新 generation 已合法存在/被重建）：
@@ -381,9 +372,13 @@ export async function runCleanup(
           `UPDATE blob_cleanup_tasks
              SET status='failed', retry_count=retry_count+1, last_error='revived-active-no-exists-capability',
                  updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
         ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-active-no-exists-capability' });
+        result.failed.push({
+          seq: t.seq,
+          ref: t.blob_ref,
+          error: 'revived-active-no-exists-capability',
+        });
         continue;
       }
       let fileExists = true;
@@ -395,8 +390,15 @@ export async function runCleanup(
           `UPDATE blob_cleanup_tasks
              SET status='failed', retry_count=retry_count+1, last_error=?,
                  updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
-        ).run(e instanceof Error ? e.message : String(e), t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
+        ).run(
+          e instanceof Error ? e.message : String(e),
+          t.seq,
+          t.owner_key,
+          t.blob_ref,
+          taskGen,
+          claimToken,
+        );
         result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-check-failed' });
         continue;
       }
@@ -405,7 +407,7 @@ export async function runCleanup(
         db.prepare(
           `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
              updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
         ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
       } else {
         // 文件仍存在且为当前代正在使用 → 不删除、不伪造，置 failed 隔离。
@@ -413,9 +415,13 @@ export async function runCleanup(
           `UPDATE blob_cleanup_tasks
              SET status='failed', retry_count=retry_count+1, last_error='revived-active-current-gen-file-present',
                  updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
         ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-active-current-gen-file-present' });
+        result.failed.push({
+          seq: t.seq,
+          ref: t.blob_ref,
+          error: 'revived-active-current-gen-file-present',
+        });
       }
       continue;
     }
@@ -429,26 +435,34 @@ export async function runCleanup(
 
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
         // Persist the physical identity before rename. Lease takeover changes only claim_token.
-        const fence = "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'";
-        const keys = [t.seq,t.owner_key,t.blob_ref,taskGen,claimToken];
-        const row = db.prepare(`UPDATE blob_cleanup_tasks SET
+        const fence =
+          "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'";
+        const keys = [t.seq, t.owner_key, t.blob_ref, taskGen, claimToken];
+        const row = db
+          .prepare(
+            `UPDATE blob_cleanup_tasks SET
           tombstone_token=CASE WHEN tombstone_state='not_isolated' THEN ? ELSE tombstone_token END,
           tombstone_state=CASE WHEN tombstone_state='not_isolated' THEN 'isolating' ELSE tombstone_state END
-          WHERE ${fence} RETURNING tombstone_token AS token,tombstone_state AS phase`)
-          .get(randomUUID(),...keys) as {token:string;phase:string}|undefined;
+          WHERE ${fence} RETURNING tombstone_token AS token,tombstone_state AS phase`,
+          )
+          .get(randomUUID(), ...keys) as { token: string; phase: string } | undefined;
         if (!row) continue;
-        if (!row.token || !/^[a-zA-Z0-9_-]+$/.test(row.token)) throw Error('invalid tombstone identity');
-        const advance = (from:string,to:string) => db.prepare(
-          `UPDATE blob_cleanup_tasks SET tombstone_state=? WHERE ${fence} AND tombstone_state=? AND tombstone_token=?`
-        ).run(to,...keys,from,row.token).changes === 1;
-        if (row.phase==='isolating') {
-          await blobs.isolateForDelete(genPath,t.seq,row.token);
-          if (!advance('isolating','isolated')) continue;
+        if (!row.token || !/^[a-zA-Z0-9_-]+$/.test(row.token))
+          throw Error('invalid tombstone identity');
+        const advance = (from: string, to: string) =>
+          db
+            .prepare(
+              `UPDATE blob_cleanup_tasks SET tombstone_state=? WHERE ${fence} AND tombstone_state=? AND tombstone_token=?`,
+            )
+            .run(to, ...keys, from, row.token).changes === 1;
+        if (row.phase === 'isolating') {
+          await blobs.isolateForDelete(genPath, t.seq, row.token);
+          if (!advance('isolating', 'isolated')) continue;
         }
         // ENOENT on canonical can mean the previous process already renamed it.
-        if(row.phase!=='removed'){
-          await blobs.unlinkTombstone(genPath,t.seq,row.token);
-          if (!advance('isolated','removed')) continue;
+        if (row.phase !== 'removed') {
+          await blobs.unlinkTombstone(genPath, t.seq, row.token);
+          if (!advance('isolated', 'removed')) continue;
         }
       } else if (blobs.unlinkIfExists) {
         await blobs.unlinkIfExists(genPath);
@@ -457,21 +471,23 @@ export async function runCleanup(
       }
 
       // ── 终态：仅当前代任务（对象仍 DELETING 且 gen=task.gen）才推进对象到 DELETED ──
-      const objDel = db.prepare(
-        `UPDATE blob_objects SET state='DELETED', deleted_at=unixepoch('now')
+      const objDel = db
+        .prepare(
+          `UPDATE blob_objects SET state='DELETED', deleted_at=unixepoch('now')
           WHERE owner_key=? AND blob_ref=? AND gen=? AND state='DELETING'
             AND EXISTS (
               SELECT 1 FROM blob_cleanup_tasks t2
                WHERE t2.seq=? AND t2.owner_key=? AND t2.blob_ref=? AND t2.gen=? 
-                 AND t2.claim_token=? AND t2.status='claimed')`
-      ).run(t.owner_key, t.blob_ref, taskGen, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+                 AND t2.claim_token=? AND t2.status='claimed')`,
+        )
+        .run(t.owner_key, t.blob_ref, taskGen, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
 
       if (Number(objDel.changes) === 1) {
         // 当前代成功 → done/unlinked
         db.prepare(
           `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
              updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
         ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
       } else {
         // 对象行缺失（孤儿任务）或 gen 已推进 / 对象非 DELETING → 相应终态
@@ -483,7 +499,7 @@ export async function runCleanup(
           db.prepare(
             `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
                updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
           ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
         } else if (Number(curObj.gen) !== taskGen || curObj.state !== 'DELETING') {
           // 对象 gen 已推进到新代（或不再是 DELETING）→ 旧代 superseded（不触碰对象行）
@@ -493,14 +509,23 @@ export async function runCleanup(
               WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'
                 AND EXISTS (
                   SELECT 1 FROM blob_objects o
-                   WHERE o.owner_key=? AND o.blob_ref=? AND (o.gen<>? OR o.state<>'DELETING'))`
-          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken, t.owner_key, t.blob_ref, taskGen);
+                   WHERE o.owner_key=? AND o.blob_ref=? AND (o.gen<>? OR o.state<>'DELETING'))`,
+          ).run(
+            t.seq,
+            t.owner_key,
+            t.blob_ref,
+            taskGen,
+            claimToken,
+            t.owner_key,
+            t.blob_ref,
+            taskGen,
+          );
         } else {
           // 对象 DELETING 但 objDel changes=0：幂等保守视为 unlinked
           db.prepare(
             `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
                updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
           ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
         }
       }
@@ -512,7 +537,7 @@ export async function runCleanup(
         `UPDATE blob_cleanup_tasks
             SET status='failed', retry_count=retry_count+1, last_error=?,
                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-          WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`
+          WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
       ).run(msg, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
       result.failed.push({ seq: t.seq, ref: t.blob_ref, error: msg });
     }
@@ -525,7 +550,7 @@ export async function runCleanup(
 export async function requestRunCleanup(
   db: Db,
   blobs: WorkerLike,
-  opts: CleanupOptions = {}
+  opts: CleanupOptions = {},
 ): Promise<RunCleanupResult> {
   return runCleanup(db, blobs, opts);
 }
@@ -547,12 +572,12 @@ export interface ReconcileResult {
 export async function reconcileBlobs(
   db: Db,
   blobs: WorkerLike,
-  opts: CleanupOptions = {}
+  opts: CleanupOptions = {},
 ): Promise<ReconcileResult> {
   const before = db
     .prepare(
       `SELECT COUNT(*) AS c FROM blob_cleanup_tasks
-        WHERE status IN ('pending','claimed','failed')`
+        WHERE status IN ('pending','claimed','failed')`,
     )
     .get() as { c: number };
   const hadPending = Number(before.c) > 0;
@@ -580,25 +605,30 @@ export type RemoveRefResult = { ok: true; removed: boolean } | { ok: false; erro
  *
  * 若调用方已 BEGIN，并入该事务（本函数不开事务）。
  */
-export function removeBlobRef(db: Db, args: {
-  ownerKey: string;
-  blobRef: string;
-  nodeId: string;
-  revisionId: string;
-  kind: 'main' | 'archive';
-  gen?: number;
-}): RemoveRefResult {
+export function removeBlobRef(
+  db: Db,
+  args: {
+    ownerKey: string;
+    blobRef: string;
+    nodeId: string;
+    revisionId: string;
+    kind: 'main' | 'archive';
+    gen?: number;
+  },
+): RemoveRefResult {
   // gen 缺省时解析对象当前 gen（保证按实际新增引用的 gen 精确删除）。
-  const gen = args.gen ?? (() => {
-    const o = db
-      .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
-      .get(args.ownerKey, args.blobRef) as { gen: number } | undefined;
-    return o ? Number(o.gen) : 0;
-  })();
+  const gen =
+    args.gen ??
+    (() => {
+      const o = db
+        .prepare('SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+        .get(args.ownerKey, args.blobRef) as { gen: number } | undefined;
+      return o ? Number(o.gen) : 0;
+    })();
   const res = db
     .prepare(
       `DELETE FROM blob_refs
-        WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=? AND gen=?`
+        WHERE owner_key=? AND blob_ref=? AND node_id=? AND revision_id=? AND kind=? AND gen=?`,
     )
     .run(args.ownerKey, args.blobRef, args.nodeId, args.revisionId, args.kind, gen);
   return { ok: true, removed: Number(res.changes) === 1 };

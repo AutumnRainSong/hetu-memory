@@ -1,7 +1,8 @@
-import type {Migration} from '../migrate.ts';
-export const migration:Migration={
- version:12,name:'sequential-tasks',
- up:`
+import type { Migration } from '../migrate.ts';
+export const migration: Migration = {
+  version: 12,
+  name: 'sequential-tasks',
+  up: `
  CREATE TABLE tasks(
  id TEXT PRIMARY KEY,owner TEXT NOT NULL,project TEXT NOT NULL,request_id TEXT NOT NULL,
  goal TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,fence INTEGER NOT NULL DEFAULT 0,
@@ -25,8 +26,11 @@ export const migration:Migration={
  event TEXT PRIMARY KEY,command TEXT NOT NULL UNIQUE REFERENCES host_commands(id),
  execution TEXT NOT NULL REFERENCES executions(id));
  `,
- down(db){
- if(db.prepare('SELECT 1 FROM tasks LIMIT 1').get())throw Error('MIGRATION_ABORTED: task journal');
- db.exec('DROP TABLE host_inbox; DROP TABLE host_commands; DROP TABLE task_journal; DROP TABLE executions; DROP TABLE tasks');
- }
+  down(db) {
+    if (db.prepare('SELECT 1 FROM tasks LIMIT 1').get())
+      throw Error('MIGRATION_ABORTED: task journal');
+    db.exec(
+      'DROP TABLE host_inbox; DROP TABLE host_commands; DROP TABLE task_journal; DROP TABLE executions; DROP TABLE tasks',
+    );
+  },
 };

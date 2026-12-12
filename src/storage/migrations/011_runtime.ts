@@ -1,7 +1,8 @@
-import type {Migration} from '../migrate.ts';
-export const migration:Migration={
- version:11,name:'session-and-projection',
- up:`
+import type { Migration } from '../migrate.ts';
+export const migration: Migration = {
+  version: 11,
+  name: 'session-and-projection',
+  up: `
  CREATE TABLE session_sources(
  id TEXT PRIMARY KEY,stream TEXT NOT NULL,owner TEXT NOT NULL,project TEXT NOT NULL,
  seq INTEGER NOT NULL,hash TEXT NOT NULL,raw_id INTEGER UNIQUE REFERENCES raw_events(id) ON DELETE SET NULL,
@@ -19,8 +20,11 @@ export const migration:Migration={
  CREATE TRIGGER suppress_digest BEFORE DELETE ON nodes
  BEGIN UPDATE session_sources SET suppressed=1 WHERE id IN(SELECT id FROM digest_sources WHERE revision=OLD.revision_id); END;
  `,
- down(db){
- if(db.prepare('SELECT 1 FROM session_sources LIMIT 1').get())throw Error('MIGRATION_ABORTED: session sources');
- db.exec('DROP TRIGGER suppress_digest; DROP TRIGGER hide_embedding; DROP TRIGGER drop_embedding; DROP TABLE embeddings; DROP TABLE digest_sources; DROP TABLE session_sources');
- }
+  down(db) {
+    if (db.prepare('SELECT 1 FROM session_sources LIMIT 1').get())
+      throw Error('MIGRATION_ABORTED: session sources');
+    db.exec(
+      'DROP TRIGGER suppress_digest; DROP TRIGGER hide_embedding; DROP TRIGGER drop_embedding; DROP TABLE embeddings; DROP TABLE digest_sources; DROP TABLE session_sources',
+    );
+  },
 };

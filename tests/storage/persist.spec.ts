@@ -1,160 +1,262 @@
-import {it,expect,beforeEach,afterEach} from 'vitest';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {SqliteStorageProvider} from '../../src/storage/sqlite-provider.ts';
-import {runMigrations} from '../../src/storage/migrate.ts';
-import type {PersistMemoryCommand} from '../../src/storage/persist.ts';
-import type {AuthContext} from '../../src/auth/context.ts';
-const a:AuthContext={agentId:'a',ownerId:'o',projectIds:['p','q'],capabilities:['memory:write','memory:minimize','memory:revive','memory:purge'],maxSensitivity:'restricted',canReadGlobal:false};
-const principal=()=>({authContext:a,jti:'j',exp:4102444800});
-const cmd=(project='p',content='河图 memory'):PersistMemoryCommand=>({scope:{owner_id:'o',agent_id:null,layer:'project',project_id:project,visibility:'project_agents',shared_with:[]},content,sensitivity:'normal',modality:'text',provenance:{method:'rule',confidence:1,source_refs:[]},relations:[],outboxIntents:[{kind:'index'}]});
-let sp:SqliteStorageProvider,root:string;
-beforeEach(()=>{
- root=mkdtempSync(join(tmpdir(),'hetu-'));
- sp=new SqliteStorageProvider({blobRoot:root});
- runMigrations(sp.raw);
- sp.raw.exec("INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p'),('a','q')");
+import { it, expect, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
+import { runMigrations } from '../../src/storage/migrate.ts';
+import type { PersistMemoryCommand } from '../../src/storage/persist.ts';
+import type { AuthContext } from '../../src/auth/context.ts';
+const a: AuthContext = {
+  agentId: 'a',
+  ownerId: 'o',
+  projectIds: ['p', 'q'],
+  capabilities: ['memory:write', 'memory:minimize', 'memory:revive', 'memory:purge'],
+  maxSensitivity: 'restricted',
+  canReadGlobal: false,
+};
+const principal = () => ({ authContext: a, jti: 'j', exp: 4102444800 });
+const cmd = (project = 'p', content = '河图 memory'): PersistMemoryCommand => ({
+  scope: {
+    owner_id: 'o',
+    agent_id: null,
+    layer: 'project',
+    project_id: project,
+    visibility: 'project_agents',
+    shared_with: [],
+  },
+  content,
+  sensitivity: 'normal',
+  modality: 'text',
+  provenance: { method: 'rule', confidence: 1, source_refs: [] },
+  relations: [],
+  outboxIntents: [{ kind: 'index' }],
 });
-afterEach(()=>{sp.close();rmSync(root,{recursive:true,force:true})});
-const count=(name:string)=>sp.raw.prepare('SELECT COUNT(*) AS n FROM '+name).get()?.n;
-it('同项目去重，跨项目隔离，BM25 按可见域计分',async()=>{
- await sp.persistMemory(cmd(),principal);
- await sp.persistMemory(cmd(),principal);
- await sp.persistMemory(cmd('q'),principal);
- expect(count('blob_objects')).toBe(2);
- expect(count('blob_refs')).toBe(3);
- expect(count('outbox')).toBe(3);
- const auth={...a,projectIds:['p']};
- const hits=await sp.query({text:'MEMORY'},auth);
- expect(hits).toHaveLength(2);
- expect(hits[0].score).toBeGreaterThan(0);
- expect(await sp.query({text:'memory MEMORY'},auth)).toEqual(hits);
- expect(await sp.query({text:'河图'},auth)).toHaveLength(2);
+let sp: SqliteStorageProvider, root: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'hetu-'));
+  sp = new SqliteStorageProvider({ blobRoot: root });
+  runMigrations(sp.raw);
+  sp.raw.exec(
+    "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p'),('a','q')",
+  );
 });
-it.each(["DELETE FROM agent_membership","UPDATE agent_state SET disabled=1","INSERT INTO token_revocation VALUES('j',1,4102444800)"])('T2 权限变化 %s 不发布',async sql=>{
- let calls=0;
- await expect(sp.persistMemory(cmd(),()=>{
- if(++calls===2)sp.raw.exec(sql);
- return principal();
- })).rejects.toThrow('PERMISSION_DENIED');
- for(const table of ['nodes','search_terms','outbox','blob_refs'])expect(count(table)).toBe(0);
- expect(count('blob_cleanup_tasks')).toBe(1);
+afterEach(() => {
+  sp.close();
+  rmSync(root, { recursive: true, force: true });
 });
-it('索引失败时事务回滚，保留其他节点已有引用',async()=>{
- await sp.persistMemory(cmd(),principal);
- sp.raw.exec("CREATE TRIGGER fail BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'index failed'); END");
- await expect(sp.persistMemory(cmd(),principal)).rejects.toThrow('index failed');
- for(const table of ['nodes','outbox','blob_refs'])expect(count(table)).toBe(1);
- expect(count('blob_cleanup_tasks')).toBe(0);
+const count = (name: string) => sp.raw.prepare('SELECT COUNT(*) AS n FROM ' + name).get()?.n;
+it('同项目去重，跨项目隔离，BM25 按可见域计分', async () => {
+  await sp.persistMemory(cmd(), principal);
+  await sp.persistMemory(cmd(), principal);
+  await sp.persistMemory(cmd('q'), principal);
+  expect(count('blob_objects')).toBe(2);
+  expect(count('blob_refs')).toBe(3);
+  expect(count('outbox')).toBe(3);
+  const auth = { ...a, projectIds: ['p'] };
+  const hits = await sp.query({ text: 'MEMORY' }, auth);
+  expect(hits).toHaveLength(2);
+  expect(hits[0].score).toBeGreaterThan(0);
+  expect(await sp.query({ text: 'memory MEMORY' }, auth)).toEqual(hits);
+  expect(await sp.query({ text: '河图' }, auth)).toHaveLength(2);
 });
-it('精简移除正文索引，恢复重建，清除级联删除',async()=>{
- const {nodeId,revisionId}=await sp.persistMemory(cmd(),principal);
- const cas={expectedRevision:revisionId};
- expect(await sp.minimize(nodeId,a,cas)).toMatchObject({ok:true});
- expect(await sp.query({text:'memory'},a)).toEqual([]);
- expect(await sp.revive(revisionId,a,cas)).toMatchObject({ok:true});
- expect(await sp.query({text:'memory'},a)).toHaveLength(1);
- expect(await sp.purge(nodeId,a,'user',cas)).toMatchObject({ok:true});
- expect(count('search_terms')).toBe(0);
+it.each([
+  'DELETE FROM agent_membership',
+  'UPDATE agent_state SET disabled=1',
+  "INSERT INTO token_revocation VALUES('j',1,4102444800)",
+])('T2 权限变化 %s 不发布', async (sql) => {
+  let calls = 0;
+  await expect(
+    sp.persistMemory(cmd(), () => {
+      if (++calls === 2) sp.raw.exec(sql);
+      return principal();
+    }),
+  ).rejects.toThrow('PERMISSION_DENIED');
+  for (const table of ['nodes', 'search_terms', 'outbox', 'blob_refs'])
+    expect(count(table)).toBe(0);
+  expect(count('blob_cleanup_tasks')).toBe(1);
 });
-const owner:AuthContext={...a,capabilities:[...a.capabilities,'memory:forget']};
-it('Forget 隐藏历史及派生链，独立恢复权限，旧派生不会复活',async()=>{
- const src=await sp.persistMemory(cmd(),principal);
- const child=cmd('p','summary');child.provenance.source_refs=[src.revisionId];
- child.relations=[{type:'link',to:src.nodeId,weight:1}];
- const derived=await sp.persistMemory(child,principal);
- const b={maxNodes:5,maxEdges:4,maxFanOut:3,maxTimeMs:500};
- expect((await sp.graphTraverse({kind:'node',nodeId:derived.nodeId},b,a)).nodes).toHaveLength(2);
- const cas={expectedRevision:src.revisionId};
- expect((await sp.forget(src.nodeId,a,cas)).ok).toBe(false);
- expect((await sp.forget(src.nodeId,owner,cas)).ok).toBe(true);
- expect(await sp.query({},a)).toEqual([]);
- expect(await sp.get({kind:'revision',revisionId:src.revisionId},a,{includeArchived:true})).toBeNull();
- expect((await sp.graphTraverse({kind:'node',nodeId:derived.nodeId},b,a)).nodes).toEqual([]);
- expect((await sp.unforget(src.nodeId,{...a,capabilities:['memory:forget']},cas)).ok).toBe(false);
- expect((await sp.unforget(src.nodeId,a,cas)).ok).toBe(true);
- expect((await sp.query({text:"memory"},a)).length).toBe(1);
- expect((await sp.query({},a)).map(h=>h.node_id)).toEqual([src.nodeId]);
+it('索引失败时事务回滚，保留其他节点已有引用', async () => {
+  await sp.persistMemory(cmd(), principal);
+  sp.raw.exec(
+    "CREATE TRIGGER fail BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'index failed'); END",
+  );
+  await expect(sp.persistMemory(cmd(), principal)).rejects.toThrow('index failed');
+  for (const table of ['nodes', 'outbox', 'blob_refs']) expect(count(table)).toBe(1);
+  expect(count('blob_cleanup_tasks')).toBe(0);
 });
-it('Forget 后 Purge 清除归档，拒绝同项目重放，其他项目仍可写',async()=>{
- const src=await sp.persistMemory(cmd(),principal);
- const cas={expectedRevision:src.revisionId};
- expect((await sp.minimize(src.nodeId,a,cas)).ok).toBe(true);
- expect((await sp.forget(src.nodeId,owner,cas)).ok).toBe(true);
- expect((await sp.purge(src.nodeId,a,'user',cas)).ok).toBe(true);
- expect(sp.raw.prepare("SELECT COUNT(*) n FROM blob_objects WHERE state='DELETED'").get()?.n).toBe(2);
- await expect(sp.persistMemory(cmd(),principal)).rejects.toThrow('MARKER_CONFLICT');
- expect((await sp.persistMemory(cmd('q'),principal)).nodeId).toBeTruthy();
+it('精简移除正文索引，恢复重建，清除级联删除', async () => {
+  const { nodeId, revisionId } = await sp.persistMemory(cmd(), principal);
+  const cas = { expectedRevision: revisionId };
+  expect(await sp.minimize(nodeId, a, cas)).toMatchObject({ ok: true });
+  expect(await sp.query({ text: 'memory' }, a)).toEqual([]);
+  expect(await sp.revive(revisionId, a, cas)).toMatchObject({ ok: true });
+  expect(await sp.query({ text: 'memory' }, a)).toHaveLength(1);
+  expect(await sp.purge(nodeId, a, 'user', cas)).toMatchObject({ ok: true });
+  expect(count('search_terms')).toBe(0);
 });
-import {gcRaw} from '../../src/storage/session.ts';
-import {createStorage} from '../../src/storage/factory.ts';
-it('RAW 事件去重、背压、摘要水位、故障回滚和 GC',async()=>{
- const event={project:'p',session:'s',role:'user' as const,key:'1',text:'12345678'};
- const policy={quota:10,ttlSeconds:60};
- expect(await sp.ingestEvent(event,policy,principal)).toMatchObject({pressure:'high'});
- expect(await sp.ingestEvent(event,policy,principal)).toMatchObject({duplicate:true});
- await expect(sp.ingestEvent({...event,text:'change'},policy,principal)).rejects.toThrow('EVENT_CONFLICT');
- await expect(sp.ingestEvent({...event,key:'2'},policy,principal)).rejects.toThrow('WRITE_PAUSED');
- sp.raw.exec('UPDATE session_sources SET expires=0');
- expect(gcRaw(sp.raw)).toBe(0);
- sp.raw.exec("CREATE TRIGGER nope BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'broken'); END");
- await expect(sp.digestNext('p',principal)).rejects.toThrow('broken');
- expect(count('digest_watermarks')).toBe(0);
- expect(count('digest_sources')).toBe(0);
- sp.raw.exec('DROP TRIGGER nope');
- await sp.reconcile();
- const digest=await sp.digestNext('p',principal);
- expect(digest).toBeTruthy();
- expect(await sp.digestNext('p',principal)).toBeNull();
- expect(gcRaw(sp.raw)).toBe(1);
- expect((await sp.query({text:'12345678'},a))).toHaveLength(1);
- expect((await sp.query({text:'12345678'},{...a,maxSensitivity:'normal'}))).toEqual([]);
+const owner: AuthContext = { ...a, capabilities: [...a.capabilities, 'memory:forget'] };
+it('Forget 隐藏历史及派生链，独立恢复权限，旧派生不会复活', async () => {
+  const src = await sp.persistMemory(cmd(), principal);
+  const child = cmd('p', 'summary');
+  child.provenance.source_refs = [src.revisionId];
+  child.relations = [{ type: 'link', to: src.nodeId, weight: 1 }];
+  const derived = await sp.persistMemory(child, principal);
+  const b = { maxNodes: 5, maxEdges: 4, maxFanOut: 3, maxTimeMs: 500 };
+  expect(
+    (await sp.graphTraverse({ kind: 'node', nodeId: derived.nodeId }, b, a)).nodes,
+  ).toHaveLength(2);
+  const cas = { expectedRevision: src.revisionId };
+  expect((await sp.forget(src.nodeId, a, cas)).ok).toBe(false);
+  expect((await sp.forget(src.nodeId, owner, cas)).ok).toBe(true);
+  expect(await sp.query({}, a)).toEqual([]);
+  expect(
+    await sp.get({ kind: 'revision', revisionId: src.revisionId }, a, { includeArchived: true }),
+  ).toBeNull();
+  expect((await sp.graphTraverse({ kind: 'node', nodeId: derived.nodeId }, b, a)).nodes).toEqual(
+    [],
+  );
+  expect((await sp.unforget(src.nodeId, { ...a, capabilities: ['memory:forget'] }, cas)).ok).toBe(
+    false,
+  );
+  expect((await sp.unforget(src.nodeId, a, cas)).ok).toBe(true);
+  expect((await sp.query({ text: 'memory' }, a)).length).toBe(1);
+  expect((await sp.query({}, a)).map((h) => h.node_id)).toEqual([src.nodeId]);
 });
-it('向量召回应用权限和失效过滤，旧 Worker 无法回填',async()=>{
- const src=await sp.persistMemory(cmd(),principal);
- const v=new Float32Array([3,4]);
- await sp.indexVector(src.revisionId,v,a);
- expect((await sp.vectorSearch(v,1,a))[0].score).toBeCloseTo(1);
- expect(await sp.vectorSearch(v,1,{...a,projectIds:[]})).toEqual([]);
- await sp.forget(src.nodeId,owner,{expectedRevision:src.revisionId});
- expect(count('embeddings')).toBe(0);
- await expect(sp.indexVector(src.revisionId,v,a)).rejects.toThrow('CANCELLED_BY_DELETION');
+it('Forget 后 Purge 清除归档，拒绝同项目重放，其他项目仍可写', async () => {
+  const src = await sp.persistMemory(cmd(), principal);
+  const cas = { expectedRevision: src.revisionId };
+  expect((await sp.minimize(src.nodeId, a, cas)).ok).toBe(true);
+  expect((await sp.forget(src.nodeId, owner, cas)).ok).toBe(true);
+  expect((await sp.purge(src.nodeId, a, 'user', cas)).ok).toBe(true);
+  expect(sp.raw.prepare("SELECT COUNT(*) n FROM blob_objects WHERE state='DELETED'").get()?.n).toBe(
+    2,
+  );
+  await expect(sp.persistMemory(cmd(), principal)).rejects.toThrow('MARKER_CONFLICT');
+  expect((await sp.persistMemory(cmd('q'), principal)).nodeId).toBeTruthy();
 });
-it('service.put 拒绝跨项目借用文件',async()=>{
- const src=await sp.persistMemory(cmd(),principal);
- const n=(await sp.get({kind:'node',nodeId:src.nodeId},a))!;
- n.scope.project_id='q';
- expect(await createStorage(sp).service.put(n,[],[],a)).toMatchObject({ok:false,error:'PERMISSION_DENIED'});
+import { gcRaw } from '../../src/storage/session.ts';
+import { createStorage } from '../../src/storage/factory.ts';
+it('RAW 事件去重、背压、摘要水位、故障回滚和 GC', async () => {
+  const event = { project: 'p', session: 's', role: 'user' as const, key: '1', text: '12345678' };
+  const policy = { quota: 10, ttlSeconds: 60 };
+  expect(await sp.ingestEvent(event, policy, principal)).toMatchObject({ pressure: 'high' });
+  expect(await sp.ingestEvent(event, policy, principal)).toMatchObject({ duplicate: true });
+  await expect(sp.ingestEvent({ ...event, text: 'change' }, policy, principal)).rejects.toThrow(
+    'EVENT_CONFLICT',
+  );
+  await expect(sp.ingestEvent({ ...event, key: '2' }, policy, principal)).rejects.toThrow(
+    'WRITE_PAUSED',
+  );
+  sp.raw.exec('UPDATE session_sources SET expires=0');
+  expect(gcRaw(sp.raw)).toBe(0);
+  sp.raw.exec(
+    "CREATE TRIGGER nope BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'broken'); END",
+  );
+  await expect(sp.digestNext('p', principal)).rejects.toThrow('broken');
+  expect(count('digest_watermarks')).toBe(0);
+  expect(count('digest_sources')).toBe(0);
+  sp.raw.exec('DROP TRIGGER nope');
+  await sp.reconcile();
+  const digest = await sp.digestNext('p', principal);
+  expect(digest).toBeTruthy();
+  expect(await sp.digestNext('p', principal)).toBeNull();
+  expect(gcRaw(sp.raw)).toBe(1);
+  expect(await sp.query({ text: '12345678' }, a)).toHaveLength(1);
+  expect(await sp.query({ text: '12345678' }, { ...a, maxSensitivity: 'normal' })).toEqual([]);
 });
-import {TaskBoard,type TaskActor} from '../../src/coordination/tasks.ts';
-it('交接、重复回执、旧执行者隔离、独立验收、来源失效',async()=>{
- const src=await sp.persistMemory(cmd(),principal);
- const cp=await sp.persistMemory(cmd('p','checkpoint'),principal);
- sp.raw.exec("INSERT INTO agent_state(agent_id,owner_id) VALUES('b','o');INSERT INTO agent_membership VALUES('b','p')");
- const actor:TaskActor={auth:a,instance:'A1',grants:['create','assign','dispatch','read','execute','accept','host']};
- const board=new TaskBoard(sp.raw,'o','p',()=>actor);
- const other=new TaskBoard(sp.raw,'o','p',()=>({...actor,auth:{...a,agentId:'b'},instance:'B1'}));
- const t=board.create('req',src.revisionId);
- expect(board.create('req',src.revisionId).id).toBe(t.id);
- board.assign(t.id,1,'a');
- const first=board.dispatch(t.id)!;
- expect(board.dispatch(t.id)).toBeUndefined();
- expect(board.snapshot(t.id).state).toBe('READY');
- const e=board.started(first.id,'ack1');
- expect(board.started(first.id,'ack1')).toEqual(e);
- const c=board.checkpoint(t.id,3,e.id,e.fence,cp.revisionId);
- board.assign(t.id,c.revision,'b');
- const second=board.dispatch(t.id)!;
- const next=other.started(second.id,'ack2');
- expect(other.snapshot(t.id).checkpoint).toBe(cp.revisionId);
- expect(()=>board.checkpoint(t.id,6,e.id,e.fence,cp.revisionId)).toThrow('STALE_EXECUTION_FENCE');
- const submitted=other.checkpoint(t.id,6,next.id,next.fence,cp.revisionId,true);
- expect(()=>other.finish(t.id,submitted.revision,'accept')).toThrow('INVALID_APPROVAL');
- board.finish(t.id,submitted.revision,'accept');
- expect(board.snapshot(t.id).state).toBe('COMPLETED');
- expect(count('task_journal')).toBe(8);
- expect(count('executions')).toBe(2);
- await sp.forget(cp.nodeId,owner,{expectedRevision:cp.revisionId});
- expect(()=>other.snapshot(t.id)).toThrow('CONTENT_UNAVAILABLE');
+it('向量召回应用权限和失效过滤，旧 Worker 无法回填', async () => {
+  const src = await sp.persistMemory(cmd(), principal);
+  const v = new Float32Array([3, 4]);
+  await sp.indexVector(src.revisionId, v, a);
+  expect((await sp.vectorSearch(v, 1, a))[0].score).toBeCloseTo(1);
+  expect(await sp.vectorSearch(v, 1, { ...a, projectIds: [] })).toEqual([]);
+  await sp.forget(src.nodeId, owner, { expectedRevision: src.revisionId });
+  expect(count('embeddings')).toBe(0);
+  await expect(sp.indexVector(src.revisionId, v, a)).rejects.toThrow('CANCELLED_BY_DELETION');
+});
+it('service.put 拒绝跨项目借用文件', async () => {
+  const src = await sp.persistMemory(cmd(), principal);
+  const n = (await sp.get({ kind: 'node', nodeId: src.nodeId }, a))!;
+  n.scope.project_id = 'q';
+  expect(await createStorage(sp).service.put(n, [], [], a)).toMatchObject({
+    ok: false,
+    error: 'PERMISSION_DENIED',
+  });
+});
+import { TaskBoard, type TaskActor } from '../../src/coordination/tasks.ts';
+it('交接、重复回执、旧执行者隔离、独立验收、来源失效', async () => {
+  const src = await sp.persistMemory(cmd(), principal);
+  const cp = await sp.persistMemory(cmd('p', 'checkpoint'), principal);
+  sp.raw.exec(
+    "INSERT INTO agent_state(agent_id,owner_id) VALUES('b','o');INSERT INTO agent_membership VALUES('b','p')",
+  );
+  const actor: TaskActor = {
+    auth: a,
+    instance: 'A1',
+    grants: ['create', 'assign', 'dispatch', 'read', 'execute', 'accept', 'host'],
+  };
+  const board = new TaskBoard(sp.raw, 'o', 'p', () => actor);
+  const other = new TaskBoard(sp.raw, 'o', 'p', () => ({
+    ...actor,
+    auth: { ...a, agentId: 'b' },
+    instance: 'B1',
+  }));
+  const t = board.create('req', src.revisionId);
+  expect(board.create('req', src.revisionId).id).toBe(t.id);
+  board.assign(t.id, 1, 'a');
+  const first = board.dispatch(t.id)!;
+  expect(board.dispatch(t.id)).toBeUndefined();
+  expect(board.snapshot(t.id).state).toBe('READY');
+  const e = board.started(first.id, 'ack1');
+  expect(board.started(first.id, 'ack1')).toEqual(e);
+  const c = board.checkpoint(t.id, 3, e.id, e.fence, cp.revisionId);
+  board.assign(t.id, c.revision, 'b');
+  const second = board.dispatch(t.id)!;
+  const next = other.started(second.id, 'ack2');
+  expect(other.snapshot(t.id).checkpoint).toBe(cp.revisionId);
+  expect(() => board.checkpoint(t.id, 6, e.id, e.fence, cp.revisionId)).toThrow(
+    'STALE_EXECUTION_FENCE',
+  );
+  const submitted = other.checkpoint(t.id, 6, next.id, next.fence, cp.revisionId, true);
+  expect(() => other.finish(t.id, submitted.revision, 'accept')).toThrow('INVALID_APPROVAL');
+  board.finish(t.id, submitted.revision, 'accept');
+  expect(board.snapshot(t.id).state).toBe('COMPLETED');
+  expect(count('task_journal')).toBe(8);
+  expect(count('executions')).toBe(2);
+  await sp.forget(cp.nodeId, owner, { expectedRevision: cp.revisionId });
+  expect(() => other.snapshot(t.id)).toThrow('CONTENT_UNAVAILABLE');
+});
+import { previewSource, purgeSource } from '../../src/storage/source-purge.ts';
+it('来源审批绑定影响范围，拒绝过期批准，保留同会话无关事件', async () => {
+  const event = { project: 'p', session: 's', role: 'user' as const, key: '1', text: 'first' };
+  const policy = { quota: 100, ttlSeconds: 60 };
+  const { id } = await sp.ingestEvent(event, policy, principal);
+  await sp.ingestEvent({ ...event, key: '2', text: 'next' }, policy, principal);
+  const digest = (await sp.digestNext('p', principal))!;
+  const admin = () => 'admin';
+  const preview = () => previewSource(sp.raw, 'o', 'p', id, admin);
+  const old = preview();
+  const d = cmd('p', 'derived');
+  d.sensitivity = 'restricted';
+  d.provenance.source_refs = [digest.revisionId];
+  await sp.persistMemory(d, principal);
+  expect(() => purgeSource(sp.raw, old, admin)).toThrow('STALE_APPROVAL');
+  const approved = preview();
+  expect(() => purgeSource(sp.raw, approved, () => '')).toThrow('DENIED');
+  expect(purgeSource(sp.raw, approved, admin).revisions).toBe(2);
+  expect(count('raw_events')).toBe(1);
+  expect(count('nodes')).toBe(0);
+  expect(await sp.digestNext('p', principal)).toBeTruthy();
+  await expect(sp.ingestEvent(event, policy, principal)).rejects.toThrow('EVENT_CONFLICT');
+});
+import { hybridRecall } from '../../src/storage/fusion.ts';
+it('融合双路召回、去重、项目授权和 top K', async () => {
+  const x = await sp.persistMemory(cmd(), principal);
+  const y = await sp.persistMemory(cmd('p', 'other'), principal);
+  const v = new Float32Array([0, 1]);
+  await sp.indexVector(x.revisionId, new Float32Array([1, 0]), a);
+  await sp.indexVector(y.revisionId, v, a);
+  const hits = await hybridRecall(sp, a, 'memory', v, 1);
+  expect(hits.map((h) => h.revision_id)).toEqual([x.revisionId]);
+  expect(await hybridRecall(sp, { ...a, projectIds: ['q'] }, 'memory', v)).toEqual([]);
 });

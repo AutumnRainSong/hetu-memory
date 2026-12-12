@@ -1,7 +1,8 @@
 import type { Migration } from '../migrate.ts';
 export const migration: Migration = {
- version:7, name:'identity',
- up:`CREATE TABLE agent_state (
+  version: 7,
+  name: 'identity',
+  up: `CREATE TABLE agent_state (
   agent_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL,
   disabled INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')));
@@ -15,6 +16,11 @@ CREATE TABLE token_revocation (
 CREATE INDEX idx_token_revocation_exp ON token_revocation(exp);
 
 `,
- down(db){if(db.prepare('SELECT 1 FROM agent_state UNION ALL SELECT 1 FROM token_revocation LIMIT 1').get()) throw Error('MIGRATION_ABORTED: authoritative identity data');
-db.exec('DROP TABLE agent_membership; DROP TABLE agent_state; DROP TABLE token_revocation');}
+  down(db) {
+    if (
+      db.prepare('SELECT 1 FROM agent_state UNION ALL SELECT 1 FROM token_revocation LIMIT 1').get()
+    )
+      throw Error('MIGRATION_ABORTED: authoritative identity data');
+    db.exec('DROP TABLE agent_membership; DROP TABLE agent_state; DROP TABLE token_revocation');
+  },
 };

@@ -34,15 +34,15 @@ afterEach(() => {
 function seedDeleting(ref: string, status = 'claimed', worker = PURGE_WORKER): number {
   db.prepare(
     `INSERT INTO blob_objects(owner_key, blob_ref, kind, state, content_hash)
-     VALUES(?,?,'main','DELETING',?)`
+     VALUES(?,?,'main','DELETING',?)`,
   ).run(OK, ref, HASH);
   return Number(
     db
       .prepare(
         `INSERT INTO blob_cleanup_tasks(owner_key, blob_ref, kind, status, claimed_by, claimed_at)
-         VALUES(?,?,'main',?,?, unixepoch('now'))`
+         VALUES(?,?,'main',?,?, unixepoch('now'))`,
       )
-      .run(OK, ref, status, worker).lastInsertRowid
+      .run(OK, ref, status, worker).lastInsertRowid,
   );
 }
 
@@ -143,7 +143,7 @@ describe('A-5 · runCleanup 阶段二', () => {
     await blobs.write(ref, CONTENT);
     seedDeleting(ref, 'claimed', 'crashed-worker');
     db.prepare(
-      `UPDATE blob_cleanup_tasks SET claimed_at=unixepoch('now')-600 WHERE blob_ref=?`
+      `UPDATE blob_cleanup_tasks SET claimed_at=unixepoch('now')-600 WHERE blob_ref=?`,
     ).run(ref);
     const res = await runCleanup(db, blobs, { limit: 10 });
     expect(res.attempted).toBe(1);
@@ -175,33 +175,45 @@ describe('A-5 · runCleanup 阶段二', () => {
   });
 });
 
-it.each(['isolating','isolated'])('接管 %s 任务时续删已重命名文件',async phase=>{
- const ref=BlobStore.mainRefFor(OWNER,HASH);
- await blobs.write(ref,CONTENT);
- const seq=seedDeleting(ref);
- db.prepare("UPDATE blob_cleanup_tasks SET tombstone_state=?,tombstone_token='stable',claim_token='old',claimed_at=0").run(phase);
- await blobs.isolateForDelete(ref,seq,'stable');
- expect((await runCleanup(db,blobs,{worker:'replacement'})).removed).toBe(1);
- expect(existsSync(join(root,ref+'.del-'+seq+'-stable'))).toBe(false);
- expect(db.prepare("SELECT status,tombstone_state,tombstone_token FROM blob_cleanup_tasks").get()).toMatchObject({status:'done',tombstone_state:'removed',tombstone_token:'stable'});
+it.each(['isolating', 'isolated'])('接管 %s 任务时续删已重命名文件', async (phase) => {
+  const ref = BlobStore.mainRefFor(OWNER, HASH);
+  await blobs.write(ref, CONTENT);
+  const seq = seedDeleting(ref);
+  db.prepare(
+    "UPDATE blob_cleanup_tasks SET tombstone_state=?,tombstone_token='stable',claim_token='old',claimed_at=0",
+  ).run(phase);
+  await blobs.isolateForDelete(ref, seq, 'stable');
+  expect((await runCleanup(db, blobs, { worker: 'replacement' })).removed).toBe(1);
+  expect(existsSync(join(root, ref + '.del-' + seq + '-stable'))).toBe(false);
+  expect(
+    db.prepare('SELECT status,tombstone_state,tombstone_token FROM blob_cleanup_tasks').get(),
+  ).toMatchObject({ status: 'done', tombstone_state: 'removed', tombstone_token: 'stable' });
 });
 
-it('同名 worker 不抢有效租约',async()=>{
- const ref=BlobStore.mainRefFor(OWNER,HASH);
- seedDeleting(ref);
- db.exec("UPDATE blob_cleanup_tasks SET claim_token='live'");
- expect((await runCleanup(db,blobs)).attempted).toBe(0);
+it('同名 worker 不抢有效租约', async () => {
+  const ref = BlobStore.mainRefFor(OWNER, HASH);
+  seedDeleting(ref);
+  db.exec("UPDATE blob_cleanup_tasks SET claim_token='live'");
+  expect((await runCleanup(db, blobs)).attempted).toBe(0);
 });
 
-it('隔离后 unlink 失败，换 worker 重试沿用物理身份',async()=>{
- const ref=BlobStore.mainRefFor(OWNER,HASH);
- await blobs.write(ref,CONTENT);
- const seq=seedDeleting(ref);
- const broken={remove:blobs.remove.bind(blobs),isolateForDelete:blobs.isolateForDelete.bind(blobs),async unlinkTombstone():Promise<never>{throw Error('EIO')}};
- expect((await runCleanup(db,broken)).failed).toHaveLength(1);
- const row=db.prepare('SELECT tombstone_token FROM blob_cleanup_tasks').get() as {tombstone_token:string};
- const file=join(root,ref+'.del-'+seq+'-'+row.tombstone_token);
- expect(existsSync(file)).toBe(true);
- expect((await runCleanup(db,blobs,{worker:'B'})).removed).toBe(1);
- expect(existsSync(file)).toBe(false);
+it('隔离后 unlink 失败，换 worker 重试沿用物理身份', async () => {
+  const ref = BlobStore.mainRefFor(OWNER, HASH);
+  await blobs.write(ref, CONTENT);
+  const seq = seedDeleting(ref);
+  const broken = {
+    remove: blobs.remove.bind(blobs),
+    isolateForDelete: blobs.isolateForDelete.bind(blobs),
+    async unlinkTombstone(): Promise<never> {
+      throw Error('EIO');
+    },
+  };
+  expect((await runCleanup(db, broken)).failed).toHaveLength(1);
+  const row = db.prepare('SELECT tombstone_token FROM blob_cleanup_tasks').get() as {
+    tombstone_token: string;
+  };
+  const file = join(root, ref + '.del-' + seq + '-' + row.tombstone_token);
+  expect(existsSync(file)).toBe(true);
+  expect((await runCleanup(db, blobs, { worker: 'B' })).removed).toBe(1);
+  expect(existsSync(file)).toBe(false);
 });

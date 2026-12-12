@@ -10,13 +10,42 @@
  *  - Minimize / Revive 走真实 Blob 读写（BlobStore）+ 路径逃逸防护
  *  - reconcile 清理节点 / 两类边 / sensitivity_overlay / Outbox 残留
  */
-import {append,type EventInput,type RawPolicy} from './session.ts';
-import {unit,sessionCommand,mainPath,verify, materialize, tokens, indexText, type ResolvePrincipal,type PersistMemoryCommand} from './persist.ts';
+import { append, type EventInput, type RawPolicy } from './session.ts';
+import {
+  unit,
+  sessionCommand,
+  mainPath,
+  verify,
+  materialize,
+  tokens,
+  indexText,
+  type ResolvePrincipal,
+  type PersistMemoryCommand,
+} from './persist.ts';
 import { DatabaseSync } from './sqlite.ts';
 import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
-import { registerBlobRef, planPurge, runCleanup, reconcileBlobs, removeBlobRef, claimForDeletion, PURGE_WORKER, type ReconcileResult } from './blob-lifecycle.ts';
-import { buildMinimizeUpdate, buildReviveUpdate, assertSingleRow, registerArchiveForMinimize } from './lifecycle-cas.ts';
-import { reserveGeneration, commitReservation, takeoverReservation, abortReservation } from './reservation.ts';
+import {
+  registerBlobRef,
+  planPurge,
+  runCleanup,
+  reconcileBlobs,
+  removeBlobRef,
+  claimForDeletion,
+  PURGE_WORKER,
+  type ReconcileResult,
+} from './blob-lifecycle.ts';
+import {
+  buildMinimizeUpdate,
+  buildReviveUpdate,
+  assertSingleRow,
+  registerArchiveForMinimize,
+} from './lifecycle-cas.ts';
+import {
+  reserveGeneration,
+  commitReservation,
+  takeoverReservation,
+  abortReservation,
+} from './reservation.ts';
 import { downPreflight } from './down-preflight.ts';
 import type { MaintenanceApi } from './maintenance.ts';
 import {
@@ -103,8 +132,8 @@ export class SqliteStorageProvider implements StorageTx {
     const run = async (): Promise<T> => {
       this.db.exec('BEGIN IMMEDIATE');
       try {
-        const pending=fn();
-        const out=pending instanceof Promise ? await pending : pending;
+        const pending = fn();
+        const out = pending instanceof Promise ? await pending : pending;
         this.db.exec('COMMIT');
         return out;
       } catch (e) {
@@ -119,14 +148,14 @@ export class SqliteStorageProvider implements StorageTx {
 
   // ───────────────────────── 读（全部强制授权） ─────────────────────────
 
-  private hidden(rev:string){
+  private hidden(rev: string) {
     return !!this.db.prepare('SELECT 1 FROM unavailable WHERE revision_id=?').get(rev);
   }
 
   async get(
     ref: NodeRef,
     auth: AuthContext,
-    _opts: { includeArchived?: boolean } = {}
+    _opts: { includeArchived?: boolean } = {},
   ): Promise<MemoryNode | null> {
     const a = assertValidAuth(auth);
     const row = this.loadRow(ref);
@@ -140,7 +169,7 @@ export class SqliteStorageProvider implements StorageTx {
   /** 内部无授权读取（仅供 reconcile / 迁移 / 测试断言；不对外暴露） */
   async unsafeInternalGet(
     ref: NodeRef,
-    opts: { includeArchived?: boolean } = {}
+    opts: { includeArchived?: boolean } = {},
   ): Promise<MemoryNode | null> {
     const row = this.loadRow(ref);
     if (!row) return null;
@@ -149,16 +178,13 @@ export class SqliteStorageProvider implements StorageTx {
     return node;
   }
 
-  async query(
-    q: { text?: string; scope?: Partial<Scope> },
-    auth: AuthContext
-  ): Promise<Hit[]> {
+  async query(q: { text?: string; scope?: Partial<Scope> }, auth: AuthContext): Promise<Hit[]> {
     const a = assertValidAuth(auth);
 
     // 权限 + 敏感级在 SQL 层前置过滤（P0-A5）
     const where: string[] = [
       "n.version_state='CURRENT'",
-      "n.revision_id NOT IN (SELECT revision_id FROM unavailable)",
+      'n.revision_id NOT IN (SELECT revision_id FROM unavailable)',
       "n.content_state IN ('FULL','MINIMIZED','STUB')",
       'n.owner_id = ?',
     ];
@@ -167,7 +193,7 @@ export class SqliteStorageProvider implements StorageTx {
     // 敏感级上限：JOIN 覆盖层，超出即不进入候选
     where.push(
       `(CASE COALESCE(so.value,'normal')
-              WHEN 'normal' THEN 0 WHEN 'sensitive' THEN 1 ELSE 2 END) <= ?`
+              WHEN 'normal' THEN 0 WHEN 'sensitive' THEN 1 ELSE 2 END) <= ?`,
     );
     params.push(SENSITIVITY_LEVEL[a.maxSensitivity]);
 
@@ -186,7 +212,7 @@ export class SqliteStorageProvider implements StorageTx {
       `(n.visibility IN ('owner','project_agents','all_agents')
         OR (n.visibility='shared_list' AND EXISTS (
               SELECT 1 FROM json_each(CASE WHEN json_valid(n.shared_with) THEN n.shared_with ELSE '[]' END) je
-              WHERE je.value = ?)))`
+              WHERE je.value = ?)))`,
     );
     params.push(a.agentId);
 
@@ -206,225 +232,409 @@ export class SqliteStorageProvider implements StorageTx {
       params.push(sc.agent_id);
     }
 
-    const terms=[...new Set(tokens(q.text??''))].slice(0,8);
-    const visible=`SELECT n.*, so.value AS sensitivity_value FROM nodes n
+    const terms = [...new Set(tokens(q.text ?? ''))].slice(0, 8);
+    const visible = `SELECT n.*, so.value AS sensitivity_value FROM nodes n
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE ${where.join(' AND ')}`;
     // Corpus statistics only use authorized, visible current revisions.
-    const sql=terms.length?`WITH visible AS (${visible}),
+    const sql = terms.length
+      ? `WITH visible AS (${visible}),
       lengths AS (SELECT t.revision_id, SUM(tf) len FROM search_terms t JOIN visible USING(revision_id) GROUP BY t.revision_id),
       stats AS (SELECT COUNT(*) total,AVG(len) mean FROM lengths),
       matched AS (SELECT t.*,len,COUNT(*) OVER(PARTITION BY term) df FROM search_terms t JOIN lengths USING(revision_id)
-        WHERE term IN (${terms.map(()=>'?').join(',')})),
+        WHERE term IN (${terms.map(() => '?').join(',')})),
       ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
         FROM matched CROSS JOIN stats GROUP BY revision_id)
-      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,revision_id LIMIT 100`:
-      `${visible} ORDER BY n.revision_sequence DESC,n.revision_id LIMIT 100`;
-    const rows=this.db.prepare(sql).all(...params,...terms) as unknown as (NodeRow & {score?:number})[];
-    return rows.map(r=>({node:this.rowToNode(r),score:r.score??1}))
-      .filter(({node})=>isVisible(a,this.scopeViewOf(node),node.sensitivity))
-      .map(({node,score})=>({node_id:node.node_id,revision_id:node.revision_id,scope:node.scope,score}));
+      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,revision_id LIMIT 100`
+      : `${visible} ORDER BY n.revision_sequence DESC,n.revision_id LIMIT 100`;
+    const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
+      score?: number;
+    })[];
+    return rows
+      .map((r) => ({ node: this.rowToNode(r), score: r.score ?? 1 }))
+      .filter(({ node }) => isVisible(a, this.scopeViewOf(node), node.sensitivity))
+      .map(({ node, score }) => ({
+        node_id: node.node_id,
+        revision_id: node.revision_id,
+        scope: node.scope,
+        score,
+      }));
   }
 
-  async persistMemory(input:PersistMemoryCommand, resolve:ResolvePrincipal) {
-    return this.publish(input,resolve);
+  async persistMemory(input: PersistMemoryCommand, resolve: ResolvePrincipal) {
+    return this.publish(input, resolve);
   }
 
-  private async publish(input:PersistMemoryCommand, resolve:ResolvePrincipal,event?:{id:string;stream:string;seq:number;hash:string}){
-    const store=this.blobs;
-    if(!store) throw Error('BLOB_ROOT_REQUIRED');
-    const first=resolve();
-    const {node,ref,text,edges,outbox,owner}=materialize(input,first.authContext.agentId);
-    const identity={owner_key:owner,blob_ref:ref,kind:'main' as const,content_hash:node.content_hash};
-    const reserved=await this.withTx(()=>{
-      verify(this.db,()=>first,node);
-      const r=reserveGeneration(this.db,{...identity,size_bytes:Buffer.byteLength(text)});
-      if(!r.ok && r.error==='IN_PROGRESS'){
-        const old=this.db.prepare("SELECT gen,reserve_token,reserve_at FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='WRITING' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL").get(owner,ref,node.content_hash) as {gen:number;reserve_token:string;reserve_at:number}|undefined;
-        if(old){
-          const next=takeoverReservation(this.db,{...identity,expectedGen:old.gen,oldToken:old.reserve_token,oldReserveAt:old.reserve_at});
-          if(next.ok)return {...next,gen:next.newGen,reused:false};
+  private async publish(
+    input: PersistMemoryCommand,
+    resolve: ResolvePrincipal,
+    event?: { id: string; stream: string; seq: number; hash: string },
+  ) {
+    const store = this.blobs;
+    if (!store) throw Error('BLOB_ROOT_REQUIRED');
+    const first = resolve();
+    const { node, ref, text, edges, outbox, owner } = materialize(input, first.authContext.agentId);
+    const identity = {
+      owner_key: owner,
+      blob_ref: ref,
+      kind: 'main' as const,
+      content_hash: node.content_hash,
+    };
+    const reserved = await this.withTx(() => {
+      verify(this.db, () => first, node);
+      const r = reserveGeneration(this.db, { ...identity, size_bytes: Buffer.byteLength(text) });
+      if (!r.ok && r.error === 'IN_PROGRESS') {
+        const old = this.db
+          .prepare(
+            "SELECT gen,reserve_token,reserve_at FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='WRITING' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL",
+          )
+          .get(owner, ref, node.content_hash) as
+          { gen: number; reserve_token: string; reserve_at: number } | undefined;
+        if (old) {
+          const next = takeoverReservation(this.db, {
+            ...identity,
+            expectedGen: old.gen,
+            oldToken: old.reserve_token,
+            oldReserveAt: old.reserve_at,
+          });
+          if (next.ok) return { ...next, gen: next.newGen, reused: false };
         }
       }
-      if(!r.ok)throw Error(r.error);
+      if (!r.ok) throw Error(r.error);
       return r;
     });
-    const path=BlobStore.genRefFor(ref,reserved.gen);
-    try{
-      if(!reserved.reused)await store.writeAtomic(path,text);
-      await store.readVerified(path,node.content_hash);
-      return await this.withTx(()=>{
-        const current=verify(this.db,resolve,node);
-        if(current.jti!==first.jti||current.exp!==first.exp)throw new ForbiddenError('principal changed');
-        if('reserveToken' in reserved){
-          const c=commitReservation(this.db,{...identity,...reserved,contentHash:node.content_hash});
-          if(!c.ok)throw Error(c.error);
+    const path = BlobStore.genRefFor(ref, reserved.gen);
+    try {
+      if (!reserved.reused) await store.writeAtomic(path, text);
+      await store.readVerified(path, node.content_hash);
+      return await this.withTx(() => {
+        const current = verify(this.db, resolve, node);
+        if (current.jti !== first.jti || current.exp !== first.exp)
+          throw new ForbiddenError('principal changed');
+        if ('reserveToken' in reserved) {
+          const c = commitReservation(this.db, {
+            ...identity,
+            ...reserved,
+            contentHash: node.content_hash,
+          });
+          if (!c.ok) throw Error(c.error);
         }
-        if(!this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND content_hash=? AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL").get(owner,ref,reserved.gen,node.content_hash))throw Error('STATE_CONFLICT');
-        for(const source of node.provenance.source_refs){
-          const src=this.loadRow({kind:'revision',revisionId:asRevisionId(source)});
-          if(!src||src.version_state!=='CURRENT'||src.content_state!=='FULL'||this.hidden(source)||
-            !isVisible(current.authContext,this.rowToScope(src),this.rowToNode(src).sensitivity)||
-            JSON.stringify(this.rowToScope(src))!==JSON.stringify(this.scopeViewOf(node))||
-            SENSITIVITY_LEVEL[this.rowToNode(src).sensitivity]>SENSITIVITY_LEVEL[node.sensitivity])throw Error('UNKNOWN_LINEAGE');
+        if (
+          !this.db
+            .prepare(
+              "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND content_hash=? AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL",
+            )
+            .get(owner, ref, reserved.gen, node.content_hash)
+        )
+          throw Error('STATE_CONFLICT');
+        for (const source of node.provenance.source_refs) {
+          const src = this.loadRow({ kind: 'revision', revisionId: asRevisionId(source) });
+          if (
+            !src ||
+            src.version_state !== 'CURRENT' ||
+            src.content_state !== 'FULL' ||
+            this.hidden(source) ||
+            !isVisible(
+              current.authContext,
+              this.rowToScope(src),
+              this.rowToNode(src).sensitivity,
+            ) ||
+            JSON.stringify(this.rowToScope(src)) !== JSON.stringify(this.scopeViewOf(node)) ||
+            SENSITIVITY_LEVEL[this.rowToNode(src).sensitivity] > SENSITIVITY_LEVEL[node.sensitivity]
+          )
+            throw Error('UNKNOWN_LINEAGE');
         }
-        if(event){
-          const currentSource=this.db.prepare('SELECT 1 FROM session_sources WHERE id=? AND hash=? AND stream=? AND seq=? AND owner=? AND project=? AND suppressed=0 AND raw_id IS NOT NULL').get(event.id,event.hash,event.stream,event.seq,node.scope.owner_id,node.scope.project_id);
-          if(!currentSource)throw Error('CANCELLED_BY_DELETION');
-          node.provenance.origin='session-digest';
-          node.provenance.source_refs=[event.id];
+        if (event) {
+          const currentSource = this.db
+            .prepare(
+              'SELECT 1 FROM session_sources WHERE id=? AND hash=? AND stream=? AND seq=? AND owner=? AND project=? AND suppressed=0 AND raw_id IS NOT NULL',
+            )
+            .get(
+              event.id,
+              event.hash,
+              event.stream,
+              event.seq,
+              node.scope.owner_id,
+              node.scope.project_id,
+            );
+          if (!currentSource) throw Error('CANCELLED_BY_DELETION');
+          node.provenance.origin = 'session-digest';
+          node.provenance.source_refs = [event.id];
         }
         this.insertNode(node);
-        if(event){
-          this.db.prepare('INSERT INTO digest_sources VALUES(?,?)').run(event.id,node.revision_id);
-          this.db.prepare('INSERT INTO digest_watermarks(session_id,watermark) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET watermark=excluded.watermark,updated_at=CURRENT_TIMESTAMP WHERE watermark=excluded.watermark-1').run(event.stream,event.seq);
-          if(!this.db.prepare("UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='digest' AND entity_id=? AND seq=? AND consumed_at IS NULL").run(event.stream,event.seq).changes)throw Error('STALE_DIGEST');
+        if (event) {
+          this.db.prepare('INSERT INTO digest_sources VALUES(?,?)').run(event.id, node.revision_id);
+          this.db
+            .prepare(
+              'INSERT INTO digest_watermarks(session_id,watermark) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET watermark=excluded.watermark,updated_at=CURRENT_TIMESTAMP WHERE watermark<excluded.watermark',
+            )
+            .run(event.stream, event.seq);
+          if (
+            !this.db
+              .prepare(
+                "UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='digest' AND entity_id=? AND seq=? AND consumed_at IS NULL",
+              )
+              .run(event.stream, event.seq).changes
+          )
+            throw Error('STALE_DIGEST');
         }
-        if(!event)for(const source of new Set(node.provenance.source_refs))this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source,node.revision_id);
-        for(const e of edges)this.insertEdge(e,current.authContext);
-        for(const o of outbox)this.insertOutbox(o,node.node_id,node.scope,current.authContext);
-        if(!registerBlobRef(this.db,{ownerKey:owner,blobRef:ref,nodeId:node.node_id,revisionId:node.revision_id,kind:'main',contentHash:node.content_hash}).ok)throw Error('BLOB_BUSY');
-        indexText(this.db,node.revision_id,text);
-        return {nodeId:node.node_id,revisionId:node.revision_id};
+        if (!event)
+          for (const source of new Set(node.provenance.source_refs))
+            this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source, node.revision_id);
+        for (const e of edges) this.insertEdge(e, current.authContext);
+        for (const o of outbox) this.insertOutbox(o, node.node_id, node.scope, current.authContext);
+        if (
+          !registerBlobRef(this.db, {
+            ownerKey: owner,
+            blobRef: ref,
+            nodeId: node.node_id,
+            revisionId: node.revision_id,
+            kind: 'main',
+            contentHash: node.content_hash,
+          }).ok
+        )
+          throw Error('BLOB_BUSY');
+        indexText(this.db, node.revision_id, text);
+        return { nodeId: node.node_id, revisionId: node.revision_id };
       });
-    }catch(error){
-      if('reserveToken' in reserved)await this.withTx(()=>{
-        const owned=this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND gen=? AND state='WRITING' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL").get(owner,ref,reserved.gen,reserved.reserveToken,reserved.reserveAt,node.content_hash);
-        if(owned)abortReservation(this.db,{...identity,...reserved});
-      });
+    } catch (error) {
+      if ('reserveToken' in reserved)
+        await this.withTx(() => {
+          const owned = this.db
+            .prepare(
+              "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND gen=? AND state='WRITING' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL",
+            )
+            .get(
+              owner,
+              ref,
+              reserved.gen,
+              reserved.reserveToken,
+              reserved.reserveAt,
+              node.content_hash,
+            );
+          if (owned) abortReservation(this.db, { ...identity, ...reserved });
+        });
       throw error;
     }
   }
 
-  async graphTraverse(from:NodeRef,b:TraverseBudget,auth:AuthContext):Promise<Subgraph>{
-    const a=assertValidAuth(auth), nodes:MemoryNode[]=[],edges:Edge[]=[];
-    if([b.maxNodes,b.maxTimeMs,b.maxFanOut,b.maxEdges].some(x=>!Number.isSafeInteger(x)||x<0))throw Error('INVALID_BUDGET');
-    const end=performance.now()+b.maxTimeMs;
-    const visible=(ref:NodeRef)=>{
-      const row=this.loadRow(ref);
-      if(!row||row.version_state!=='CURRENT'||this.hidden(row.revision_id))return;
-      const node=this.rowToNode(row);
-      if(isVisible(a,node.scope,node.sensitivity))return node;
+  async graphTraverse(from: NodeRef, b: TraverseBudget, auth: AuthContext): Promise<Subgraph> {
+    const a = assertValidAuth(auth),
+      nodes: MemoryNode[] = [],
+      edges: Edge[] = [];
+    if (
+      [b.maxNodes, b.maxTimeMs, b.maxFanOut, b.maxEdges].some(
+        (x) => !Number.isSafeInteger(x) || x < 0,
+      )
+    )
+      throw Error('INVALID_BUDGET');
+    const end = performance.now() + b.maxTimeMs;
+    const visible = (ref: NodeRef) => {
+      const row = this.loadRow(ref);
+      if (!row || row.version_state !== 'CURRENT' || this.hidden(row.revision_id)) return;
+      const node = this.rowToNode(row);
+      if (isVisible(a, node.scope, node.sensitivity)) return node;
     };
-    const root=visible(from);
-    if(!root||!b.maxNodes||!b.maxTimeMs)return {nodes,edges};
+    const root = visible(from);
+    if (!root || !b.maxNodes || !b.maxTimeMs) return { nodes, edges };
     nodes.push(root);
-    const seen=new Set([root.node_id]);
-    const outgoing=this.db.prepare(`SELECT * FROM edges WHERE "from"=? AND type!='supersedes' ORDER BY weight DESC,"to",type LIMIT ?`);
-    for(const n of nodes){
-      if(performance.now()>=end||edges.length>=b.maxEdges)break;
-      for(const edge of outgoing.all(n.node_id,b.maxFanOut) as unknown as Exclude<Edge,{type:'supersedes'}>[]){
-        if(performance.now()>=end||edges.length>=b.maxEdges)break;
-        const next=visible({kind:'node',nodeId:edge.to});
-        if(!next)continue;
-        if(!seen.has(next.node_id)){
-          if(nodes.length>=b.maxNodes)continue;
+    const seen = new Set([root.node_id]);
+    const outgoing = this.db.prepare(
+      `SELECT * FROM edges WHERE "from"=? AND type!='supersedes' ORDER BY weight DESC,"to",type LIMIT ?`,
+    );
+    for (const n of nodes) {
+      if (performance.now() >= end || edges.length >= b.maxEdges) break;
+      for (const edge of outgoing.all(n.node_id, b.maxFanOut) as unknown as Exclude<
+        Edge,
+        { type: 'supersedes' }
+      >[]) {
+        if (performance.now() >= end || edges.length >= b.maxEdges) break;
+        const next = visible({ kind: 'node', nodeId: edge.to });
+        if (!next) continue;
+        if (!seen.has(next.node_id)) {
+          if (nodes.length >= b.maxNodes) continue;
           seen.add(next.node_id);
           nodes.push(next);
         }
         edges.push(edge);
       }
     }
-    return {nodes,edges};
+    return { nodes, edges };
   }
 
-  private invalidateDerived(nodeId:string){
-    this.db.prepare(`WITH RECURSIVE children(id) AS (
+  private invalidateDerived(nodeId: string) {
+    this.db
+      .prepare(
+        `WITH RECURSIVE children(id) AS (
       SELECT target FROM derivations WHERE source IN (SELECT revision_id FROM nodes WHERE node_id=?)
       UNION SELECT target FROM derivations JOIN children ON source=children.id)
-      INSERT OR IGNORE INTO invalidated SELECT id FROM children`).run(nodeId);
-    this.db.exec(`DELETE FROM search_terms WHERE revision_id IN (SELECT revision_id FROM unavailable);
+      INSERT OR IGNORE INTO invalidated SELECT id FROM children`,
+      )
+      .run(nodeId);
+    this.db
+      .exec(`DELETE FROM search_terms WHERE revision_id IN (SELECT revision_id FROM unavailable);
       DELETE FROM outbox WHERE entity_id IN (SELECT node_id FROM nodes WHERE revision_id IN (SELECT revision_id FROM unavailable))`);
   }
 
-  async forget(nodeId:NodeId,auth:AuthContext,cas:Cas):Promise<TxResult>{
-    return this.changeVisibility(nodeId,auth,cas,false);
+  async forget(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult> {
+    return this.changeVisibility(nodeId, auth, cas, false);
   }
-  async unforget(nodeId:NodeId,auth:AuthContext,cas:Cas):Promise<TxResult>{
-    const r=this.loadRow({kind:'node',nodeId});
-    if(!r||!hasCap(auth,'memory:revive')||!isVisible(auth,this.rowToScope(r),this.rowToNode(r).sensitivity))return {ok:false,error:'PERMISSION_DENIED'};
-    const previous=this.db.prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?').get(r.revision_id)?.previous;
-    let text=r.stub_summary??'';
-    if(previous==='FULL'&&r.content_ref){
-      const gen=this.db.prepare("SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL").get(ownerKeyFor(r.owner_id),r.content_ref,r.content_hash)?.gen;
-      if(typeof gen!=='number'||!this.blobs)return {ok:false,error:'ARCHIVE_MISSING'};
-      try{text=(await this.blobs.readVerified(BlobStore.genRefFor(r.content_ref,gen),r.content_hash)).toString('utf8');}
-      catch{return {ok:false,error:'ARCHIVE_MISSING'};}
+  async unforget(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult> {
+    const r = this.loadRow({ kind: 'node', nodeId });
+    if (
+      !r ||
+      !hasCap(auth, 'memory:revive') ||
+      !isVisible(auth, this.rowToScope(r), this.rowToNode(r).sensitivity)
+    )
+      return { ok: false, error: 'PERMISSION_DENIED' };
+    const previous = this.db
+      .prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?')
+      .get(r.revision_id)?.previous;
+    let text = r.stub_summary ?? '';
+    if (previous === 'FULL' && r.content_ref) {
+      const gen = this.db
+        .prepare(
+          "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL",
+        )
+        .get(ownerKeyFor(r.owner_id), r.content_ref, r.content_hash)?.gen;
+      if (typeof gen !== 'number' || !this.blobs) return { ok: false, error: 'ARCHIVE_MISSING' };
+      try {
+        text = (
+          await this.blobs.readVerified(BlobStore.genRefFor(r.content_ref, gen), r.content_hash)
+        ).toString('utf8');
+      } catch {
+        return { ok: false, error: 'ARCHIVE_MISSING' };
+      }
     }
-    return this.changeVisibility(nodeId,auth,cas,true,text,previous);
+    return this.changeVisibility(nodeId, auth, cas, true, text, previous);
   }
-  private changeVisibility(nodeId:NodeId,auth:AuthContext,cas:Cas,restore:boolean,text='',previous?:unknown){
-    return this.withTx<TxResult>(()=>{
-      const a=assertValidAuth(auth);
-      const r=this.loadRow({kind:'node',nodeId});
-      if(!r||!hasCap(a,restore?'memory:revive':'memory:forget')||!isVisible(a,this.rowToScope(r),this.rowToNode(r).sensitivity))return {ok:false,error:'PERMISSION_DENIED'};
-      if(r.revision_id!==cas.expectedRevision)return {ok:false,error:'CAS_CONFLICT'};
-      if(this.db.prepare('SELECT 1 FROM invalidated WHERE revision_id=?').get(r.revision_id))return {ok:false,error:'INVALID_STATE'};
-      if(restore){
-        if(!previous||previous!==this.db.prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?').get(r.revision_id)?.previous)return {ok:false,error:'STATE_CONFLICT'};
-        const changed=this.db.prepare(`UPDATE nodes SET (content_state,minimized_blob_ref,minimized_blob_hash)=
+  private changeVisibility(
+    nodeId: NodeId,
+    auth: AuthContext,
+    cas: Cas,
+    restore: boolean,
+    text = '',
+    previous?: unknown,
+  ) {
+    return this.withTx<TxResult>(() => {
+      const a = assertValidAuth(auth);
+      const r = this.loadRow({ kind: 'node', nodeId });
+      if (
+        !r ||
+        !hasCap(a, restore ? 'memory:revive' : 'memory:forget') ||
+        !isVisible(a, this.rowToScope(r), this.rowToNode(r).sensitivity)
+      )
+        return { ok: false, error: 'PERMISSION_DENIED' };
+      if (r.revision_id !== cas.expectedRevision) return { ok: false, error: 'CAS_CONFLICT' };
+      if (this.db.prepare('SELECT 1 FROM invalidated WHERE revision_id=?').get(r.revision_id))
+        return { ok: false, error: 'INVALID_STATE' };
+      if (restore) {
+        if (
+          !previous ||
+          previous !==
+            this.db
+              .prepare('SELECT previous FROM forgotten_nodes WHERE revision_id=?')
+              .get(r.revision_id)?.previous
+        )
+          return { ok: false, error: 'STATE_CONFLICT' };
+        const changed = this.db
+          .prepare(
+            `UPDATE nodes SET (content_state,minimized_blob_ref,minimized_blob_hash)=
           (SELECT previous,archive_ref,archive_hash FROM forgotten_nodes WHERE revision_id=?)
-          WHERE revision_id=? AND content_state='TOMBSTONE' AND EXISTS(SELECT 1 FROM forgotten_nodes WHERE revision_id=?)`).run(r.revision_id,r.revision_id,r.revision_id);
-        if(!changed.changes)return {ok:false,error:'INVALID_STATE'};
+          WHERE revision_id=? AND content_state='TOMBSTONE' AND EXISTS(SELECT 1 FROM forgotten_nodes WHERE revision_id=?)`,
+          )
+          .run(r.revision_id, r.revision_id, r.revision_id);
+        if (!changed.changes) return { ok: false, error: 'INVALID_STATE' };
         this.db.prepare('DELETE FROM forgotten_nodes WHERE node_id=?').run(nodeId);
-        indexText(this.db,r.revision_id,text);
-      }else{
-        if(r.content_state==='TOMBSTONE')return {ok:false,error:'INVALID_STATE'};
-        this.db.prepare('INSERT INTO forgotten_nodes VALUES(?,?,?,?,?)').run(nodeId,r.revision_id,r.content_state,r.minimized_blob_ref,r.minimized_blob_hash);
-        this.db.prepare("UPDATE nodes SET content_state='TOMBSTONE',minimized_blob_ref=NULL,minimized_blob_hash=NULL WHERE revision_id=?").run(r.revision_id);
+        indexText(this.db, r.revision_id, text);
+      } else {
+        if (r.content_state === 'TOMBSTONE') return { ok: false, error: 'INVALID_STATE' };
+        this.db
+          .prepare('INSERT INTO forgotten_nodes VALUES(?,?,?,?,?)')
+          .run(nodeId, r.revision_id, r.content_state, r.minimized_blob_ref, r.minimized_blob_hash);
+        this.db
+          .prepare(
+            "UPDATE nodes SET content_state='TOMBSTONE',minimized_blob_ref=NULL,minimized_blob_hash=NULL WHERE revision_id=?",
+          )
+          .run(r.revision_id);
         this.invalidateDerived(nodeId);
       }
-      return {ok:true,revision_id:cas.expectedRevision};
+      return { ok: true, revision_id: cas.expectedRevision };
     });
   }
 
-  async ingestEvent(event:EventInput,policy:RawPolicy,resolve:ResolvePrincipal){
-    return this.withTx(()=>{
-      const p=resolve();
-      const {node}=materialize(sessionCommand(p.authContext.ownerId,event.project,'check'),p.authContext.agentId);
-      verify(this.db,()=>p,node);
-      return append(this.db,p.authContext.ownerId,event,policy);
+  async ingestEvent(event: EventInput, policy: RawPolicy, resolve: ResolvePrincipal) {
+    return this.withTx(() => {
+      const p = resolve();
+      const { node } = materialize(
+        sessionCommand(p.authContext.ownerId, event.project, 'check'),
+        p.authContext.agentId,
+      );
+      verify(this.db, () => p, node);
+      return append(this.db, p.authContext.ownerId, event, policy);
     });
   }
 
-  async digestNext(project:string,resolve:ResolvePrincipal){
-    const p=resolve(),owner=p.authContext.ownerId;
-    const sample=materialize(sessionCommand(owner,project,'check'),p.authContext.agentId);
-    verify(this.db,()=>p,sample.node);
-    const item=this.db.prepare(`SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
+  async digestNext(project: string, resolve: ResolvePrincipal) {
+    const p = resolve(),
+      owner = p.authContext.ownerId;
+    const sample = materialize(sessionCommand(owner, project, 'check'), p.authContext.agentId);
+    verify(this.db, () => p, sample.node);
+    const item = this.db
+      .prepare(
+        `SELECT s.id,s.stream,s.seq,s.hash,r.role,r.text FROM session_sources s
       JOIN raw_events r ON r.id=s.raw_id JOIN outbox o ON o.kind='digest' AND o.entity_id=s.stream AND o.seq=s.seq
       LEFT JOIN digest_watermarks w ON w.session_id=s.stream
-      WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL AND s.seq=coalesce(w.watermark,0)+1
-      ORDER BY r.id LIMIT 1`).get(owner,project) as {id:string;stream:string;seq:number;hash:string;role:string;text:string}|undefined;
-    if(!item)return null;
-    const summary=item.role+' '+Array.from(item.text.trim().replace(/\s+/gu,' ')).slice(0,240).join('');
-    return this.publish(sessionCommand(owner,project,summary),resolve,item);
+      WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL AND s.seq>coalesce(w.watermark,0) AND NOT EXISTS (SELECT 1 FROM session_sources prior WHERE prior.stream=s.stream AND prior.seq>coalesce(w.watermark,0) AND prior.seq<s.seq AND prior.suppressed=0)
+      ORDER BY r.id LIMIT 1`,
+      )
+      .get(owner, project) as
+      | { id: string; stream: string; seq: number; hash: string; role: string; text: string }
+      | undefined;
+    if (!item) return null;
+    const summary =
+      item.role + ' ' + Array.from(item.text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
+    return this.publish(sessionCommand(owner, project, summary), resolve, item);
   }
 
-  async indexVector(rev:RevisionId,values:Float32Array,auth:AuthContext){
-    const v=unit(values);
-    return this.withTx(()=>{
-      const r=this.loadRow({kind:'revision',revisionId:rev});
-      if(!r||r.version_state!=='CURRENT'||r.content_state!=='FULL'||this.hidden(rev))throw Error('CANCELLED_BY_DELETION');
-      if(!hasCap(auth,'memory:write')||!isVisible(auth,this.rowToScope(r),this.rowToNode(r).sensitivity))throw new ForbiddenError('PERMISSION_DENIED');
-      this.db.prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)').run(rev,new Uint8Array(v.buffer));
+  async indexVector(rev: RevisionId, values: Float32Array, auth: AuthContext) {
+    const v = unit(values);
+    return this.withTx(() => {
+      const r = this.loadRow({ kind: 'revision', revisionId: rev });
+      if (!r || r.version_state !== 'CURRENT' || r.content_state !== 'FULL' || this.hidden(rev))
+        throw Error('CANCELLED_BY_DELETION');
+      if (
+        !hasCap(auth, 'memory:write') ||
+        !isVisible(auth, this.rowToScope(r), this.rowToNode(r).sensitivity)
+      )
+        throw new ForbiddenError('PERMISSION_DENIED');
+      this.db
+        .prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)')
+        .run(rev, new Uint8Array(v.buffer));
     });
   }
 
-  async vectorSearch(values:Float32Array,budget:number,auth:AuthContext):Promise<Hit[]>{
-    const a=assertValidAuth(auth),v=unit(values),hits:Hit[]=[];
-    if(!Number.isSafeInteger(budget)||budget<0)throw Error('INVALID_BUDGET');
-    if(!budget)return hits;
-    const candidates=this.db.prepare(`SELECT n.*,so.value sensitivity_value,e.vector FROM nodes n JOIN embeddings e USING(revision_id)
+  async vectorSearch(values: Float32Array, budget: number, auth: AuthContext): Promise<Hit[]> {
+    const a = assertValidAuth(auth),
+      v = unit(values),
+      hits: Hit[] = [];
+    if (!Number.isSafeInteger(budget) || budget < 0) throw Error('INVALID_BUDGET');
+    if (!budget) return hits;
+    const candidates = this.db
+      .prepare(`SELECT n.*,so.value sensitivity_value,e.vector FROM nodes n JOIN embeddings e USING(revision_id)
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE owner_id=? AND content_state='FULL' AND version_state='CURRENT'
       AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=?`);
-    for(const r of candidates.iterate(a.ownerId,v.byteLength) as unknown as Iterable<NodeRow & {vector:Uint8Array}>){
-      const n=this.rowToNode(r);
-      if(!isVisible(a,n.scope,n.sensitivity))continue;
-      const x=new Float32Array(Uint8Array.from(r.vector).buffer);
-      const score=x.reduce((sum,val,i)=>sum+val*v[i],0);
-      hits.push({node_id:n.node_id,revision_id:n.revision_id,scope:n.scope,score});
+    for (const r of candidates.iterate(a.ownerId, v.byteLength) as unknown as Iterable<
+      NodeRow & { vector: Uint8Array }
+    >) {
+      const n = this.rowToNode(r);
+      if (!isVisible(a, n.scope, n.sensitivity)) continue;
+      const x = new Float32Array(Uint8Array.from(r.vector).buffer);
+      const score = x.reduce((sum, val, i) => sum + val * v[i], 0);
+      hits.push({ node_id: n.node_id, revision_id: n.revision_id, scope: n.scope, score });
     }
-    return hits.sort((x,y)=>y.score-x.score||x.revision_id.localeCompare(y.revision_id)).slice(0,budget);
+    return hits
+      .sort((x, y) => y.score - x.score || x.revision_id.localeCompare(y.revision_id))
+      .slice(0, budget);
   }
 
   /** 维护面：返回某 owner 命名空间下该内容的主区定位（R4：必须显式给 ownerId，防跨工作空间探测） */
@@ -439,29 +649,63 @@ export class SqliteStorageProvider implements StorageTx {
     edges: Edge[],
     outbox: OutboxEntry[],
     auth: AuthContext,
-    cas?: Cas
+    cas?: Cas,
   ): Promise<TxResult> {
     return this.putWithRevision(node, edges, outbox, auth, cas);
   }
 
   /** Service facade gate. The storage-level putWithRevision remains internal to trusted callers. */
-  async putExisting(input:MemoryNode, links:Edge[], jobs:OutboxEntry[], principal:AuthContext, expected?:Cas):Promise<TxResult>{
-    const [node,edges,outbox,auth,cas]=structuredClone([input,links,jobs,principal,expected] as const);
-    const denied={ok:false,error:'PERMISSION_DENIED'} as const;
-    if(node.minimized_blob_ref||node.minimized_blob_hash||node.provenance.agent_id!==auth.agentId||
-       !isVisible(auth,node.scope,node.sensitivity)||node.version_state!=='CURRENT'||
-       node.provenance.source_refs.length||node.scope.owner_id!==auth.ownerId)return denied;
-    if(!node.content_ref)return node.content_state==='STUB'?this.putWithRevision(node,edges,outbox,auth,cas):denied;
-    if(!this.blobs||node.content_state!=='FULL'||!/^sha256:[a-f0-9]{64}$/.test(node.content_hash)||
-       node.content_ref!==mainPath(auth.ownerId,node.scope.project_id,node.content_hash))return denied;
-    const active=()=>this.db.prepare(`SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=?
-      AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL`).get(ownerKeyFor(auth.ownerId),node.content_ref,node.content_hash)?.gen;
-    const gen=active();
-    if(typeof gen!=='number')return denied;
-    try{
-      await this.blobs.readVerified(BlobStore.genRefFor(node.content_ref,gen),node.content_hash);
-    }catch{return denied;}
-    return this.putWithRevision(node,edges,outbox,auth,cas,()=>active()===gen);
+  async putExisting(
+    input: MemoryNode,
+    links: Edge[],
+    jobs: OutboxEntry[],
+    principal: AuthContext,
+    expected?: Cas,
+  ): Promise<TxResult> {
+    const [node, edges, outbox, auth, cas] = structuredClone([
+      input,
+      links,
+      jobs,
+      principal,
+      expected,
+    ] as const);
+    const denied = { ok: false, error: 'PERMISSION_DENIED' } as const;
+    if (
+      node.minimized_blob_ref ||
+      node.minimized_blob_hash ||
+      node.provenance.agent_id !== auth.agentId ||
+      !isVisible(auth, node.scope, node.sensitivity) ||
+      node.version_state !== 'CURRENT' ||
+      node.provenance.source_refs.length ||
+      node.scope.owner_id !== auth.ownerId
+    )
+      return denied;
+    if (!node.content_ref)
+      return node.content_state === 'STUB'
+        ? this.putWithRevision(node, edges, outbox, auth, cas)
+        : denied;
+    if (
+      !this.blobs ||
+      node.content_state !== 'FULL' ||
+      !/^sha256:[a-f0-9]{64}$/.test(node.content_hash) ||
+      node.content_ref !== mainPath(auth.ownerId, node.scope.project_id, node.content_hash)
+    )
+      return denied;
+    const active = () =>
+      this.db
+        .prepare(
+          `SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND content_hash=?
+      AND state='ACTIVE' AND kind='main' AND quarantine_reason IS NULL`,
+        )
+        .get(ownerKeyFor(auth.ownerId), node.content_ref, node.content_hash)?.gen;
+    const gen = active();
+    if (typeof gen !== 'number') return denied;
+    try {
+      await this.blobs.readVerified(BlobStore.genRefFor(node.content_ref, gen), node.content_hash);
+    } catch {
+      return denied;
+    }
+    return this.putWithRevision(node, edges, outbox, auth, cas, () => active() === gen);
   }
 
   async putWithRevision(
@@ -469,11 +713,13 @@ export class SqliteStorageProvider implements StorageTx {
     edges: Edge[],
     outbox: OutboxEntry[],
     auth: AuthContext,
-    cas?: Cas, guard?:()=>boolean
+    cas?: Cas,
+    guard?: () => boolean,
   ): Promise<TxResult> {
     try {
       const a = assertValidAuth(auth);
-      if (!hasCap(a, 'memory:write')) throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:write 能力');
+      if (!hasCap(a, 'memory:write'))
+        throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:write 能力');
       // owner/agent 必须与授权身份一致（不能替别的 Agent 写）
       if (node.scope.owner_id !== a.ownerId) {
         throw new ForbiddenError('PERMISSION_DENIED: 不能写入其他工作空间的记忆');
@@ -498,10 +744,15 @@ export class SqliteStorageProvider implements StorageTx {
       }
 
       return await this.withTx<TxResult>(() => {
-        if(guard&&!guard())return {ok:false,error:'STATE_CONFLICT'};
+        if (guard && !guard()) return { ok: false, error: 'STATE_CONFLICT' };
         if (cas) {
-          const previous=this.loadRow({kind:'node',nodeId:node.node_id});
-          if(previous&&(!isVisible(a,this.rowToScope(previous),this.rowToNode(previous).sensitivity)||this.hidden(previous.revision_id)))return {ok:false,error:'PERMISSION_DENIED'};
+          const previous = this.loadRow({ kind: 'node', nodeId: node.node_id });
+          if (
+            previous &&
+            (!isVisible(a, this.rowToScope(previous), this.rowToNode(previous).sensitivity) ||
+              this.hidden(previous.revision_id))
+          )
+            return { ok: false, error: 'PERMISSION_DENIED' };
           const tail = this.db
             .prepare("SELECT revision_id FROM nodes WHERE node_id=? AND version_state='CURRENT'")
             .get(nodeIdStr(node.node_id)) as { revision_id: string } | undefined;
@@ -515,7 +766,7 @@ export class SqliteStorageProvider implements StorageTx {
           this.insertNode({ ...node, version_state: 'SUPERSEDED' });
           this.db
             .prepare(
-              `UPDATE nodes SET version_state='SUPERSEDED', superseded_by_revision=? WHERE revision_id=?`
+              `UPDATE nodes SET version_state='SUPERSEDED', superseded_by_revision=? WHERE revision_id=?`,
             )
             .run(revisionIdStr(node.revision_id), tail.revision_id);
           this.db
@@ -524,7 +775,7 @@ export class SqliteStorageProvider implements StorageTx {
         } else {
           this.insertNode(node);
         }
-        if(node.stub_summary)indexText(this.db,node.revision_id,node.stub_summary);
+        if (node.stub_summary) indexText(this.db, node.revision_id, node.stub_summary);
         for (const e of edges) this.insertEdge(e, a);
         for (const o of outbox) this.insertOutbox(o, nodeIdStr(node.node_id), node.scope, a);
 
@@ -564,11 +815,14 @@ export class SqliteStorageProvider implements StorageTx {
   async minimize(nodeId: NodeId, auth: AuthContext, cas: Cas): Promise<TxResult> {
     try {
       const a = assertValidAuth(auth);
-      if (!hasCap(a, 'memory:minimize')) throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:minimize 能力');
+      if (!hasCap(a, 'memory:minimize'))
+        throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:minimize 能力');
       if (!this.blobs) return { ok: false, error: 'ARCHIVE_MISSING' };
 
       const row = this.db
-        .prepare("SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'")
+        .prepare(
+          "SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'",
+        )
         .get(nodeIdStr(nodeId)) as NodeRow | undefined;
       if (!row) return { ok: false, error: 'INVALID_STATE' };
       const node = this.rowToNode(row);
@@ -578,15 +832,19 @@ export class SqliteStorageProvider implements StorageTx {
       if (revisionIdStr(cas.expectedRevision) !== row.revision_id) {
         return { ok: false, error: 'CAS_CONFLICT', currentRevision: asRevisionId(row.revision_id) };
       }
-      if (this.hidden(row.revision_id)||row.content_state !== 'FULL' || !row.content_ref) {
+      if (this.hidden(row.revision_id) || row.content_state !== 'FULL' || !row.content_ref) {
         return { ok: false, error: 'INVALID_STATE' };
       }
 
       // ① 读取主区原始内容
       let original: Buffer;
       try {
-        const current=this.db.prepare("SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'").get(ownerKeyFor(row.owner_id),row.content_ref) as {gen:number}|undefined;
-        original = await this.blobs.read(BlobStore.genRefFor(row.content_ref,current?.gen??0));
+        const current = this.db
+          .prepare(
+            "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE'",
+          )
+          .get(ownerKeyFor(row.owner_id), row.content_ref) as { gen: number } | undefined;
+        original = await this.blobs.read(BlobStore.genRefFor(row.content_ref, current?.gen ?? 0));
       } catch {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
@@ -595,7 +853,9 @@ export class SqliteStorageProvider implements StorageTx {
         return { ok: false, error: 'ARCHIVE_MISSING' };
       }
       // ③ 写入归档区（R4：owner 命名空间 + 内容寻址，同 owner 内跨 Revision 去重）
-      const archiveRef = row.content_ref.includes('/projects/') ? row.content_ref.replace('/blobs/','/archive/') : BlobStore.archiveRefFor(row.owner_id, row.content_hash);
+      const archiveRef = row.content_ref.includes('/projects/')
+        ? row.content_ref.replace('/blobs/', '/archive/')
+        : BlobStore.archiveRefFor(row.owner_id, row.content_hash);
       const archiveHash = await this.blobs.write(archiveRef, original);
       // ④ 校验归档文件真实存在且 Hash 一致（write/read 已内建符号链接安全解析）
       await this.blobs.readVerified(archiveRef, archiveHash);
@@ -608,7 +868,7 @@ export class SqliteStorageProvider implements StorageTx {
       //    而不是旧实现「SELECT refCount 后再 INSERT pending」的非原子方式。
       const ownerKeyForRow = ownerKeyFor(row.owner_id);
       return await this.withTx<TxResult>(() => {
-        if(this.hidden(row.revision_id))return {ok:false,error:'INVALID_STATE'};
+        if (this.hidden(row.revision_id)) return { ok: false, error: 'INVALID_STATE' };
         const reg = registerArchiveForMinimize(this.db, {
           ownerKey: ownerKeyForRow,
           archiveRef,
@@ -654,7 +914,7 @@ export class SqliteStorageProvider implements StorageTx {
           // 本对象本就不是 ACTIVE，说明不应删除 —— 静默接受，不视为错误。
           return { ok: false, error: 'STATE_CONFLICT' };
         }
-        indexText(this.db,row.revision_id,row.stub_summary??'');
+        indexText(this.db, row.revision_id, row.stub_summary ?? '');
         return { ok: true, revision_id: asRevisionId(row.revision_id) };
       });
     } catch (e) {
@@ -666,11 +926,14 @@ export class SqliteStorageProvider implements StorageTx {
   async revive(revisionId: RevisionId, auth: AuthContext, cas: Cas): Promise<TxResult> {
     try {
       const a = assertValidAuth(auth);
-      if (!hasCap(a, 'memory:revive')) throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:revive 能力');
+      if (!hasCap(a, 'memory:revive'))
+        throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:revive 能力');
       if (!this.blobs) return { ok: false, error: 'ARCHIVE_MISSING' };
 
       const row = this.db
-        .prepare('SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE revision_id=?')
+        .prepare(
+          'SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE revision_id=?',
+        )
         .get(revisionIdStr(revisionId)) as NodeRow | undefined;
       if (!row) return { ok: false, error: 'PURGED_FINAL' };
       const node = this.rowToNode(row);
@@ -680,7 +943,11 @@ export class SqliteStorageProvider implements StorageTx {
       if (revisionIdStr(cas.expectedRevision) !== row.revision_id) {
         return { ok: false, error: 'CAS_CONFLICT', currentRevision: asRevisionId(row.revision_id) };
       }
-      if (this.hidden(row.revision_id)||row.version_state !== 'CURRENT' || row.content_state !== 'MINIMIZED') {
+      if (
+        this.hidden(row.revision_id) ||
+        row.version_state !== 'CURRENT' ||
+        row.content_state !== 'MINIMIZED'
+      ) {
         // R3-03：只能恢复当前版本；已被替代的历史版本按状态机拒绝直接 Revive
         return { ok: false, error: 'INVALID_STATE' };
       }
@@ -689,7 +956,10 @@ export class SqliteStorageProvider implements StorageTx {
       }
 
       // ① 读回归档并校验 Hash（读前含符号链接安全解析，失败即零副作用）
-      const content = await this.blobs.readVerified(row.minimized_blob_ref, row.minimized_blob_hash);
+      const content = await this.blobs.readVerified(
+        row.minimized_blob_ref,
+        row.minimized_blob_hash,
+      );
       // ② 校验内容与原始 content_hash 一致（证明恢复的是同一条记忆）
       if (sha256(content) !== row.content_hash) {
         return { ok: false, error: 'ARCHIVE_MISSING' };
@@ -715,31 +985,74 @@ export class SqliteStorageProvider implements StorageTx {
       //  - 新 gen（非复用）：Write(gen) → Verify → Commit
       //  - 复用既有 ACTIVE：仅当对应 gen 文件缺失时补齐（内容恒为已验证的归档内容）
       const targetGenPath = BlobStore.genRefFor(mainRef, reserve.gen);
-      const identity={owner_key:ownerKey,blob_ref:mainRef,kind:'main' as const,gen:reserve.gen,
-        reserveToken:reserve.reserveToken,reserveAt:reserve.reserveAt,contentHash:row.content_hash};
-      try{
-        if(!await this.blobs.exists(targetGenPath))await this.blobs.write(targetGenPath,content);
-        await this.blobs.readVerified(targetGenPath,row.content_hash);
-        return await this.withTx<TxResult>(()=>{
-        if(this.hidden(row.revision_id))throw Error('STATE_CONFLICT');
-        if(reserve.reserveToken&&!commitReservation(this.db,identity).ok)throw Error('STATE_CONFLICT');
-        if(!this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL AND content_hash=?").get(ownerKey,mainRef,reserve.gen,row.content_hash))throw Error('STATE_CONFLICT');
-        const spec = buildReviveUpdate({
-          revisionId: row.revision_id,
-          expectedRef: row.minimized_blob_ref!,
-          expectedHash: row.minimized_blob_hash!,
-          mainRef,
+      const identity = {
+        owner_key: ownerKey,
+        blob_ref: mainRef,
+        kind: 'main' as const,
+        gen: reserve.gen,
+        reserveToken: reserve.reserveToken,
+        reserveAt: reserve.reserveAt,
+        contentHash: row.content_hash,
+      };
+      try {
+        if (!(await this.blobs.exists(targetGenPath)))
+          await this.blobs.write(targetGenPath, content);
+        await this.blobs.readVerified(targetGenPath, row.content_hash);
+        return await this.withTx<TxResult>(() => {
+          if (this.hidden(row.revision_id)) throw Error('STATE_CONFLICT');
+          if (reserve.reserveToken && !commitReservation(this.db, identity).ok)
+            throw Error('STATE_CONFLICT');
+          if (
+            !this.db
+              .prepare(
+                "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND state='ACTIVE' AND quarantine_reason IS NULL AND content_hash=?",
+              )
+              .get(ownerKey, mainRef, reserve.gen, row.content_hash)
+          )
+            throw Error('STATE_CONFLICT');
+          const spec = buildReviveUpdate({
+            revisionId: row.revision_id,
+            expectedRef: row.minimized_blob_ref!,
+            expectedHash: row.minimized_blob_hash!,
+            mainRef,
+          });
+          const changes = Number(
+            this.db.prepare(spec.sql).run(...(spec.params as never[])).changes,
+          );
+          if (!assertSingleRow(changes).ok) throw Error('STATE_CONFLICT');
+          if (
+            !registerBlobRef(this.db, {
+              ownerKey,
+              blobRef: mainRef,
+              kind: 'main',
+              nodeId: row.node_id,
+              revisionId: row.revision_id,
+              contentHash: row.content_hash,
+            }).ok
+          )
+            throw Error('STATE_CONFLICT');
+          indexText(this.db, row.revision_id, content.toString('utf8'));
+          return { ok: true, revision_id: asRevisionId(row.revision_id) };
         });
-        const changes = Number(this.db.prepare(spec.sql).run(...(spec.params as never[])).changes);
-        if(!assertSingleRow(changes).ok)throw Error('STATE_CONFLICT');
-        if(!registerBlobRef(this.db,{ownerKey,blobRef:mainRef,kind:'main',nodeId:row.node_id,revisionId:row.revision_id,contentHash:row.content_hash}).ok)throw Error('STATE_CONFLICT');
-        indexText(this.db,row.revision_id,content.toString('utf8'));
-        return {ok:true,revision_id:asRevisionId(row.revision_id)};
-        });
-      }catch(error){
-        if(reserve.reserveToken)await this.withTx(()=>{
-          if(this.db.prepare("SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND state='WRITING' AND kind='main' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL").get(ownerKey,mainRef,reserve.gen,reserve.reserveToken,reserve.reserveAt,row.content_hash))abortReservation(this.db,identity);
-        });
+      } catch (error) {
+        if (reserve.reserveToken)
+          await this.withTx(() => {
+            if (
+              this.db
+                .prepare(
+                  "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND gen=? AND state='WRITING' AND kind='main' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL",
+                )
+                .get(
+                  ownerKey,
+                  mainRef,
+                  reserve.gen,
+                  reserve.reserveToken,
+                  reserve.reserveAt,
+                  row.content_hash,
+                )
+            )
+              abortReservation(this.db, identity);
+          });
         throw error;
       }
     } catch (e) {
@@ -773,19 +1086,22 @@ export class SqliteStorageProvider implements StorageTx {
     nodeId: NodeId,
     auth: AuthContext,
     reasonCategory: string,
-    cas: Cas
+    cas: Cas,
   ): Promise<PurgeResult> {
     try {
       const a = assertValidAuth(auth);
-      if (!hasCap(a, 'memory:purge')) throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:purge 能力');
+      if (!hasCap(a, 'memory:purge'))
+        throw new ForbiddenError('PERMISSION_DENIED: 缺少 memory:purge 能力');
 
       // ── 阶段一：逻辑删除（单一事务）──
       const phase1 = await this.withTx<
         | { ok: false; error: ErrorCodeName; currentRevision?: RevisionId }
-        | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge>;jobs:number[] }
+        | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge>; jobs: number[] }
       >(() => {
         const row = this.db
-          .prepare("SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'")
+          .prepare(
+            "SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'",
+          )
           .get(nodeIdStr(nodeId)) as NodeRow | undefined;
         if (!row) return { ok: false as const, error: 'PURGED_FINAL' as const };
         const node = this.rowToNode(row);
@@ -802,7 +1118,7 @@ export class SqliteStorageProvider implements StorageTx {
 
         const all = this.db
           .prepare(
-            'SELECT n.revision_id, content_hash, content_ref, COALESCE(minimized_blob_ref,f.archive_ref) AS minimized_blob_ref FROM nodes n LEFT JOIN forgotten_nodes f USING(revision_id) WHERE n.node_id=?'
+            'SELECT n.revision_id, content_hash, content_ref, COALESCE(minimized_blob_ref,f.archive_ref) AS minimized_blob_ref FROM nodes n LEFT JOIN forgotten_nodes f USING(revision_id) WHERE n.node_id=?',
           )
           .all(row.node_id) as {
           revision_id: string;
@@ -812,12 +1128,16 @@ export class SqliteStorageProvider implements StorageTx {
         }[];
 
         this.invalidateDerived(row.node_id);
-        this.db.prepare(`INSERT OR IGNORE INTO blocked_content SELECT owner_id,json_array(layer,project_id,agent_id),content_hash FROM nodes WHERE node_id=?`).run(row.node_id);
+        this.db
+          .prepare(
+            `INSERT OR IGNORE INTO blocked_content SELECT owner_id,json_array(layer,project_id,agent_id),content_hash FROM nodes WHERE node_id=?`,
+          )
+          .run(row.node_id);
         // planPurge 内部完成 ①②③④（含节点/边/覆盖层/outbox 删除），此处不得重复删除
         const plan = planPurge(this.db, {
           ownerKey: ownerKeyFor(row.owner_id),
           nodeId: row.node_id,
-          revisions: all.map(r => ({
+          revisions: all.map((r) => ({
             revisionId: r.revision_id,
             contentHash: r.content_hash,
             contentRef: r.content_ref,
@@ -827,8 +1147,16 @@ export class SqliteStorageProvider implements StorageTx {
           reason: reasonCategory,
         });
 
-        const jobs=plan.scheduled.map(({ref})=>Number(this.db.prepare("SELECT seq FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=? AND status='pending' ORDER BY seq DESC LIMIT 1").get(plan.ownerKey,ref)?.seq));
-        return { ok: true as const, revisionId: asRevisionId(row.revision_id), plan,jobs };
+        const jobs = plan.scheduled.map(({ ref }) =>
+          Number(
+            this.db
+              .prepare(
+                "SELECT seq FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=? AND status='pending' ORDER BY seq DESC LIMIT 1",
+              )
+              .get(plan.ownerKey, ref)?.seq,
+          ),
+        );
+        return { ok: true as const, revisionId: asRevisionId(row.revision_id), plan, jobs };
       });
 
       if (!phase1.ok) return phase1;
@@ -846,11 +1174,21 @@ export class SqliteStorageProvider implements StorageTx {
       if (this.blobs && phase1.plan.scheduled.length > 0) {
         try {
           await runCleanup(this.db, this.blobs, { limit: 100 });
-          const jobs=phase1.jobs.map(seq=>this.db.prepare("SELECT status,blob_ref,last_error FROM blob_cleanup_tasks WHERE seq=?").get(seq??null));
-          const completed=jobs.filter(r=>r?.status==='done').length;
-          cleanup={...cleanup,status:completed===jobs.length?'completed':completed?'partial':'scheduled',
-            completedNow:completed,pendingRetry:jobs.length-completed,
-            failed:jobs.filter(r=>r?.status==='failed').map(r=>({ref:String(r?.blob_ref),error:String(r?.last_error)}))};
+          const jobs = phase1.jobs.map((seq) =>
+            this.db
+              .prepare('SELECT status,blob_ref,last_error FROM blob_cleanup_tasks WHERE seq=?')
+              .get(seq ?? null),
+          );
+          const completed = jobs.filter((r) => r?.status === 'done').length;
+          cleanup = {
+            ...cleanup,
+            status: completed === jobs.length ? 'completed' : completed ? 'partial' : 'scheduled',
+            completedNow: completed,
+            pendingRetry: jobs.length - completed,
+            failed: jobs
+              .filter((r) => r?.status === 'failed')
+              .map((r) => ({ ref: String(r?.blob_ref), error: String(r?.last_error) })),
+          };
         } catch {
           cleanup.pendingRetry = phase1.plan.scheduled.length;
         }
@@ -882,7 +1220,7 @@ export class SqliteStorageProvider implements StorageTx {
     const dbFixed = await this.withTx(async () => {
       const orphans = this.db
         .prepare(
-          `SELECT n.node_id FROM nodes n JOIN purge_ledger l ON l.node_id = n.node_id GROUP BY n.node_id`
+          `SELECT n.node_id FROM nodes n JOIN purge_ledger l ON l.node_id = n.node_id GROUP BY n.node_id`,
         )
         .all() as { node_id: string }[];
 
@@ -891,11 +1229,12 @@ export class SqliteStorageProvider implements StorageTx {
         const revs = this.db
           .prepare('SELECT revision_id FROM nodes WHERE node_id=?')
           .all(o.node_id) as { revision_id: string }[];
-        this.cleanupNodeRelations(o.node_id, revs.map(r => r.revision_id));
+        this.cleanupNodeRelations(
+          o.node_id,
+          revs.map((r) => r.revision_id),
+        );
         this.db.prepare('DELETE FROM sensitivity_overlay WHERE node_id=?').run(o.node_id);
-        this.db
-          .prepare("DELETE FROM outbox WHERE entity_id=?")
-          .run(o.node_id);
+        this.db.prepare('DELETE FROM outbox WHERE entity_id=?').run(o.node_id);
         this.db.prepare('DELETE FROM nodes WHERE node_id=?').run(o.node_id);
         fixed += 1;
       }
@@ -945,7 +1284,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
         .prepare(
           `SELECT n.*, so.value AS sensitivity_value FROM nodes n
            LEFT JOIN sensitivity_overlay so ON so.node_id = n.node_id
-           WHERE n.revision_id=?`
+           WHERE n.revision_id=?`,
         )
         .get(revisionIdStr(ref.revisionId)) as NodeRow | undefined;
     }
@@ -953,7 +1292,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
       .prepare(
         `SELECT n.*, so.value AS sensitivity_value FROM nodes n
          LEFT JOIN sensitivity_overlay so ON so.node_id = n.node_id
-         WHERE n.node_id=? AND n.version_state='CURRENT'`
+         WHERE n.node_id=? AND n.version_state='CURRENT'`,
       )
       .get(nodeIdStr(ref.nodeId)) as NodeRow | undefined;
   }
@@ -982,7 +1321,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
           @content_state,@content_ref,@stub_summary,@minimized_blob_ref,@minimized_blob_hash,
           @modality,@confidence,@provenance,@valid_from,@valid_until,@ingested_at,
           NULL,@superseded_by_revision,
-          @owner_id,@layer,@project_id,@agent_id,@visibility,@shared_with)`
+          @owner_id,@layer,@project_id,@agent_id,@visibility,@shared_with)`,
       )
       .run({
         node_id: nodeIdStr(node.node_id),
@@ -997,7 +1336,8 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
         minimized_blob_hash: node.minimized_blob_hash,
         modality: node.modality,
         confidence: node.confidence,
-        provenance: typeof node.provenance === 'string' ? node.provenance : JSON.stringify(node.provenance),
+        provenance:
+          typeof node.provenance === 'string' ? node.provenance : JSON.stringify(node.provenance),
         valid_from: node.valid_from,
         valid_until: node.valid_until,
         ingested_at: node.ingested_at,
@@ -1016,9 +1356,14 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
         .prepare(
           `INSERT INTO sensitivity_overlay(node_id, value, updated_by, reason)
            VALUES(?,?,?,?)
-           ON CONFLICT(node_id) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by`
+           ON CONFLICT(node_id) DO UPDATE SET value=excluded.value, updated_by=excluded.updated_by`,
         )
-        .run(nodeIdStr(node.node_id), node.sensitivity, node.provenance?.agent_id ?? 'unknown', 'write');
+        .run(
+          nodeIdStr(node.node_id),
+          node.sensitivity,
+          node.provenance?.agent_id ?? 'unknown',
+          'write',
+        );
     }
   }
 
@@ -1036,19 +1381,23 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
           `SELECT n.*,
                   (SELECT value FROM sensitivity_overlay so WHERE so.node_id = n.node_id) AS sensitivity_value,
                   n.shared_with
-           FROM nodes n WHERE revision_id IN (?,?)`
+           FROM nodes n WHERE revision_id IN (?,?)`,
         )
         .all(fromStr, toStr) as unknown as NodeRow[];
-      if (both.length !== 2) throw new ForbiddenError('PERMISSION_DENIED: supersedes 边端点必须存在');
+      if (both.length !== 2)
+        throw new ForbiddenError('PERMISSION_DENIED: supersedes 边端点必须存在');
       for (const r of both) {
         const mnode = this.rowToNode(r);
-        if (this.hidden(r.revision_id)||!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
+        if (
+          this.hidden(r.revision_id) ||
+          !isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)
+        ) {
           throw new ForbiddenError('PERMISSION_DENIED: supersedes 边端点不在授权范围');
         }
       }
       this.db
         .prepare(
-          `INSERT INTO edges(type, link_class, "from", "to", weight, created_at) VALUES(?,?,?,?,?,?)`
+          `INSERT INTO edges(type, link_class, "from", "to", weight, created_at) VALUES(?,?,?,?,?,?)`,
         )
         .run(e.type, null, fromStr, toStr, e.weight, e.created_at);
       return;
@@ -1058,7 +1407,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     const nodes = this.db
       .prepare(
         `SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id = n.node_id) AS sensitivity_value
-         FROM nodes n WHERE n.node_id IN (?,?) AND version_state='CURRENT'`
+         FROM nodes n WHERE n.node_id IN (?,?) AND version_state='CURRENT'`,
       )
       .all(fromStr, toStr) as unknown as NodeRow[];
     if (nodes.length !== 2) {
@@ -1067,22 +1416,25 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     }
     for (const r of nodes) {
       const mnode = this.rowToNode(r);
-      if (this.hidden(r.revision_id)||!isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)) {
+      if (
+        this.hidden(r.revision_id) ||
+        !isVisible(auth, this.scopeViewOf(mnode), mnode.sensitivity)
+      ) {
         throw new ForbiddenError('PERMISSION_DENIED: 不能连接不可见的节点（跨工作空间或他人私有）');
       }
     }
 
     this.db
       .prepare(
-        `INSERT INTO edges(type, link_class, "from", "to", weight, created_at) VALUES(?,?,?,?,?,?)`
+        `INSERT INTO edges(type, link_class, "from", "to", weight, created_at) VALUES(?,?,?,?,?,?)`,
       )
       .run(
         e.type,
-        ((e as { link_class?: string }).link_class ?? null),
+        (e as { link_class?: string }).link_class ?? null,
         fromStr,
         toStr,
         e.weight,
-        e.created_at
+        e.created_at,
       );
   }
 
@@ -1097,7 +1449,7 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     this.db
       .prepare(
         `INSERT INTO outbox(kind, entity_id, seq, payload) VALUES(?,?,?,?)
-         ON CONFLICT(kind, entity_id, seq) DO NOTHING`
+         ON CONFLICT(kind, entity_id, seq) DO NOTHING`,
       )
       .run(o.kind, o.entity_id, o.seq, o.payload === undefined ? null : JSON.stringify(o.payload));
   }
@@ -1178,7 +1530,8 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
   private asTxError(e: unknown): TxResult {
     if (e instanceof ForbiddenError) return { ok: false, error: 'PERMISSION_DENIED' };
     const msg = e instanceof Error ? e.message : String(e);
-    if (/AUTH_CONTEXT_REQUIRED|PERMISSION_DENIED/.test(msg)) return { ok: false, error: 'PERMISSION_DENIED' };
+    if (/AUTH_CONTEXT_REQUIRED|PERMISSION_DENIED/.test(msg))
+      return { ok: false, error: 'PERMISSION_DENIED' };
     if (/BLOB_PATH_REJECTED/.test(msg)) return { ok: false, error: 'PERMISSION_DENIED' };
     if (/ARCHIVE_MISSING/.test(msg)) return { ok: false, error: 'ARCHIVE_MISSING' };
     if (/STATE_CONFLICT|MARKER_CONFLICT/.test(msg)) return { ok: false, error: 'STATE_CONFLICT' };
