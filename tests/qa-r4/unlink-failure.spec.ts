@@ -72,6 +72,7 @@ describe('F-7 · unlink-failure', () => {
 
     // ② 成功 worker：重试 → DELETED + done
     const ok = { unlinkIfExists: () => Promise.resolve('removed' as const) };
+    db.prepare("UPDATE blob_cleanup_tasks SET next_attempt_at=unixepoch() WHERE seq=?").run(seq);
     const second = await lifecycle.runCleanup(db, ok, { worker: 'W' });
     expect(second.failed.length).toBe(0);
     expect((db.prepare('SELECT state FROM blob_objects WHERE owner_key=? AND blob_ref=?').get(ownerKey, blobRef) as { state: string }).state).toBe('DELETED');

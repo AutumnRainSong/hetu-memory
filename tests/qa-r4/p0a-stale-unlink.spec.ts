@@ -155,6 +155,7 @@ describe('P0-A · Cleanup Worker stale unlink 安全（隔离删除协议）', (
     expect(t1.retry_count).toBeGreaterThanOrEqual(1);
     expect(await C.blobs.exists(ref)).toBe(true); // canonical 未删（失败保留）
 
+    C.db.prepare("UPDATE blob_cleanup_tasks SET next_attempt_at=unixepoch() WHERE seq=?").run(seq);
     const r2 = await runCleanup(C.db, C.blobs, { worker: 'wf2' });
     expect(r2.removed).toBeGreaterThanOrEqual(1);
     expect(await C.blobs.exists(ref)).toBe(false);

@@ -304,130 +304,135 @@ export interface CleanupOptions {
   limit?: number;
   batchKey?: string;
   worker?: string;
+  maxAttempts?: number;
+  baseSeconds?: number;
+  capSeconds?: number;
 }
 
-/**
- * 阶段二：领取任务 → unlink → 推进状态机（**必须在事务外**）。
- *
- *  领取范围：`pending` / `failed` / 超时未续的 `claimed`（>5 分钟）/
- *  本 worker 自己预留的 `claimed`（阶段一预留后立即续跑）。
- *  成功：`blob_objects` → DELETED + `deleted_at`；任务 → done（带 claim_token）。
- *  失败：任务 → failed、`retry_count+1`、写 `last_error`；对象**保持 DELETING**。
- */
+function failureCode(e: unknown): string {
+  const allowed =
+    /^(EACCES|EPERM|EBUSY|EIO|EROFS|ENOSPC|BLOB_PATH_REJECTED|BLOB_DELETE_FAILED|ENOENT)$/;
+  for (const err of [(e as Error)?.cause, e]) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (typeof code === 'string' && allowed.test(code)) return code;
+    const label = err instanceof Error ? err.message.split(/[: ]/, 1)[0] : '';
+    if (allowed.test(label)) return label;
+  }
+  return 'CLEANUP_IO_ERROR';
+}
+
+export function deadLetters(db: Db, after = 0) {
+  return db
+    .prepare(
+      `SELECT seq AS job_id,gen,kind,attempt_count,last_error,dead_letter_at
+ FROM blob_cleanup_tasks WHERE job_state='dead_letter' AND seq>? ORDER BY seq LIMIT 100`,
+    )
+    .all(after);
+}
+
+// Maintenance only. Retain the physical tombstone and lifetime failure count.
+export function requeueCleanup(db: Db, jobId: number) {
+  return (
+    db
+      .prepare(
+        `UPDATE blob_cleanup_tasks SET status='pending',attempt_count=0,
+ dead_letter_at=NULL,next_attempt_at=NULL,last_error=NULL,claimed_by=NULL,claimed_at=NULL,
+ claim_token=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
+ WHERE seq=? AND job_state='dead_letter'`,
+      )
+      .run(jobId).changes === 1
+  );
+}
+
 export async function runCleanup(
   db: Db,
   blobs: WorkerLike,
   opts: CleanupOptions = {},
 ): Promise<RunCleanupResult> {
-  const limit = opts.limit ?? 25;
+  const { limit = 25, baseSeconds = 1, capSeconds = 60, maxAttempts = 5 } = opts;
+  if (
+    [limit, baseSeconds, capSeconds, maxAttempts].some(
+      (x) => !Number.isSafeInteger(x) || x < 1 || x > 2147483647,
+    ) ||
+    limit > 1000 ||
+    baseSeconds > capSeconds
+  )
+    throw RangeError('INVALID_CLEANUP_OPTIONS');
   const worker = opts.worker ?? opts.batchKey ?? PURGE_WORKER;
   const claimToken = randomUUID();
-
+  // Repeated process crashes must consume the retry budget too.
+  db.prepare(
+    `UPDATE blob_cleanup_tasks SET status='failed',dead_letter_at=unixepoch(),last_error='LEASE_EXPIRED',
+ next_attempt_at=NULL WHERE job_state='leased' AND attempt_count>=max_attempts
+ AND (claimed_at IS NULL OR claimed_at<=unixepoch()-?)`,
+  ).run(CLEANUP_LEASE);
   const tasks = db
     .prepare(
-      `UPDATE blob_cleanup_tasks
-          SET status='claimed', claim_token=?, claimed_by=?, claimed_at=unixepoch('now')
-        WHERE seq IN (
-          SELECT seq FROM blob_cleanup_tasks
-           WHERE status IN ('pending','failed')
-              OR (status='claimed'
-                  AND (claimed_at IS NULL
-                       OR (claim_token IS NULL AND claimed_by = ?)
-                       OR unixepoch('now') - claimed_at >= ?))
-           ORDER BY seq
-           LIMIT ?
-        )
-        RETURNING seq, owner_key, blob_ref, gen, kind, tombstone_state`,
+      `UPDATE blob_cleanup_tasks SET status='claimed',claim_token=?,claimed_by=?,claimed_at=unixepoch(),
+ attempt_count=attempt_count+1,max_attempts=CASE WHEN attempt_count=0 THEN ? ELSE max_attempts END,next_attempt_at=NULL
+ WHERE seq IN (SELECT seq FROM blob_cleanup_tasks WHERE job_state='pending'
+ OR (job_state='retry_wait' AND (next_attempt_at IS NULL OR next_attempt_at<=unixepoch()))
+ OR (job_state='leased' AND attempt_count<max_attempts AND
+   (claimed_at IS NULL OR (claim_token IS NULL AND claimed_by=?) OR claimed_at<=unixepoch()-?))
+ ORDER BY seq LIMIT ?)
+ RETURNING seq,owner_key,blob_ref,gen,kind,tombstone_state,attempt_count`,
     )
-    .all(claimToken, worker, worker, CLEANUP_LEASE, limit) as {
-    tombstone_state: string;
+    .all(claimToken, worker, maxAttempts, worker, CLEANUP_LEASE, limit) as {
     seq: number;
     owner_key: string;
     blob_ref: string;
     gen: number;
-    kind: 'main' | 'archive';
+    kind: string;
+    tombstone_state: string;
+    attempt_count: number;
   }[];
-
   const result: RunCleanupResult = { attempted: tasks.length, removed: 0, failed: [] };
-
   for (const t of tasks) {
     const taskGen = Number(t.gen);
-    // ── P0-A 所有权 + 状态 gate（在物理删除前）──
-    //    旧 Worker A 在「认领后、isolate 前」暂停，B 接管完成并置对象 DELETED、随后同 hash
-    //    重新创建新 generation（对象复活为 ACTIVE）。A 恢复后若执行，必须不误删新 canonical。
-    //    对 gen-aware 任务：仅当对象 ACTIVE 且 gen 与 task.gen 相关……见下。
+    const identity = [t.seq, t.owner_key, t.blob_ref, taskGen, claimToken, worker];
+    const owned =
+      "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND claimed_by=? AND status='claimed'";
+    function fail(code: string) {
+      const delay = Math.min(capSeconds, baseSeconds * 2 ** Math.min(31, t.attempt_count - 1));
+      const change = db
+        .prepare(
+          `UPDATE blob_cleanup_tasks SET status='failed',retry_count=retry_count+1,last_error=?,
+ dead_letter_at=CASE WHEN attempt_count>=max_attempts THEN unixepoch() END,
+ next_attempt_at=CASE WHEN attempt_count<max_attempts THEN unixepoch()+? END,
+ updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE ${owned}`,
+        )
+        .run(code, delay, ...identity);
+      if (change.changes === 1) result.failed.push({ seq: t.seq, ref: t.blob_ref, error: code });
+    }
+    function complete(reason: string) {
+      return (
+        db
+          .prepare(
+            `UPDATE blob_cleanup_tasks SET status='done',terminal_reason=?,completed_at=unixepoch(),last_error=NULL,
+ updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE ${owned}`,
+          )
+          .run(reason, ...identity).changes === 1
+      );
+    }
     const revived = db
-      .prepare(`SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?`)
-      .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
-
-    // 对象已复活为 ACTIVE（新 generation 已合法存在/被重建）：
-    // 若对象 gen != task.gen，说明本任务是旧代清理，未删/删之后不得 affect 新对象 → 走旧代路径。
-    // 若对象 gen === task.gen 且 ACTIVE（当前代对象却被本清理任务认领），绝不可删除当前使用中的文件；
-    // 也不得伪造 done —— 必须真实确认 task.gen 物理文件状态：ENOENT→可安全终态；仍存在→置 failed
-    // 隔离等对账（任务书 §5.2：状态冲突不得伪造删除完成）。
-    if (revived && revived.state === 'ACTIVE' && Number(revived.gen) === taskGen) {
-      const genPath = BlobStore.genRefFor(t.blob_ref, taskGen);
-      if (!blobs.exists) {
-        // 无 exists 能力 → 无法安全判定当前代文件是否在用 → failed 隔离，绝不伪造 done。
-        db.prepare(
-          `UPDATE blob_cleanup_tasks
-             SET status='failed', retry_count=retry_count+1, last_error='revived-active-no-exists-capability',
-                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-        result.failed.push({
-          seq: t.seq,
-          ref: t.blob_ref,
-          error: 'revived-active-no-exists-capability',
-        });
-        continue;
-      }
-      let fileExists = true;
+      .prepare('SELECT state,gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+      .get(t.owner_key, t.blob_ref);
+    if (revived && revived.gen === taskGen && revived.state === 'WRITING') {
+      fail('WRITING_CONFLICT');
+      continue;
+    }
+    if (revived && revived.gen === taskGen && revived.state === 'ACTIVE') {
       try {
-        fileExists = await blobs.exists(genPath);
+        if (!blobs.exists) fail('revived-active-no-exists-capability');
+        else if (await blobs.exists(BlobStore.genRefFor(t.blob_ref, taskGen)))
+          fail('revived-active-current-gen-file-present');
+        else if (t.tombstone_state === 'not_isolated') complete('orphan');
+        else fail('ACTIVE_TOMBSTONE_CONFLICT');
       } catch (e) {
-        // 权限/IO 等非 ENOENT：不能判定，进入 failed 保留，交由对账。
-        db.prepare(
-          `UPDATE blob_cleanup_tasks
-             SET status='failed', retry_count=retry_count+1, last_error=?,
-                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-        ).run(
-          e instanceof Error ? e.message : String(e),
-          t.seq,
-          t.owner_key,
-          t.blob_ref,
-          taskGen,
-          claimToken,
-        );
-        result.failed.push({ seq: t.seq, ref: t.blob_ref, error: 'revived-check-failed' });
-        continue;
-      }
-      if (!fileExists) {
-        // 文件确已不存在 → 可安全终态（物理删除已被他处确认），done/orphan。
-        db.prepare(
-          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
-             updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-      } else {
-        // 文件仍存在且为当前代正在使用 → 不删除、不伪造，置 failed 隔离。
-        db.prepare(
-          `UPDATE blob_cleanup_tasks
-             SET status='failed', retry_count=retry_count+1, last_error='revived-active-current-gen-file-present',
-                 updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-        result.failed.push({
-          seq: t.seq,
-          ref: t.blob_ref,
-          error: 'revived-active-current-gen-file-present',
-        });
+        fail(failureCode(e));
       }
       continue;
     }
-    // 对象已复活为 ACTIVE 但 gen != task.gen（旧代任务）：按旧代路径删除 task.gen 物理文件后 superseded。
-
     try {
       // ── P0-A 物理删除协议（A9）：删除目标必须用 task.gen 的世代路径（不可复用）──
       //    当前代（task.gen === 对象 gen）unlink `genRefFor(logicalRef, task.gen)` 后把对象置 DELETED；
@@ -441,9 +446,8 @@ export async function runCleanup(
         throw Error('cleanup requires tombstone capability');
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
         // Persist the physical identity before rename. Lease takeover changes only claim_token.
-        const fence =
-          "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'";
-        const keys = [t.seq, t.owner_key, t.blob_ref, taskGen, claimToken];
+        const fence = owned,
+          keys = identity;
         const row = db
           .prepare(
             `UPDATE blob_cleanup_tasks SET
@@ -476,79 +480,36 @@ export async function runCleanup(
         await blobs.remove(genPath);
       }
 
-      // ── 终态：仅当前代任务（对象仍 DELETING 且 gen=task.gen）才推进对象到 DELETED ──
-      const objDel = db
-        .prepare(
-          `UPDATE blob_objects SET state='DELETED', deleted_at=unixepoch('now')
-          WHERE owner_key=? AND blob_ref=? AND gen=? AND state='DELETING'
-            AND EXISTS (
-              SELECT 1 FROM blob_cleanup_tasks t2
-               WHERE t2.seq=? AND t2.owner_key=? AND t2.blob_ref=? AND t2.gen=? 
-                 AND t2.claim_token=? AND t2.status='claimed')`,
-        )
-        .run(t.owner_key, t.blob_ref, taskGen, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-
-      if (Number(objDel.changes) === 1) {
-        // 当前代成功 → done/unlinked
-        db.prepare(
-          `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
-             updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-            WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-        ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-      } else {
-        // 对象行缺失（孤儿任务）或 gen 已推进 / 对象非 DELETING → 相应终态
-        const curObj = db
-          .prepare('SELECT state, gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
-          .get(t.owner_key, t.blob_ref) as { state: string; gen: number } | undefined;
-        if (!curObj) {
-          // 孤儿对象：物理文件已按 task.gen 删除/ENOENT → done/orphan
-          db.prepare(
-            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='orphan',
-               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-        } else if (Number(curObj.gen) !== taskGen || curObj.state !== 'DELETING') {
-          // 对象 gen 已推进到新代（或不再是 DELETING）→ 旧代 superseded（不触碰对象行）
-          db.prepare(
-            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='superseded',
-               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'
-                AND EXISTS (
-                  SELECT 1 FROM blob_objects o
-                   WHERE o.owner_key=? AND o.blob_ref=? AND (o.gen<>? OR o.state<>'DELETING'))`,
-          ).run(
-            t.seq,
-            t.owner_key,
-            t.blob_ref,
-            taskGen,
-            claimToken,
-            t.owner_key,
-            t.blob_ref,
-            taskGen,
-          );
-        } else {
-          // 对象 DELETING 但 objDel changes=0：幂等保守视为 unlinked
-          db.prepare(
-            `UPDATE blob_cleanup_tasks SET status='done', terminal_reason='unlinked',
-               updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-              WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-          ).run(t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
+      // The object and job must commit together. A lost lease cannot count as success.
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const current = db
+          .prepare('SELECT state,gen FROM blob_objects WHERE owner_key=? AND blob_ref=?')
+          .get(t.owner_key, t.blob_ref);
+        const reason = !current
+          ? 'orphan'
+          : current.gen === taskGen && current.state === 'DELETING'
+            ? 'unlinked'
+            : 'superseded';
+        const done = complete(reason);
+        if (done && reason === 'unlinked') {
+          const change = db
+            .prepare(
+              "UPDATE blob_objects SET state='DELETED',deleted_at=unixepoch() WHERE owner_key=? AND blob_ref=? AND gen=? AND state='DELETING'",
+            )
+            .run(t.owner_key, t.blob_ref, taskGen);
+          if (change.changes !== 1) throw Error('STATE_CONFLICT');
         }
+        db.exec('COMMIT');
+        if (done) result.removed++;
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
       }
-      result.removed += 1;
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // 终态失败用完整身份 fencing（含 seq/owner/ref/gen/claim_token/status）
-      db.prepare(
-        `UPDATE blob_cleanup_tasks
-            SET status='failed', retry_count=retry_count+1, last_error=?,
-                updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now')
-          WHERE seq=? AND owner_key=? AND blob_ref=? AND gen=? AND claim_token=? AND status='claimed'`,
-      ).run(msg, t.seq, t.owner_key, t.blob_ref, taskGen, claimToken);
-      result.failed.push({ seq: t.seq, ref: t.blob_ref, error: msg });
+      fail(failureCode(e));
     }
   }
-
   return result;
 }
 
@@ -593,7 +554,10 @@ export async function reconcileBlobs(
   // 清理已完成的陈旧任务行（done 不再占用部分唯一索引）
   db.prepare(`DELETE FROM blob_cleanup_tasks WHERE status='done'`).run();
 
-  return { pendingRetry: res.failed.length, filesRemoved: res.removed, hadPending };
+  const pendingRetry = Number(
+    db.prepare("SELECT COUNT(*) n FROM blob_cleanup_tasks WHERE status<>'done'").get()?.n,
+  );
+  return { pendingRetry, filesRemoved: res.removed, hadPending };
 }
 
 // ───────────────────────── P0-B2 补偿辅助 ─────────────────────────
