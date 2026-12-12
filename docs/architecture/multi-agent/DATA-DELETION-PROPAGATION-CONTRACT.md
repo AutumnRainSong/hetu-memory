@@ -1,6 +1,6 @@
 # 河图 HeTu：跨模块内容删除、派生数据传播与防复活契约 v1.1
 
-> 状态：M2/M3/M4/M5 跨模块**正式设计基线**（经独立架构红队审查 + 员工整改收敛）。本文件冻结产品语义与可靠性不变量；**整改矩阵、状态机、跨模块依赖、待用户决策见 `M2-DATA-DELETION-FIX-BASELINE.md`**。仍不授权修改生产代码、数据库迁移或 M1-C/M2 冻结文件。
+> 状态：M2/M3/M4/M5 跨模块**正式设计基线**（经独立架构红队审查 + 员工整改收敛）。本文件冻结产品语义与可靠性不变量；**整改矩阵、状态机、跨模块依赖、已确认决策见 `M2-DATA-DELETION-FIX-BASELINE.md`**。仍不授权修改生产代码、数据库迁移或 M1-C/M2 冻结文件。
 > 目标：让用户发起 Forget/Purge 后，河图能够准确识别内容的来源、所有受管副本和派生物，阻止继续读取/派发/重建，可靠清理本地数据，并在跨设备、备份、宿主和外部模型服务边界上如实报告删除状态。
 > 修订记录（v1.1）：
 >   - 独立架构红队审查确认 4 P0 + 5 P1（C-22..C-27），PASS WITH REQUIRED CHANGES。
@@ -146,7 +146,7 @@ Minimize 的含义是将原始内容移入受控归档区，使其退出普通�
 为避免“删一个摘要却误删整段对话”或“删除按钮看似成功但原始内容仍可重新提炼”，每次删除请求应明确其目标范围：
 
 - **OBJECT_AND_DESCENDANTS**：目标逻辑记忆及其所有 revision、内容副本、摘要、索引、缓存和派生物。上游原始会话内容仍按 M3 自身保留政策管理，但必须写入“禁止从这些来源自动重建该对象/派生物”的 suppression marker。
-- **SOURCE_AND_DESCENDANTS**：指定原始来源事件/附件及其全部下游派生内容；适用于用户要求连源材料一起永久删除的场景。
+- **SOURCE_AND_DESCENDANTS**：指定原始来源事件/附件及其全部下游派生内容；适用于用户要求连源材料一起永久删除的场景。Agent 只能申请 SOURCE_AND_DESCENDANTS 删除。须展示项目、来源与派生影响范围，由具备该项目管理权限的用户明确批准。执行前复核权限和批准范围，未批准、权限失效或范围变化时拒绝执行。
 - **PROJECT_SCOPE**：针对项目明确范围内的全部正式项目记忆和派生内容；必须经过独立项目级授权与确认。
 
 不能从一次 Node Purge 擅自推断用户要求删除整段 Session；也不能在用户选择“永久删除来源内容”时只删下游 Node。UI 必须用用户可理解的语言描述影响范围，并显示关联来源数量/外部副本限制。
@@ -436,7 +436,7 @@ Agent 执行必须把任务相关内容传给 Host/Runtime，这会形成 HeTu �
 | DEL-06 | 派生摘要来自多个来源，其中一项被 Purge | 摘要失效并从剩余合法源重建，或整体隔离/删除 |
 | DEL-07 | 某副本无 Derivation Manifest | 标记 UNKNOWN_LINEAGE，阻断读取/导出并进入核查 |
 | DEL-08 | 同一主区 Blob 被两个合法对象引用 | Purge 一个对象不破坏另一个有效对象 |
-| DEL-09 | 同内容 Hash 出现在不同 Project/Owner | 不发生无授权跨项目级联删除 |
+| DEL-09 | 同内容 Hash 出现在不同 Project/Owner | 同 Owner 不同项目的主区、归档均无物理共享，删除一方不影响另一方 |
 | DEL-10 | 同一作用域内删除内容换 Node ID 再导入 | scoped deletion marker 阻止复活 |
 | DEL-11 | Deletion Event 重复导入 | 相同 ID+Hash 幂等去重 |
 | DEL-12 | 相同 Deletion Event ID、不同 payload hash | 冲突隔离，不静默覆盖 |
@@ -453,7 +453,7 @@ Agent 执行必须把任务相关内容传给 Host/Runtime，这会形成 HeTu �
 | DEL-23 | Host Command 已派发且上下文已发送 | 向 Adapter/Host 请求删除；未确认前状态为 EXTERNAL_CLEANUP_PENDING |
 | DEL-24 | Host/Adapter 不支持内容删除 | 标记 EXTERNAL_UNCONFIRMED，不显示全范围 Purge Complete |
 | DEL-25 | 第三方模型服务保留策略不可控 | 显示供应商边界与未确认副本，不宣称远程删除完成 |
-| DEL-26 | SOURCE_AND_DESCENDANTS 删除 RAW Event | 精确删除事件及所有 Digest/Node/索引/缓存后代；保留同 Session 无关事件 |
+| DEL-26 | SOURCE_AND_DESCENDANTS 删除 RAW Event | Agent 自批、无项目管理权限或批准范围变化均拒绝且无删除副作用；项目管理员明确批准后精确删除事件及所有 Digest/Node/索引/缓存后代；保留同 Session 无关事件 |
 | DEL-27 | OBJECT_AND_DESCENDANTS 保留 RAW 源事件 | 写入 suppression marker，Digest/重放不能重建该对象 |
 | DEL-28 | Digest Worker 在删除前入队、删除后提交 | 最终事务重新检查墓碑，拒绝写入新摘要 |
 | DEL-29 | M1 Outbox 项目/Owner 级 payload 引用已删对象 | 消费端按删除版本过滤；不能遗留重建通道 |

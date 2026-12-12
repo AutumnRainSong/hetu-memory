@@ -2,7 +2,7 @@
 
 > 状态：**设计修订与实施拆解**（本轮设计冻结候选，不修改 `src/**`、不实施代码、不合并 PR）。
 > 依据：`DATA-DELETION-PROPAGATION-CONTRACT.md` v1.0 + 独立架构红队审查《M2-DATA-DELETION-INDEPENDENT-REVIEW》（4 P0 + 5 P1，C-22..C-27）。
-> 目的：把建议稿收敛为可进入编码阶段的正式删除传播设计基线，修正 P0/P1 缺陷缺口，明确跨模块依赖与待用户决策。
+> 目的：把建议稿收敛为可进入编码阶段的正式删除传播设计基线，修正 P0/P1 缺陷缺口，明确跨模块依赖与已确认决策。
 > 代码基线：PR #7 文档分支 `972217e`（契约所指 R3 代码基线 `d319fed`）；**最新实现基线 `r4/employee1-continuation`**（M1-C，含 `blob_cleanup_tasks` 新一代清理机制）。
 
 ---
@@ -16,7 +16,7 @@
 | **P0-A** purge/reconcile 在提交前物理删除 | `purge()` 在 `withTx` 回调内 `BlobStore.remove` | 已两阶段：`claimForDeletion` 单 SQL 原子 ACTIVE→DELETING（不在事务内删文件）；`runCleanup` 事务外 unlink（`blob-lifecycle.ts` 注释「阶段二 runCleanup：事务外」） | **已闭环**；M2 需把同一两阶段扩展覆盖到 M3/M4/M5/Host 副本，而非重做主区 purge |
 | **P0-B** failed 无法重试 | reconcile 只领 `status='pending'` | `runCleanup` 领取谓词 `status IN ('pending','failed')` + `claimed_at` 租约 + `retry_count`/`last_error`（`blob-lifecycle.ts:338`） | **核心已闭环**；残口：无显式 `retry_wait`/`next_attempt_at`/`dead_letter`（无限立即重试、无死信可见）→ 本基线补状态机扩展 |
 | **P0-C** BlobStore 误报删除成功 | `remove()` 吞异常 | `remove()` ENOENT 幂等 / 其余抛 `BlobDeleteError`；`BlobIoError`/`BlobMissingError`/`BlobPathError` 分类（`blob-store.ts:384-396`） | **已闭环**；M2 清理 Worker 需保留非 ENOENT 为失败并入重试 |
-| **P0-D** 共享 Blob 无引用保护 | 无全局引用计数 | `blob_refs` 行即引用数；`claimForDeletion` 单 SQL `UPDATE...AND NOT EXISTS(blob_refs)` 引用归零才转 DELETING（`blob-lifecycle.ts:166`）；`removeBlobRef(...,gen)` 精确撤销 | **已闭环（main/archive blob 粒度）**；残口 = D-PENDING-01（跨项目物理共享边界） |
+| **P0-D** 共享 Blob 无引用保护 | 无全局引用计数 | `blob_refs` 行即引用数；`claimForDeletion` 单 SQL `UPDATE...AND NOT EXISTS(blob_refs)` 引用归零才转 DELETING（`blob-lifecycle.ts:166`）；`removeBlobRef(...,gen)` 精确撤销 | **已闭环（main/archive blob 粒度）**；残口 = D-08（跨项目物理共享边界） |
 
 **结论**：M2 整改不是重做 M1-C 已完成的主区/归档 Blob 生命周期，而是：(a) 补 P0-B 状态机残口（retry_wait/dead_letter）；(b) 把 M1-C 已有的两阶段 + fencing 语义**推广**到 M3/M4/M5/Host/导出的全部受管副本；(c) 定义跨模块删除事件协议与 M3 Source Event 身份（P1-D）。M1-C 已冻结，不重开。
 
@@ -81,7 +81,7 @@ pending ─领取(围栏 CAS)─▶ leased ─成功─▶ succeeded
 - 任何非 ENOENT 失败进入 retry_wait → dead_letter，绝不伪报成功。
 
 ### 2.3 P0-D：共享 Blob 并发安全（M1-C 已实现主逻辑，本基线补「独立实例身份 + 反例」）
-M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion` 单 SQL 原子围栏」闭环主区/归档共享。本基线正式冻结该结论，并澄清 D-PENDING-01（跨项目）：
+M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion` 单 SQL 原子围栏」闭环主区/归档共享。本基线正式冻结该结论，并澄清 D-08（跨项目）：
 
 - **物理身份 vs 逻辑引用**：物理 = `owner_key + blob_ref + gen`（`genRefFor` 路径）；逻辑 = `blob_refs` 的 (owner,ref,node,revision,kind,gen) 行。
 - **引用登记与 GC 状态转换事务内协调**：`registerBlobRef`（事务内）/ `claimForDeletion`（事务内 `NOT EXISTS blob_refs` 才 ACTIVE→DELETING）。
@@ -89,7 +89,7 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 - **删除中新写入同内容**：走新 gen（`reserveGeneration` DELETED→gen+1 WRITING），旧 gen 由 cleanup 按 task.gen 删，物理路径不相交。
 - **物理删除后崩溃收敛**：两阶段 + 持久 Job；gen 路径隔离保证迟到 Worker 只删自己 gen。
 - **多 Node/Revision/Artifact 引用**：`blob_refs` 多行引用；`claimForDeletion` 归零才认领；`removeBlobRef(...,gen)` 精确撤销单引用。
-- **跨项目**：D-PENDING-01（§6.1）——首版建议**禁止跨项目物理共享**（owner namespace 已隔离）；同项目去重是否保留另行论证。
+- **跨项目**：见 D-08（§6.1），Owner 隔离不足以满足要求。
 
 **反例验证（必须写进测试）**：两对象引用同 blob，删其一 → 另一个 `claimForDeletion` 仍 HAS_REFS，物理文件保留；仅当二者皆断引用 → DELETING → cleanup 删文件。并发时序见 §9 附图。
 
@@ -201,40 +201,41 @@ M1-C 已用「内容寻址路径 + `blob_refs` 引用计数 + `claimForDeletion`
 
 ---
 
-## 6. 待用户决策（D-PENDING，非已确认，不写入 DECISIONS.md）
+## 6. 已确认决策（DECISIONS.md D-07 至 D-10）
 
-> 仅三项未决。**Minimize 归档永久保留已由用户确认（DECISIONS.md D-07），不再属于待决项。**
+D-07 要求 Minimize 归档默认永久保留，不自动删除。
 
-### 6.1 D-PENDING-01：Blob 共享边界
-- 推荐：首版**禁止跨项目物理 Blob 共享**（owner/project 隔离）；同项目内容去重保留需结合引用生命周期与并发回收论证。
+### 6.1 D-08：Blob 共享边界
+- 禁止跨项目物理共享主区和归档 Blob，包括同一 Owner 下的不同项目。同项目仅在引用登记、并发回收和恢复保护验证通过后允许去重。
 - **当前实现事实（R6 修正）**：现有 Blob 身份以 **Owner 命名空间**为基础（`ownerKeyFor(ownerId)` → `workspaces/<owner-key>/...`），**尚未实现 Project 级物理隔离**；相同 Owner 下不同 Project 仍共享同一物理命名空间，其引用保护由 `blob_refs`（(owner,ref,node,revision,kind,gen) 行）+ `claimForDeletion NOT EXISTS ref` 承担。**不得在文档中未经验证声称已实现 Project 级隔离。**
-- 方案 A（禁全部去重）：安全最简，磁盘/写入放大。
-- 方案 B（同项目去重 + 跨项目隔离）：按 owner+project 命名空间 + 引用围栏，代价命名空间/身份复杂度。
-- 底线：不得仅凭 Hash 判断可删；Owner 隔离不能替代同 Owner 多引用保护（已由 blob_refs + 原子认领保证）。
+- 实施时按 Owner 与 Project 区分物理身份，迁移旧引用前核实归属，禁止仅凭内容 Hash 回收。
 
-### 6.2 D-PENDING-02：离线设备与第三方删除边界
-- 只报告已验证删除状态；不承诺离线/第三方副本已删。明确区分：已同步设备 / 未同步设备 / 旧备份 / 外部 Host / 第三方模型服务 / 不支持删除或无法确认的副本。
+### 6.2 D-09：离线设备与第三方删除边界
+只报告已验证的删除结果。按设备、备份、Host 和第三方服务分别展示状态，离线或无法核实的副本标为 UNCONFIRMED，不得以本机完成推断全局完成。
 
-### 6.3 D-PENDING-03：SOURCE_AND_DESCENDANTS 授权等级
-- Agent 发起删除申请，须项目权限用户明确批准。比较：普通对象删除 / 来源及全部派生 / 项目范围删除的权限、审批界面、影响范围预览、二次确认差异。
+### 6.3 D-10：来源及全部派生内容的删除授权
+Agent 只能申请 SOURCE_AND_DESCENDANTS 删除。须展示项目、来源与派生影响范围，由具备该项目管理权限的用户明确批准。执行前复核权限和批准范围，未批准、权限失效或范围变化时拒绝执行。
 
 ---
 
 ## 7. DEL 测试重新分级（DEL-01..44）
 
-> 每个测试标 **主依赖模块**（当前可执行前提）+ **附加依赖**。**Forget SPI 尚未实现 → DEL-02/03（Forget/Unforget/Revive 相关）不得标为「当前可执行」。** 状态名对齐 `pending/leased/retry_wait/succeeded/dead_letter`（不再用 `failed`/`done`）。**每个 DEL 编号唯一对应一个场景。**
+依赖表示实施前提，不代表测试已通过。DEL-01、DEL-02、DEL-03 依赖 Forget/Unforget SPI，尚不可执行。DEL-32、DEL-33、DEL-34、DEL-37 需真实环境或故障注入。逐项场景见 ACCEPTANCE-TESTS.md §M。
 
-| 等级（主依赖） | DEL |
+| 依赖 | 验收编号 |
 |---|---|
-| **当前 M2 可执行**（M1-C 已支撑两阶段/fencing/错误分类） | DEL-01, DEL-04, DEL-05, DEL-08, DEL-09, DEL-10, DEL-31, DEL-32, DEL-33, DEL-34, DEL-35, DEL-36, DEL-37, DEL-38, DEL-39, DEL-40 |
-| **依赖 M1-C 增量**（Forget/Unforget/MARKER_CONFLICT） | DEL-02, DEL-03, DEL-26, DEL-27, DEL-28, DEL-29, DEL-30 |
-| **依赖 M3**（Source Event ID / Digest / 血缘） | DEL-06, DEL-26, DEL-27, DEL-28（血缘不完整隔离用 **DEL-07**） |
-| **依赖 M4**（FTS/HNSW/Graph 投影） | DEL-21, DEL-30 |
-| **依赖 M5**（Task/Checkpoint/Handoff/Proposal） | DEL-02（调度器/Agent 上下文）, DEL-18, DEL-19, DEL-22, DEL-23 |
-| **依赖 Host Adapter**（真实回执） | DEL-23, DEL-24, DEL-25 |
-| **需要真实环境/故障注入** | DEL-32, DEL-33, DEL-34, DEL-37 |
-
-> 说明：血缘不完整隔离对应合同 §18 的 **DEL-07（某副本无 Derivation Manifest → 标记 UNKNOWN_LINEAGE 阻断并核查）**，不再占用 DEL-42。DEL-42 唯一表示「Minimize 容量不足拒绝新操作」。
+| M1-C 增量 + M2 | DEL-01、DEL-03、DEL-29 |
+| M1-C 增量 + M2 + M5 | DEL-02 |
+| M1-C + M2 | DEL-04、DEL-05、DEL-08、DEL-32、DEL-33、DEL-34、DEL-35、DEL-36、DEL-37、DEL-38、DEL-39、DEL-40、DEL-41、DEL-42、DEL-43 |
+| M2 + M3 | DEL-06、DEL-07、DEL-26、DEL-27、DEL-28 |
+| M1-C 项目隔离 + M2 | DEL-09 |
+| M2 + M5 可携带记忆 | DEL-10、DEL-11、DEL-12、DEL-13、DEL-14、DEL-15、DEL-16 |
+| M2 + M5 | DEL-17、DEL-18、DEL-19、DEL-20、DEL-22 |
+| M2 + M4 + M5 | DEL-21 |
+| M2 + M5 Host Adapter | DEL-23、DEL-24、DEL-25 |
+| M1-C 增量 + M2 + M4 | DEL-30 |
+| M1-C + M2 + M5 导入 | DEL-31 |
+| M1-C 状态机增量 + M2 | DEL-44 |
 
 **新增 Minimize 保留验收 + dead_letter（唯一编号）**：
 | ID | 场景 | 依赖 | 必须通过结果 |
@@ -278,7 +279,7 @@ t5 期间若 A/B 迟到写入同内容：registerBlobRef 见 DELETING → BLOB_B
 
 ## 10. 与其他文档关系
 - 本基线是删除传播的**权威整改基线**；`DATA-DELETION-PROPAGATION-CONTRACT.md`（v1.1）语义不变量不变，代码事实章节升级到 M1-C 分支现状。
-- D-PENDING-01/02/03 仅在本文 §6 呈现为「待用户决策」，不入 DECISIONS.md。**Minimize 归档保留已由用户确认为 DECISIONS.md D-07，不再属于待决项。**
+- D-07 至 D-10 已写入 DECISIONS.md，实施状态须独立验证。
 - 验收清单/发布范围/研发计划引用本文档作为删除传播的正式设计基线。
 
 **出口**：本基线完成即满足「可进入编码阶段」的前置设计条件；编码实施另行签发，不在本轮执行。
