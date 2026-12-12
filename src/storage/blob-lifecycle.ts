@@ -337,9 +337,10 @@ export async function runCleanup(
            ORDER BY seq
            LIMIT ?
         )
-        RETURNING seq, owner_key, blob_ref, gen, kind`,
+        RETURNING seq, owner_key, blob_ref, gen, kind, tombstone_state`,
     )
     .all(claimToken, worker, worker, CLEANUP_LEASE, limit) as {
+    tombstone_state: string;
     seq: number;
     owner_key: string;
     blob_ref: string;
@@ -433,6 +434,11 @@ export async function runCleanup(
       //    旧代任务（task.gen < 对象 gen）只能 unlink 自己 gen 的物理文件，绝不触碰新 canonical。
       const genPath = BlobStore.genRefFor(t.blob_ref, taskGen);
 
+      if (
+        t.tombstone_state !== 'not_isolated' &&
+        (!blobs.isolateForDelete || !blobs.unlinkTombstone)
+      )
+        throw Error('cleanup requires tombstone capability');
       if (blobs.isolateForDelete && blobs.unlinkTombstone) {
         // Persist the physical identity before rename. Lease takeover changes only claim_token.
         const fence =

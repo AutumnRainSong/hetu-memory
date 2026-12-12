@@ -79,12 +79,12 @@ export interface Migration {
   down?: string | ((db: Db) => void);
 }
 
-import {migration as m007} from './migrations/007_identity.ts';
-import {migration as m008} from './migrations/008_terms.ts';
-import {migration as m009} from './migrations/009_tombstone.ts';
-import {migration as m010} from './migrations/010_visibility.ts';
-import {migration as m011} from './migrations/011_runtime.ts';
-import {migration as m012} from './migrations/012_tasks.ts';
+import { migration as m007 } from './migrations/007_identity.ts';
+import { migration as m008 } from './migrations/008_terms.ts';
+import { migration as m009 } from './migrations/009_tombstone.ts';
+import { migration as m010 } from './migrations/010_visibility.ts';
+import { migration as m011 } from './migrations/011_runtime.ts';
+import { migration as m012 } from './migrations/012_tasks.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
   m002 as Migration,
@@ -92,7 +92,12 @@ export const MIGRATIONS: Migration[] = [
   m004 as Migration,
   m005 as Migration,
   m006 as Migration,
-  m007, m008, m009, m010, m011, m012,
+  m007,
+  m008,
+  m009,
+  m010,
+  m011,
+  m012,
 ];
 
 function ensureMetaTable(db: Db): void {
@@ -103,7 +108,7 @@ function ensureMetaTable(db: Db): void {
 
 function appliedVersions(db: Db): Set<number> {
   const rows = db.prepare('SELECT version FROM schema_migrations').all() as { version: number }[];
-  return new Set(rows.map(r => r.version));
+  return new Set(rows.map((r) => r.version));
 }
 
 declare global {
@@ -117,7 +122,7 @@ declare global {
 /** 运行未应用的 migration；target 用于测试（只升级到指定版本）。 */
 export function runMigrations(
   db: Db,
-  opts: MigrationOptions = {}
+  opts: MigrationOptions = {},
 ): { applied: number[] } | DryRunReport {
   // ── P1-D：dryRun 必须在 Runner 最外层拦截，早于 schema_migrations 创建与任何 Migration ──
   if (opts.dryRun) {
@@ -146,7 +151,11 @@ export function runMigrations(
     } catch (e) {
       // 应用层显式事务标记：node:sqlite 在 DDL（ALTER/DROP/RENAME）后 isInTransaction 可能
       // 不可靠（设计 §21 D5）。用 db.isTransactionOpen 尽力判定，失败则保守回滚。
-      try { db.exec('ROLLBACK'); } catch { /* 已无活动事务 */ }
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        /* 已无活动事务 */
+      }
       throw e;
     }
     ran.push(m.version);
@@ -162,50 +171,56 @@ export function runMigrations(
  */
 export function rollbackTo(db: Db, targetVersion: number): { rolledBack: number[] } {
   ensureMetaTable(db);
-  const applied = appliedVersions(db);
+  // Down is atomic across versions: a late guard must not leave an older partial schema.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const applied = appliedVersions(db);
 
-  // 只有当本次回滚会触及 004/005（即 target < 5）时，清理队列才可能被丢弃
-  const wouldDropCleanupQueue = targetVersion < 5 && applied.has(5);
-  if (wouldDropCleanupQueue) {
-    const p = preflight(db, {});
-    if (p.cleanupTasksIncomplete > 0) {
-      const rows = db
-        .prepare(
-          `SELECT seq, owner_key, blob_ref, status FROM blob_cleanup_tasks
+    // 只有当本次回滚会触及 004/005（即 target < 5）时，清理队列才可能被丢弃
+    const wouldDropCleanupQueue = targetVersion < 5 && applied.has(5);
+    if (wouldDropCleanupQueue) {
+      const p = preflight(db, {});
+      if (p.cleanupTasksIncomplete > 0) {
+        const rows = db
+          .prepare(
+            `SELECT seq, owner_key, blob_ref, status FROM blob_cleanup_tasks
             WHERE status IN ('pending','claimed','failed')
-            ORDER BY seq LIMIT 50`
-        )
-        .all() as { seq: number; owner_key: string; blob_ref: string; status: string }[];
-      const lines = rows
-        .map(t => `  [${t.status}] ${t.owner_key} ${t.blob_ref} (seq=${t.seq})`)
-        .join('\n');
-      throw new Error(
-        `MIGRATION_ABORTED: 存在 ${p.cleanupTasksIncomplete} 个未完成的 Blob 清理任务，拒绝回滚（target=${targetVersion}）。\n` +
-          `未完成任务：\n${lines}\n` +
-          `请先运行 reconcileBlobs() 完成物理清理后再重试回滚。`
-      );
+            ORDER BY seq LIMIT 50`,
+          )
+          .all() as { seq: number; owner_key: string; blob_ref: string; status: string }[];
+        const lines = rows
+          .map((t) => `  [${t.status}] ${t.owner_key} ${t.blob_ref} (seq=${t.seq})`)
+          .join('\n');
+        throw new Error(
+          `MIGRATION_ABORTED: 存在 ${p.cleanupTasksIncomplete} 个未完成的 Blob 清理任务，拒绝回滚（target=${targetVersion}）。\n` +
+            `未完成任务：\n${lines}\n` +
+            `请先运行 reconcileBlobs() 完成物理清理后再重试回滚。`,
+        );
+      }
     }
-  }
 
-  const rolled: number[] = [];
-  const toRollback = MIGRATIONS
-    .filter(m => m.version > targetVersion && applied.has(m.version))
-    .sort((a, b) => b.version - a.version);
-  for (const m of toRollback) {
-    if (!m.down) throw new Error(`migration ${m.version} (${m.name}) has no down script`);
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    const rolled: number[] = [];
+    const toRollback = MIGRATIONS.filter(
+      (m) => m.version > targetVersion && applied.has(m.version),
+    ).sort((a, b) => b.version - a.version);
+    for (const m of toRollback) {
+      if (!m.down) throw Error('missing down script: ' + m.version);
       if (typeof m.down === 'function') m.down(db);
       else db.exec(m.down);
-      db.prepare('DELETE FROM schema_migrations WHERE version=?').run(m.version);
-      db.exec('COMMIT');
-    } catch (e) {
-      try { db.exec('ROLLBACK'); } catch { /* 已无活动事务 */ }
-      throw e;
+      if (m.version !== 1)
+        db.prepare('DELETE FROM schema_migrations WHERE version=?').run(m.version);
+      rolled.push(m.version);
     }
-    rolled.push(m.version);
+    db.exec('COMMIT');
+    return { rolledBack: rolled };
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      /* SQLite may already have rolled back. */
+    }
+    throw error;
   }
-  return { rolledBack: rolled };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -219,6 +234,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.log(result.text);
   } else {
     const applied = (result as { applied: number[] }).applied;
-    console.log(applied.length ? `applied migrations: ${applied.join(', ')}` : 'already up to date');
+    console.log(
+      applied.length ? `applied migrations: ${applied.join(', ')}` : 'already up to date',
+    );
   }
 }
