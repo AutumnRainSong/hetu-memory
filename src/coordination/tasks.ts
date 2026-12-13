@@ -1,3 +1,5 @@
+import { validatePlan, type Policy, type Step, type Suggestion } from './planner.ts';
+import { sha256 } from '../storage/blob-store.ts';
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../storage/blob-lifecycle.ts';
 import { isVisible, type AuthContext } from '../auth/context.ts';
@@ -107,6 +109,97 @@ export class TaskBoard {
       .run(id, t.revision, a.auth.agentId, action);
     return t;
   }
+  // Host obtains current policy inside the transaction, never from model-provided steps.
+  plan(request: string, steps: Step[], policy: () => Policy, suggestion?: Suggestion) {
+    return this.tx('create', (a) => {
+      if (!request.trim() || !a.grants.includes('assign')) throw Error('TASK_FORBIDDEN');
+      const { mode, source } = validatePlan(policy(), steps, suggestion);
+      const fingerprint = sha256(
+        JSON.stringify([mode, steps.map((s) => [s.slot, s.agent, s.goal, s.after])]),
+      );
+      for (const s of steps) {
+        this.visible(s.goal, a);
+        if (!this.member(s.agent)) throw Error('INVALID_ASSIGNMENT');
+      }
+      const existing = this.db
+        .prepare(
+          'SELECT id,fingerprint,leader FROM work_plans WHERE owner=? AND project=? AND request=?',
+        )
+        .get(this.owner, this.project, request);
+      if (existing) {
+        if (existing.fingerprint !== fingerprint || existing.leader !== a.auth.agentId)
+          throw Error('REQUEST_CONFLICT');
+        return String(existing.id);
+      }
+      const id = randomUUID();
+      this.db
+        .prepare('INSERT INTO work_plans VALUES(?,?,?,?,?,?,?,?)')
+        .run(id, this.owner, this.project, request, a.auth.agentId, mode, source, fingerprint);
+      const ids = new Map(steps.map((s) => [s.slot, randomUUID()]));
+      for (const s of steps) {
+        const task = ids.get(s.slot)!;
+        this.db
+          .prepare(
+            "INSERT INTO tasks(id,owner,project,request_id,goal,assigned,fence,state) VALUES(?,?,?,?,?,?,1,'READY')",
+          )
+          .run(task, this.owner, this.project, randomUUID(), s.goal, s.agent);
+        this.db.prepare('INSERT INTO work_items VALUES(?,?,?)').run(id, s.slot, task);
+        this.db
+          .prepare("INSERT INTO host_commands VALUES(?,?,1,?,'PENDING')")
+          .run(randomUUID(), task, s.agent);
+        this.log(task, a, 'PLANNED');
+      }
+      for (const s of steps)
+        for (const dep of s.after)
+          this.db
+            .prepare('INSERT INTO work_dependencies VALUES(?,?)')
+            .run(ids.get(s.slot)!, ids.get(dep)!);
+      return id;
+    });
+  }
+  private ready(id: string, a: TaskActor) {
+    const deps = this.db
+      .prepare(
+        'SELECT t.goal,t.checkpoint,t.state FROM work_dependencies d JOIN tasks t ON t.id=d.prerequisite WHERE d.task=?',
+      )
+      .all(id);
+    for (const dep of deps) {
+      if (dep.state !== 'COMPLETED' || !dep.checkpoint) throw Error('DEPENDENCY_PENDING');
+      this.visible(String(dep.goal), a);
+      this.visible(String(dep.checkpoint), a);
+    }
+  }
+  list(plan?: string) {
+    return this.tx('read', (a) => {
+      const rows = this.db
+        .prepare(
+          `SELECT t.id,i.slot,i.plan,p.mode,p.source FROM tasks t LEFT JOIN work_items i ON i.task=t.id LEFT JOIN work_plans p ON p.id=i.plan
+      WHERE t.owner=? AND t.project=? AND (? IS NULL OR i.plan=?) ORDER BY t.rowid`,
+        )
+        .all(this.owner, this.project, plan ?? null, plan ?? null);
+      return rows.flatMap((r) => {
+        const t = this.load(String(r.id));
+        if (
+          r.mode === 'independent' &&
+          t.assigned !== a.auth.agentId &&
+          !a.grants.includes('dispatch') &&
+          !a.grants.includes('accept')
+        )
+          return [];
+        let blocked = false;
+        try {
+          this.visible(t.goal, a);
+          if (t.checkpoint) this.visible(t.checkpoint, a);
+          this.ready(t.id, a);
+        } catch (e) {
+          if (e instanceof Error && e.message === 'CONTENT_UNAVAILABLE') return [];
+          if (!(e instanceof Error) || e.message !== 'DEPENDENCY_PENDING') throw e;
+          blocked = true;
+        }
+        return [{ ...t, slot: r.slot, plan: r.plan, mode: r.mode, source: r.source, blocked }];
+      });
+    });
+  }
   create(request: string, goal: RevisionId) {
     return this.tx('create', (a) => {
       if (!request) throw Error('INVALID_REQUEST');
@@ -132,6 +225,14 @@ export class TaskBoard {
   assign(id: string, revision: number, agent: string) {
     return this.tx('assign', (a) => {
       const t = this.load(id, revision);
+      if (
+        this.db
+          .prepare(
+            "SELECT 1 FROM work_items i JOIN work_plans p ON i.plan=p.id WHERE i.task=? AND p.mode='independent'",
+          )
+          .get(id)
+      )
+        throw Error('REPLAN_REQUIRED');
       if (!this.member(agent) || !['READY', 'RUNNING'].includes(t.state))
         throw Error('INVALID_ASSIGNMENT');
       this.visible(t.goal, a);
@@ -159,6 +260,7 @@ export class TaskBoard {
   dispatch(id: string) {
     return this.tx('dispatch', (a) => {
       const t = this.load(id);
+      this.ready(t.id, a);
       this.visible(t.goal, a);
       if (t.checkpoint) this.visible(t.checkpoint, a);
       if (!t.assigned || !this.member(t.assigned)) throw Error('INVALID_ASSIGNMENT');
@@ -176,6 +278,7 @@ export class TaskBoard {
         Command | undefined;
       if (!event || !c || c.agent !== a.auth.agentId) throw Error('INVALID_RECEIPT');
       const t = this.load(c.task);
+      this.ready(t.id, a);
       this.visible(t.goal, a);
       if (t.checkpoint) this.visible(t.checkpoint, a);
       const prev = this.db
@@ -216,6 +319,7 @@ export class TaskBoard {
           .get(execution, id, fence, a.auth.agentId, a.instance)
       )
         throw Error('STALE_EXECUTION_FENCE');
+      this.ready(t.id, a);
       this.visible(t.goal, a);
       this.visible(ref, a);
       if (submit)
@@ -231,6 +335,7 @@ export class TaskBoard {
       const t = this.load(id, revision);
       if (['CANCELLED', 'COMPLETED'].includes(t.state)) throw Error('TERMINAL');
       if (action === 'accept') {
+        this.ready(t.id, a);
         if (t.state !== 'WAITING' || !t.checkpoint || t.assigned === a.auth.agentId)
           throw Error('INVALID_APPROVAL');
         this.visible(t.goal, a);
@@ -254,6 +359,17 @@ export class TaskBoard {
   snapshot(id: string) {
     return this.tx('read', (a) => {
       const t = this.load(id);
+      if (
+        t.assigned !== a.auth.agentId &&
+        !a.grants.includes('dispatch') &&
+        !a.grants.includes('accept') &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM work_items i JOIN work_plans p ON i.plan=p.id WHERE i.task=? AND p.mode='independent'",
+          )
+          .get(id)
+      )
+        throw Error('TASK_FORBIDDEN');
       this.visible(t.goal, a);
       if (t.checkpoint) this.visible(t.checkpoint, a);
       return t;

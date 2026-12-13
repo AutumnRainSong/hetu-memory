@@ -1,3 +1,11 @@
+import {
+  seal,
+  unpack,
+  type Envelope,
+  type TransferAuthority,
+  type ImportResult,
+} from './luoshu.ts';
+import { connect, partition, nearest, dot } from './hnsw.ts';
 /** SqliteStorageProvider v2（Review R2）
  *
  *  核心变化（相对 R1）：
@@ -274,15 +282,130 @@ export class SqliteStorageProvider implements StorageTx {
     return this.publish(input, resolve);
   }
 
+  async exportLuoshu(
+    project: string,
+    ids: RevisionId[],
+    resolve: ResolvePrincipal,
+    authority: TransferAuthority,
+  ) {
+    const { authContext: a, jti } = resolve(),
+      store = this.blobs;
+    if (!store || !ids.length || new Set(ids).size !== ids.length) throw Error('INVALID_SELECTION');
+    const inspect = (revisionId: RevisionId) => {
+      const row = this.loadRow({ kind: 'revision', revisionId });
+      if (!row || this.hidden(revisionId)) throw Error('UNAVAILABLE');
+      const n = this.rowToNode(row);
+      if (
+        verify(this.db, resolve, n).jti !== jti ||
+        n.scope.layer !== 'project' ||
+        n.scope.project_id !== project ||
+        n.scope.owner_id !== a.ownerId ||
+        n.revision_sequence !== 1 ||
+        n.version_state !== 'CURRENT' ||
+        n.content_state !== 'FULL' ||
+        n.provenance.source_refs.length ||
+        n.provenance.origin !== 'hot-path' ||
+        n.content_ref !== mainPath(a.ownerId, project, n.content_hash) ||
+        !authority.allow('export', structuredClone(n))
+      )
+        throw Error('EXPORT_DENIED');
+      return n;
+    };
+    const records = [];
+    for (const id of ids) {
+      const node = inspect(id);
+      const gen = this.db
+        .prepare(
+          "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND state='ACTIVE' AND content_hash=? AND quarantine_reason IS NULL",
+        )
+        .get(ownerKeyFor(a.ownerId), node.content_ref!, node.content_hash)?.gen;
+      if (typeof gen !== 'number') throw Error('UNAVAILABLE');
+      const text = (
+        await store.readVerified(BlobStore.genRefFor(node.content_ref!, gen), node.content_hash)
+      ).toString('utf8');
+      records.push({ node, text });
+    }
+    for (const r of records)
+      if (JSON.stringify(inspect(r.node.revision_id)) !== JSON.stringify(r.node))
+        throw Error('STALE');
+    return seal(a.ownerId, project, records, authority.key);
+  }
+  async importLuoshu(
+    project: string,
+    packet: Envelope,
+    mode: 'restore' | 'merge',
+    resolve: ResolvePrincipal,
+    authority: TransferAuthority,
+  ) {
+    if (mode !== 'restore' && mode !== 'merge') throw Error('INVALID_MODE');
+    const { authContext: a, jti } = resolve();
+    const records = unpack(packet, authority.key, a.ownerId, project);
+    const check = (n: MemoryNode) => {
+      if (
+        verify(this.db, resolve, n).jti !== jti ||
+        !authority.allow(mode, structuredClone(n)) ||
+        this.db
+          .prepare('SELECT 1 FROM purge_ledger WHERE node_id=? OR content_hash=?')
+          .get(n.node_id, n.content_hash) ||
+        this.db
+          .prepare(
+            "SELECT 1 FROM blocked_content WHERE owner=? AND scope_key=json_array('project',?,NULL) AND hash=?",
+          )
+          .get(a.ownerId, project, n.content_hash)
+      )
+        return 'blocked';
+      const old = this.db
+        .prepare('SELECT revision_id FROM nodes WHERE node_id=? OR revision_id=?')
+        .all(n.node_id, n.revision_id);
+      if (!old.length) return 'new';
+      const r = this.loadRow({ kind: 'revision', revisionId: n.revision_id });
+      if (
+        old.length === 1 &&
+        r &&
+        !this.hidden(n.revision_id) &&
+        JSON.stringify(this.rowToNode(r)) === JSON.stringify(n)
+      )
+        return 'duplicate';
+      return 'conflict';
+    };
+    const plan = records.map(({ node }) => check(node));
+    if (mode === 'restore' && plan.includes('conflict')) throw Error('RESTORE_CONFLICT');
+    const result: ImportResult[] = [];
+    for (const { node, text } of records) {
+      const status = check(node);
+      if (status !== 'new') {
+        result.push({ revision: node.revision_id, status });
+        continue;
+      }
+      const cmd = sessionCommand(a.ownerId, project, text);
+      cmd.scope = node.scope;
+      cmd.sensitivity = node.sensitivity;
+      await this.publish(cmd, resolve, undefined, {
+        node,
+        guard: () => {
+          if (check(node) !== 'new') throw Error('IMPORT_CHANGED');
+        },
+      });
+      result.push({ revision: node.revision_id, status: 'imported' });
+    }
+    return result;
+  }
   private async publish(
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
     event?: DigestBatch,
+    transfer?: { node: MemoryNode; guard: () => void },
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
     const first = resolve();
     const { node, ref, text, edges, outbox, owner } = materialize(input, first.authContext.agentId);
+    if (transfer) {
+      if (node.content_hash !== transfer.node.content_hash || ref !== transfer.node.content_ref)
+        throw Error('HASH_MISMATCH');
+      Object.assign(node, transfer.node);
+      for (const entry of outbox) entry.entity_id = node.node_id;
+    }
     const identity = {
       owner_key: owner,
       blob_ref: ref,
@@ -358,6 +481,7 @@ export class SqliteStorageProvider implements StorageTx {
           node.provenance.origin = 'session-digest';
           node.provenance.source_refs = event.items.map((s) => s.id);
         }
+        transfer?.guard();
         this.insertNode(node);
         if (event) completeBatch(this.db, event, node.revision_id);
         if (!event)
@@ -621,9 +745,9 @@ export class SqliteStorageProvider implements StorageTx {
     const auth = check();
     const rows = this.db.prepare(`SELECT n.*,so.value sensitivity_value FROM nodes n
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
-      LEFT JOIN embeddings e USING(revision_id) LEFT JOIN embedding_retry retry USING(revision_id)
+      LEFT JOIN embeddings e USING(revision_id) LEFT JOIN ann_vertices g ON g.id=n.revision_id LEFT JOIN embedding_retry retry USING(revision_id)
       WHERE n.owner_id=? AND n.layer='project' AND n.project_id=? AND n.version_state='CURRENT'
-      AND n.content_state='FULL' AND n.content_ref IS NOT NULL AND (e.model IS NULL OR e.model<>?)
+      AND n.content_state='FULL' AND n.content_ref IS NOT NULL AND (g.id IS NULL OR e.model<>?)
       AND NOT EXISTS(SELECT 1 FROM unavailable u WHERE u.revision_id=n.revision_id)
       AND (retry.due IS NULL OR retry.model<>? OR retry.due<=unixepoch()) ORDER BY coalesce(retry.due,0),n.rowid`);
     const batch: MemoryNode[] = [];
@@ -679,6 +803,7 @@ export class SqliteStorageProvider implements StorageTx {
           this.db
             .prepare('INSERT OR REPLACE INTO embeddings(revision_id,vector,model) VALUES(?,?,?)')
             .run(rev, new Uint8Array(vector.buffer), model.id);
+          connect(this.db, rev, partition(node, model.id, vector.length), vector);
           this.db.prepare('DELETE FROM embedding_retry WHERE revision_id=?').run(rev);
           this.db
             .prepare(
@@ -719,6 +844,7 @@ export class SqliteStorageProvider implements StorageTx {
       this.db
         .prepare('INSERT OR REPLACE INTO embeddings(revision_id,vector) VALUES(?,?)')
         .run(rev, new Uint8Array(v.buffer));
+      connect(this.db, rev, partition(this.rowToNode(r), 'manual', v.length), v);
     });
   }
 
@@ -733,26 +859,58 @@ export class SqliteStorageProvider implements StorageTx {
       hits: Hit[] = [];
     if (!Number.isSafeInteger(budget) || budget < 0) throw Error('INVALID_BUDGET');
     if (!budget) return hits;
-    const candidates = this.db
-      .prepare(`SELECT n.*,so.value sensitivity_value,e.vector FROM nodes n JOIN embeddings e USING(revision_id)
+    this.db.exec('SAVEPOINT vector_snapshot');
+    try {
+      const candidates = this.db
+        .prepare(`SELECT n.*,so.value sensitivity_value,g.bucket,g.height FROM nodes n JOIN embeddings e USING(revision_id)
+      LEFT JOIN ann_vertices g ON g.id=n.revision_id
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE owner_id=? AND content_state='FULL' AND version_state='CURRENT'
-      AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=? AND e.model=? AND (? IS NULL OR (n.layer='project' AND n.project_id=?))`);
-    for (const r of candidates.iterate(
-      a.ownerId,
-      v.byteLength,
-      options?.model ?? 'manual',
-      options?.project ?? null,
-      options?.project ?? null,
-    ) as unknown as Iterable<NodeRow & { vector: Uint8Array }>) {
-      const n = this.rowToNode(r);
-      if (!isVisible(a, n.scope, n.sensitivity)) continue;
-      const x = new Float32Array(Uint8Array.from(r.vector).buffer);
-      const score = x.reduce((sum, val, i) => sum + val * v[i], 0);
-      hits.push({ node_id: n.node_id, revision_id: n.revision_id, scope: n.scope, score });
+      AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=? AND e.model=? AND (? IS NULL OR (n.layer='project' AND n.project_id=?))
+      ORDER BY g.height DESC,n.revision_id`);
+      const groups = new Map<string, Map<string, MemoryNode>>();
+      const heights = new Map<string, number>();
+      for (const r of candidates.iterate(
+        a.ownerId,
+        v.byteLength,
+        options?.model ?? 'manual',
+        options?.project ?? null,
+        options?.project ?? null,
+      ) as unknown as Iterable<NodeRow & { bucket: string | null; height: number }>) {
+        const n = this.rowToNode(r);
+        if (!isVisible(a, n.scope, n.sensitivity)) continue;
+        const key = r.bucket ?? '';
+        if (!groups.has(key)) {
+          groups.set(key, new Map());
+          heights.set(key, r.height);
+        }
+        groups.get(key)!.set(n.revision_id, n);
+      }
+      const read = this.db.prepare('SELECT vector FROM embeddings WHERE revision_id=?');
+      for (const [key, nodes] of groups) {
+        const first = nodes.keys().next().value!;
+        let scores =
+          key && nodes.size > Math.max(64, budget * 2)
+            ? nearest(this.db, v, first, heights.get(key)!, budget, new Set(nodes.keys()))
+            : [];
+        if (scores.length < Math.min(nodes.size, budget)) {
+          scores = [];
+          for (const id of nodes.keys()) {
+            const bytes = read.get(id)?.vector;
+            if (bytes instanceof Uint8Array)
+              scores.push({ id, score: dot(v, new Float32Array(Uint8Array.from(bytes).buffer)) });
+          }
+        }
+        for (const { id, score } of scores) {
+          const n = nodes.get(id)!;
+          hits.push({ node_id: n.node_id, revision_id: n.revision_id, scope: n.scope, score });
+        }
+      }
+      return hits
+        .sort((x, y) => y.score - x.score || x.revision_id.localeCompare(y.revision_id))
+        .slice(0, budget);
+    } finally {
+      this.db.exec('RELEASE vector_snapshot');
     }
-    return hits
-      .sort((x, y) => y.score - x.score || x.revision_id.localeCompare(y.revision_id))
-      .slice(0, budget);
   }
 
   /** 维护面：返回某 owner 命名空间下该内容的主区定位（R4：必须显式给 ownerId，防跨工作空间探测） */
