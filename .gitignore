@@ -18,3 +18,15 @@ qa-r4-audit.json
 audit.json
 qa-r4-only.json
 qa-r4d.json
+
+# Local memory, credentials and runtime artifacts
+AgentMemory/
+.hetu/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+.env
+.env.*
+*.pem
+*.key

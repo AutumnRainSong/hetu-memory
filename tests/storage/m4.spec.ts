@@ -1,3 +1,4 @@
+import { sha256 } from '../../src/storage/blob-store.ts';
 import { it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -221,7 +222,175 @@ it('transactional planning, dependency checks, duplicate request and independent
     { mode: 'single', model: 'm', reason: 'test' },
   );
   const [l, r] = board.list(parallel);
-  board.started(board.dispatch(l.id)!.id, 'ea');
-  other.started(board.dispatch(r.id)!.id, 'eb');
+  board.openRound(parallel, 300, false);
+  const ea = board.started(board.dispatch(l.id)!.id, 'ea');
+  const eb = other.started(board.dispatch(r.id)!.id, 'eb');
+  const c1 = board.submitCandidate(parallel, ea.id, 'sha256:' + 'a'.repeat(64), 1, true);
+  expect(() => other.candidates(parallel)).toThrow('SEALED');
+  expect(() => other.submitCandidate(parallel, ea.id, 'sha256:' + 'c'.repeat(64), 1, true)).toThrow(
+    'STALE_EXECUTION',
+  );
+  const c2 = other.submitCandidate(parallel, eb.id, sha256('chosen'), 2, true);
+  expect(board.candidates(parallel)).toHaveLength(2);
+  const ballot = {
+    ratings: {
+      [c1]: { scores: Array(7).fill(5), evidence: Array(7).fill('first') },
+      [c2]: { scores: Array(7).fill(4), evidence: Array(7).fill('second') },
+    },
+    pairs: [{ a: c1, b: c2, winner: c1, reason: 'test' }],
+  };
+  board.vote(parallel, ballot);
+  expect(() => board.vote(parallel, ballot)).toThrow();
+  expect(() => board.closeRound(parallel, () => true)).toThrow('ROUND_ACTIVE');
+  sp.raw.exec('UPDATE rounds SET deadline=0');
+  expect(board.closeRound(parallel, () => true).state).toBe('EXTENDED');
+  other.vote(parallel, ballot);
+  expect(board.closeRound(parallel, (id) => id === c2)).toEqual({ state: 'SELECTED', winner: c2 });
+  expect(board.closeRound(parallel, () => true).winner).toBe(c2);
+  expect(() => other.candidates(parallel)).toThrow('VOTING_CLOSED');
   expect(board.list(parallel).map((t) => t.state)).toEqual(['RUNNING', 'RUNNING']);
+  expect(() => board.checkpoint(l.id, 2, ea.id, ea.fence, first, true)).toThrow('WINNER_REQUIRED');
+  expect(() => other.checkpoint(r.id, 2, eb.id, eb.fence, second, true)).toThrow('WINNER_REQUIRED');
+  const chosen = await sp.persistMemory(cmd('p', 'chosen'), principal);
+  const final = other.checkpoint(r.id, 2, eb.id, eb.fence, chosen.revisionId, true);
+  board.finish(r.id, final.revision, 'accept');
+  expect(board.snapshot(r.id).state).toBe('COMPLETED');
+});
+import { deliver } from '../../src/coordination/adapter.ts';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { generateKeyPairSync, sign, verify } from 'node:crypto';
+it('authenticated local adapter: bad signature, restart, query-only recovery and replay protection', async () => {
+  const coordinator = generateKeyPairSync('ed25519'),
+    host = generateKeyPairSync('ed25519');
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    let body = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const { payload, signature } = JSON.parse(body);
+      if (
+        !verify(
+          null,
+          Buffer.from(payload),
+          coordinator.publicKey,
+          Buffer.from(signature, 'base64url'),
+        )
+      ) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      const command = JSON.parse(payload);
+      requests.push(command.operation);
+      const response = JSON.stringify({
+        ...command,
+        state: 'RUNNING',
+        event: 'host-event',
+        run: 'run1',
+      });
+      res.end(
+        JSON.stringify({
+          payload: response,
+          signature: sign(
+            null,
+            Buffer.from(response),
+            command.operation === 'start' ? coordinator.privateKey : host.privateKey,
+          ).toString('base64url'),
+        }),
+      );
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const target = {
+      adapter: 'fixture',
+      instance: 'one',
+      agent: 'a',
+      port: (server.address() as { port: number }).port,
+      hostKey: host.publicKey,
+      coordinatorKey: coordinator.privateKey,
+      authorize: () => true,
+    };
+    const create = () =>
+      new TaskBoard(sp.raw, 'o', 'p', () => ({
+        auth: a,
+        instance: 'one',
+        grants: ['create', 'assign', 'read', 'host', 'dispatch'],
+      }));
+    let board = create();
+    const goal = await sp.persistMemory(cmd(), principal);
+    const t = board.create('r1', goal.revisionId);
+    board.assign(t.id, 1, 'a');
+    await expect(
+      deliver(board, board, t.id, { ...target, authorize: () => false }),
+    ).rejects.toThrow('HOST_DENIED');
+    await expect(deliver(board, board, t.id, target)).rejects.toThrow('HOST_OUTCOME_UNKNOWN');
+    expect(count('executions')).toBe(0);
+    sp.close();
+    sp = new SqliteStorageProvider({ dbPath: join(root, 'db'), blobRoot: root });
+    board = create();
+    expect(await deliver(board, board, t.id, target)).toBeNull();
+    await expect(
+      deliver(board, board, t.id, { ...target, instance: 'wrong' }, 'status'),
+    ).rejects.toThrow('HOST_MISMATCH');
+    const result = await deliver(board, board, t.id, target, 'status');
+    expect(result?.instance).toBe('one');
+    expect(board.snapshot(t.id).state).toBe('RUNNING');
+    expect(requests).toEqual(['start', 'status']);
+    expect(count('executions')).toBe(1);
+    expect(sp.raw.prepare('SELECT host_run FROM host_bindings').get()?.host_run).toBe('run1');
+  } finally {
+    server.close();
+  }
+});
+
+import { openPrivateMemory } from '../../src/host/private-memory.ts';
+import { readFileSync, readdirSync } from 'node:fs';
+it('private notes: isolated identities, restart, stale edits, forgotten source, erase and revocation', async () => {
+  const installation = mkdtempSync(join(tmpdir(), 'agent-'));
+  const key = randomBytes(32);
+  const x = await sp.persistMemory(cmd(), principal);
+  sp.raw.exec(
+    "INSERT INTO agent_state(agent_id,owner_id) VALUES('b','o');INSERT INTO agent_membership VALUES('b','p')",
+  );
+  const open = () => openPrivateMemory(installation, key, sp, 'p', principal);
+  let priv = open();
+  const other = openPrivateMemory(installation, key, sp, 'p', () => ({
+    ...principal(),
+    authContext: { ...a, agentId: 'b' },
+  }));
+  try {
+    await priv.save('last', 0, x.revisionId, 'private-canary');
+    expect(await other.load('last')).toBeNull();
+    await expect(priv.save('last', 0, x.revisionId, 'stale')).rejects.toThrow('STALE_NOTE');
+    priv.close();
+    priv = open();
+    expect((await priv.load('last'))?.note?.text).toBe('private-canary');
+    for (const file of readdirSync(join(installation, 'AgentMemory')))
+      expect(readFileSync(join(installation, 'AgentMemory', file)).includes('private-canary')).toBe(
+        false,
+      );
+    expect(await sp.query({ text: 'canary' }, a)).toEqual([]);
+    expect(
+      (
+        await sp.forget(
+          x.nodeId,
+          { ...a, capabilities: [...a.capabilities, 'memory:forget'] },
+          { expectedRevision: x.revisionId },
+        )
+      ).ok,
+    ).toBe(true);
+    await expect(priv.load('last')).rejects.toThrow('SOURCE_UNAVAILABLE');
+    priv.erase('last', 1);
+    expect(await priv.load('last')).toEqual({ version: 2, note: null });
+    sp.raw.exec("INSERT INTO token_revocation VALUES('j',1,4102444800)");
+    await expect(priv.load('last')).rejects.toThrow('DENIED');
+  } finally {
+    priv.close();
+    other.close();
+    rmSync(installation, { recursive: true, force: true });
+  }
 });
