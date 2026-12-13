@@ -4,9 +4,22 @@
 
 河图是一个本地优先、面向多种 Agent 框架的项目记忆与任务协调系统。它把项目事实、决策、任务进度和原始证据关联起来，让获授权的 Agent 共享工作进展，同时保留各自的私人经验与判断。
 
-> **开发中，首版尚未发布。** 当前重点是从 M3 会话摘要推进到 M4 检索与决策。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
+> **开发中，首版尚未发布。** 开发分支已提供独立看板、离线检索、任务交接与加密移交。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
 >
-> [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
+> [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
+
+## 本地试用
+
+在开发分支或源码包根目录使用 Node.js 22.24 或 24.24。
+
+```sh
+npm ci
+npm run demo
+```
+
+在本机浏览器打开终端打印的完整链接，即可检索示例记忆、筛选任务并创建任务。无需外部模型。请勿分享链接。按 Ctrl+C 退出会清理演示数据。
+
+[本地使用与离线移交说明](LOCAL-GUIDE.md)
 
 ## 一次交接应该是什么样的
 
@@ -47,25 +60,25 @@
 - **精简与恢复**（Minimize / Revive）将原文移入受控归档，默认永久保留，不自动删除。获授权后可以恢复。
 - **遗忘与取消遗忘**（Forget / Unforget）隐藏记忆并阻止继续使用，经独立授权可恢复到遗忘前的状态。
 - **彻底清除**（Purge）要求有管理权限的用户明确批准影响范围。涉及多条来源的摘要先整体失效，再用剩余合法来源重建。无法核实的外部副本标为未确认。
-- **跨设备移交**计划支持导出不含记忆的干净项目，或携带正式项目记忆、任务历史与证据的完整项目。完整项目包排除 Agent 私有记忆和凭据。
+- **跨设备移交**支持导出不含记忆的干净项目，或携带正式项目记忆、任务历史与证据的完整项目。完整项目包排除 Agent 私有记忆和凭据。
 
 ## 开发进度
 
-下表记录[开发分支快照 93466fa](https://github.com/AutumnRainSong/hetu-memory/tree/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f)，不代表 `main` 已合入这些功能。该快照在 Linux 的 Node.js 22 和 24 环境下分别通过 78 个测试文件、472 项测试。
+下表记录开发分支进展。Linux 上的 Node.js 22.24 和 24.24 各通过 83 个文件、492 项测试。自动化测试与首版场景验收分别记录。
 
 | 阶段 | 开发分支已验证 | 首版仍需完成的重点 |
 |---|---|---|
-| M1-C 写入与召回 | 本地 stdio 鉴权、成员复核、原子写入、中英文 BM25 检索 | 真实宿主授权、存量数据迁移、Windows 与断电恢复验证 |
+| M1-C 写入与召回 | 本地 stdio 鉴权、成员复核、原子写入、中英文 BM25 检索 | 真实宿主授权、存量数据迁移、断电恢复验证 |
 | M2 记忆治理 | 精简与恢复、遗忘与取消遗忘、来源清除审批、派生失效与清理重试 | 跨设备删除传播、副本清单与外部回执 |
 | M3 会话摘要 | 同一会话最多合并 8 条连续事件，失败整批回滚，部分来源删除后重建 | 当前按规则截取文本，仍需评测摘要质量、积压告警与长时间运行 |
-| M4 检索与决策 | 授权图遍历、外部传入向量的精确检索、RRF 融合、洛书样例校验 | 向量生成、持久化 HNSW 索引、洛书恢复与合并、提案裁决及性能验收 |
-| M5 任务接续与协作 | 顺序任务、检查点、接管隔离、模式优先级与选举计票，宿主回执由测试模拟 | 真实宿主接入、并行调度、完整选举、任务看板、私有记忆与跨设备移交 |
+| M4 检索与决策 | 授权图遍历、本地向量、持久化 HNSW、RRF 融合、洛书选定文本交换、提案裁决 | 多版本图谱交换、独立语义评测与长期性能验收 |
+| M5 任务接续与协作 | 检查点、接管隔离、任务分配建议、投票与胜者绑定、私有笔记、任务看板、单项目全量及增量移交 | 真实宿主端到端验收、离线分支冲突处理与跨设备撤销 |
 
 ## 设计与开发文档
 
-- [架构总览与设计基线](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DESIGN-BASELINE.md) · [已确认的产品决策](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DECISIONS.md)
-- [任务交接](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/TASK-HANDOFF-CONTRACT.md) · [宿主与调度](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/HOST-ADAPTER-SCHEDULER-CONTRACT.md) · [方案选举](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/SOLUTION-ELECTION-CONTRACT.md)
-- [删除传播](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md) · [项目记忆迁移](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md) · [洛书记忆交换格式](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/hetu-luoshu-format.md)
+- [架构总览与设计基线](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/DESIGN-BASELINE.md) · [已确认的产品决策](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/DECISIONS.md)
+- [任务交接](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/TASK-HANDOFF-CONTRACT.md) · [宿主与调度](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/HOST-ADAPTER-SCHEDULER-CONTRACT.md) · [方案选举](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/SOLUTION-ELECTION-CONTRACT.md)
+- [删除传播](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md) · [项目记忆迁移](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md) · [洛书记忆交换格式](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/hetu-luoshu-format.md)
 
 ## 十条设计纪律（实现时必须遵守）
 

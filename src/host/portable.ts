@@ -12,8 +12,12 @@ async function main() {
   }
   const key = readFileSync(env('TRANSFER_KEY'));
   if (key.length !== 32) throw Error('INVALID_KEY');
-  if (op === 'recover') return recoverHandoff(env('DB'), path, key);
-  const scope = { owner: env('OWNER'), project: env('PROJECT'), key };
+  const base =
+    process.env.HETU_BASE_PACKAGE || process.env.HETU_BASE_HASH
+      ? { file: env('BASE_PACKAGE'), digest: env('BASE_HASH') }
+      : undefined;
+  if (op === 'recover') return recoverHandoff(env('DB'), path, key, base);
+  const scope = { base, owner: env('OWNER'), project: env('PROJECT'), key };
   if (op === 'handoff') {
     if (env('HANDOFF') !== 'HANDOFF_READ_ONLY') throw Error('EXPLICIT_HANDOFF_REQUIRED');
     return handoff({

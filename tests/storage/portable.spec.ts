@@ -182,3 +182,45 @@ it('does not freeze the source on a missing attachment', async () => {
   expect(existsSync(send.output)).toBe(false);
   expect(board(sp).create('still writable', n.revisionId).state).toBe('READY');
 });
+it('requires an authenticated parent and reuses unchanged rows, attachments and source', async () => {
+  const first = await put('original');
+  const packet = await handoff(send),
+    destination = join(dir, 'b');
+  await receive({ ...send, ...packet, file: send.output, destination });
+  const b = { dbPath: join(destination, 'memory.sqlite'), blobRoot: join(destination, 'blobs') };
+  const target = new SqliteStorageProvider(b);
+  try {
+    provision(target);
+    await target.persistMemory(sessionCommand('o', 'p', 'additional'), principal);
+  } finally {
+    target.close();
+  }
+  const base = { file: send.output, digest: packet.digest };
+  const next = { ...send, ...b, device: 'b', base, output: join(dir, 'delta.pm') };
+  await expect(handoff({ ...next, base: { ...base, digest: 'wrong' } })).rejects.toThrow(
+    'BASE_MISMATCH',
+  );
+  const delta = await handoff(next);
+  expect(delta.reusedRows).toBeGreaterThan(0);
+  expect(delta.reusedBlobs).toBe(1);
+  const take = { ...send, ...delta, file: next.output, destination: join(dir, 'back') };
+  await expect(receive(take)).rejects.toThrow('BASE_REQUIRED');
+  await expect(receive({ ...take, base: { ...base, file: next.output } })).rejects.toThrow(
+    'PACKAGE_MISMATCH',
+  );
+  expect(existsSync(take.destination)).toBe(false);
+  expect(recoverHandoff(b.dbPath, next.output, send.key, base).id).toBe(delta.id);
+  await receive({ ...take, base });
+  expect(readFileSync(join(take.destination, 'source.zip'))).toEqual(readFileSync(send.sourceZip));
+  const c = new SqliteStorageProvider({
+    dbPath: join(take.destination, 'memory.sqlite'),
+    blobRoot: join(take.destination, 'blobs'),
+  });
+  try {
+    provision(c);
+    expect((await c.query({ text: 'original' }, a))[0].revision_id).toBe(first.revisionId);
+    expect(await c.query({ text: 'additional' }, a)).toHaveLength(1);
+  } finally {
+    c.close();
+  }
+}, 30000);

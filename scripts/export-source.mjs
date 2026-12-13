@@ -13,6 +13,7 @@ const roots = new Set([
   '.gitignore',
   '.prettierrc',
   'README.md',
+  'LOCAL-GUIDE.md',
   'package.json',
   'package-lock.json',
   'tsconfig.json',

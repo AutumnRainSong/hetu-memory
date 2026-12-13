@@ -228,23 +228,79 @@ function syncDirectory(path: string) {
     closeSync(fd);
   }
 }
-function encrypt(m: Manifest, key: Buffer) {
+type Base = { file: string; digest: string };
+type Wire = Omit<Manifest, 'data' | 'source'> & {
+  baseHash?: string;
+  source: string | null;
+  data: Record<keyof Data, (Row | number)[]>;
+};
+// References are positions in an authenticated, immutable parent. Only the new
+// snapshot decides which rows survive. Never append the rest of the parent.
+function compact(m: Manifest, parent: Manifest, baseHash: string): Wire {
+  const data = {} as Wire['data'];
+  for (const t of tables) {
+    const positions = new Map(parent.data[t].map((row, i) => [JSON.stringify(row), i]));
+    data[t] = m.data[t].map((row) => positions.get(JSON.stringify(row)) ?? row);
+  }
+  const blobs = Object.fromEntries(
+    Object.entries(m.blobs).filter(([hash]) => !Object.hasOwn(parent.blobs, hash)),
+  );
+  return {
+    ...m,
+    baseHash,
+    data,
+    blobs,
+    source: m.sourceHash === parent.sourceHash ? null : m.source,
+  };
+}
+function expand(w: Wire, key: Buffer, base?: Base): Manifest {
+  if (w.baseHash === undefined) return w as Manifest;
+  if (!base || w.baseHash !== base.digest) throw Error('BASE_REQUIRED');
+  // No recursive chains. A delta always depends on one complete package.
+  const prev = decrypt(base.file, key, base.digest);
+  if (
+    prev.id !== w.parent ||
+    prev.origin !== w.origin ||
+    prev.owner !== w.owner ||
+    prev.project !== w.project
+  )
+    throw Error('BASE_MISMATCH');
+  const data = {} as Data;
+  for (const t of tables)
+    data[t] = w.data[t].map((row) => {
+      if (typeof row !== 'number') return row;
+      if (!Number.isSafeInteger(row) || !prev.data[t][row]) throw Error('INVALID_REFERENCE');
+      return prev.data[t][row];
+    });
+  const blobs: Record<string, string> = {};
+  for (const row of data.blob_objects) {
+    const hash = String(row.content_hash);
+    const value = w.blobs[hash] ?? prev.blobs[hash];
+    if (typeof value !== 'string' || sha256(Buffer.from(value, 'base64')) !== hash)
+      throw Error('INVALID_BLOB');
+    blobs[hash] = value;
+  }
+  return { ...w, source: w.source ?? prev.source, data, blobs };
+}
+function encrypt(m: Wire, key: Buffer) {
   const iv = randomBytes(12),
     c = createCipheriv('aes-256-gcm', key, iv);
   c.setAAD(magic);
   const ciphertext = Buffer.concat([c.update(JSON.stringify(m), 'utf8'), c.final()]);
   return Buffer.concat([magic, iv, c.getAuthTag(), ciphertext]);
 }
-function decrypt(file: string, key: Buffer, expected: string) {
+function decrypt(file: string, key: Buffer, expected: string, base?: Base): Manifest {
   const bytes = readFileSync(file);
   if (sha256(bytes) !== expected || !bytes.subarray(0, 8).equals(magic))
     throw Error('PACKAGE_MISMATCH');
   const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(8, 20));
   c.setAAD(magic);
   c.setAuthTag(bytes.subarray(20, 36));
-  const m = JSON.parse(
-    Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8'),
-  ) as Manifest;
+  const m = expand(
+    JSON.parse(Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8')) as Wire,
+    key,
+    base,
+  );
   if (
     m.schema !== schema ||
     !m.id ||
@@ -256,6 +312,7 @@ function decrypt(file: string, key: Buffer, expected: string) {
   return m;
 }
 export type Send = Scope & {
+  base?: Base;
   dbPath: string;
   blobRoot: string;
   device: string;
@@ -295,27 +352,31 @@ export async function handoff(o: Send) {
       blobs[String(row.content_hash)] = bytes.toString('base64');
     }
     const origin = prev ? String(prev.origin) : randomUUID();
-    const packet = encrypt(
-      {
-        id,
-        origin,
-        parent: prev ? String(prev.id) : null,
-        owner: o.owner,
-        project: o.project,
-        device: o.device,
-        created: new Date().toISOString(),
-        schema,
-        sourceHash: o.approvedSourceHash,
-        source: source.toString('base64'),
-        data,
-        blobs,
-      },
-      o.key,
-    );
+    const manifest: Manifest = {
+      id,
+      origin,
+      parent: prev ? String(prev.id) : null,
+      owner: o.owner,
+      project: o.project,
+      device: o.device,
+      created: new Date().toISOString(),
+      schema,
+      sourceHash: o.approvedSourceHash,
+      source: source.toString('base64'),
+      data,
+      blobs,
+    };
+    let wire: Wire = manifest;
+    if (o.base) {
+      if (!prev || !prev.digest || prev.digest !== o.base.digest) throw Error('BASE_MISMATCH');
+      const ancestor = decrypt(o.base.file, o.key, o.base.digest);
+      wire = compact(manifest, ancestor, o.base.digest);
+    }
+    const packet = encrypt(wire, o.key);
     const digest = sha256(packet);
     durable(temp, packet);
     syncDirectory(temp);
-    const check = decrypt(temp, o.key, digest);
+    const check = decrypt(temp, o.key, digest, o.base);
     const verifyDb = new DatabaseSync(':memory:');
     try {
       verifyDb.exec('PRAGMA foreign_keys=ON');
@@ -339,6 +400,12 @@ export async function handoff(o: Send) {
       parent: check.parent,
       records: data.nodes.length,
       blobs: Object.keys(blobs).length,
+      reusedBlobs: Object.keys(blobs).length - Object.keys(wire.blobs).length,
+      reusedRows: tables.reduce(
+        (n, t) => n + wire.data[t].filter((row) => typeof row === 'number').length,
+        0,
+      ),
+      bytes: packet.length,
     };
   } catch (e) {
     if (commit) throw Error('HANDOFF_COMMITTED_USE_RECOVER');
@@ -354,6 +421,7 @@ export async function handoff(o: Send) {
   }
 }
 export type Receive = Scope & {
+  base?: Base;
   file: string;
   destination: string;
   key: Buffer;
@@ -363,7 +431,7 @@ export type Receive = Scope & {
 };
 export async function receive(o: Receive) {
   if (existsSync(o.destination)) throw Error('DESTINATION_EXISTS');
-  const m = decrypt(o.file, o.key, o.digest);
+  const m = decrypt(o.file, o.key, o.digest, o.base);
   if (
     m.owner !== o.owner ||
     m.project !== o.project ||
@@ -404,9 +472,15 @@ export async function receive(o: Receive) {
           else if (n.stub_summary) indexText(db, String(n.revision_id), String(n.stub_summary));
         }
       db.exec(
-        'CREATE TABLE lineage(id TEXT PRIMARY KEY,origin TEXT NOT NULL,owner TEXT NOT NULL,project TEXT NOT NULL)',
+        'CREATE TABLE lineage(id TEXT PRIMARY KEY,origin TEXT NOT NULL,owner TEXT NOT NULL,project TEXT NOT NULL,digest TEXT NOT NULL)',
       );
-      db.prepare('INSERT INTO lineage VALUES(?,?,?,?)').run(m.id, m.origin, m.owner, m.project);
+      db.prepare('INSERT INTO lineage VALUES(?,?,?,?,?)').run(
+        m.id,
+        m.origin,
+        m.owner,
+        m.project,
+        o.digest,
+      );
       db.exec('COMMIT');
     } finally {
       db.close();
@@ -422,14 +496,14 @@ export async function receive(o: Receive) {
 }
 
 // A process can exit between the SQLite commit and publishing the hard link.
-export function recoverHandoff(dbPath: string, output: string, key: Buffer) {
+export function recoverHandoff(dbPath: string, output: string, key: Buffer, base?: Base) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const row = db.prepare('SELECT id,digest FROM transferred').get();
     if (!row || !/^[-a-f0-9]{36}$/.test(String(row.id))) throw Error('NO_HANDOFF');
     const temp = output + '.' + row.id + '.partial',
       published = existsSync(output);
-    const packet = decrypt(published ? output : temp, key, String(row.digest));
+    const packet = decrypt(published ? output : temp, key, String(row.digest), base);
     if (packet.id !== row.id) throw Error('PACKAGE_MISMATCH');
     if (!published) {
       linkSync(temp, output);
