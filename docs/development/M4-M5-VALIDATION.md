@@ -16,7 +16,7 @@ TransferAuthority.key 需要至少 32 个随机字节，必须与包分开管理
 
 | 入口 | 验证内容 | 范围限制 |
 |---|---|---|
-| TaskBoard.plan / list | 原子建计划与任务、重复请求去重、拒绝环、前置任务验收后才放行、独立任务并发 | 模型建议通过 recommend 注入，未接生产模型。混合模式等待选举后重新规划。列表为接口，尚无图形看板 |
+| TaskBoard.plan / list | 原子建计划与任务、重复请求去重、拒绝环、前置任务验收后才放行、独立任务并发 | 模型建议通过 recommend 注入，未接生产模型。混合模式将后续分工绑定到已验收的胜出任务，来源隐藏后阻断下游派发。列表为接口，尚无图形看板 |
 | openRound / submitCandidate / vote / closeRound | 绑定执行与候选哈希、提交前封存、每个逻辑 Agent 一票、一次补评、验收失败顺位回退、胜出指纹检查 | 候选正文由宿主隔离。仍需验证实际宿主清理落选正文、异议复核和完整审计。选举不替代用户批准 |
 | deliver | 本机 HTTP 请求和响应均用 Ed25519，绑定适配器、实例、公钥、命令、任务版本与随机数。无效签名后重启，按原命令查询状态，无重复启动 | 使用回环测试服务。缺真实宿主和进度、控制、失败、终止回执全链路 |
 | openPrivateMemory | 安装目录下 AgentMemory 独立 SQLite，按所有者、Agent、项目派生密钥，AES-256-GCM 加密注解，版本条件更新，读取时复核来源 | 需由启动器提供隔离安装目录和 32 字节密钥。来源隐藏会阻止读取，尚未完成跨设备副本清除和密钥轮换 |
@@ -45,6 +45,8 @@ node --experimental-transform-types scripts/verify-memory.mjs
 node --experimental-transform-types scripts/verify-search.mjs
 node scripts/export-source.mjs clean-source.zip
 ```
+
+Linux Node.js 22.24.0 和 24.24.0 的严格回归分别执行 80 个文件、483 项测试。M4 与 M5 的新增集成场景集中在同一测试文件中，测试总数与设计场景数量不能直接换算。500 条合成记忆的权限检查中，375 次应拒绝和 125 次应允许的结果符合预期。
 
 本机合成检索测试使用 300 条 64 维向量和 100 次查询，对照全量余弦排序。一次 Linux Node.js 24 测量中 Recall@8 为 1.00，混合查询 P95 为 17.51 ms，单条索引 P95 为 6.05 ms。该记录不含模型推理，不能替代实际语义评测、冷启动与长期并发、Persona 装配及后台影响验收。
 

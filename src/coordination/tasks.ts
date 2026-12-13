@@ -112,12 +112,38 @@ export class TaskBoard {
     return t;
   }
   // Host obtains current policy inside the transaction, never from model-provided steps.
-  plan(request: string, steps: Step[], policy: () => Policy, suggestion?: Suggestion) {
+  plan(
+    request: string,
+    steps: Step[],
+    policy: () => Policy,
+    suggestion?: Suggestion,
+    precedingRound?: string,
+  ) {
     return this.tx('create', (a) => {
       if (!request.trim() || !a.grants.includes('assign')) throw Error('TASK_FORBIDDEN');
       const { mode, source } = validatePlan(policy(), steps, suggestion);
+      let prerequisite: string | undefined;
+      if (mode === 'hybrid') {
+        if (!precedingRound) throw Error('ELECTION_REQUIRED');
+        this.participants(precedingRound, a);
+        const selected = this.db
+          .prepare(
+            `SELECT t.id,t.checkpoint FROM rounds r JOIN submissions s ON r.winner=s.id AND r.plan=s.plan
+          JOIN executions e ON e.id=s.execution JOIN tasks t ON t.id=e.task
+          JOIN nodes n ON n.revision_id=t.checkpoint AND n.content_hash=s.fingerprint
+          WHERE r.plan=? AND r.state='SELECTED' AND t.state='COMPLETED' AND e.state='SUCCEEDED'`,
+          )
+          .get(precedingRound);
+        if (!selected) throw Error('WINNER_NOT_ACCEPTED');
+        this.visible(String(selected.checkpoint), a);
+        prerequisite = String(selected.id);
+      } else if (precedingRound !== undefined) throw Error('INVALID_PHASE');
       const fingerprint = sha256(
-        JSON.stringify([mode, steps.map((s) => [s.slot, s.agent, s.goal, s.after])]),
+        JSON.stringify([
+          mode,
+          steps.map((s) => [s.slot, s.agent, s.goal, s.after]),
+          ...(prerequisite ? [prerequisite] : []),
+        ]),
       );
       for (const s of steps) {
         this.visible(s.goal, a);
@@ -149,6 +175,8 @@ export class TaskBoard {
         this.db
           .prepare("INSERT INTO host_commands VALUES(?,?,1,?,'PENDING')")
           .run(randomUUID(), task, s.agent);
+        if (prerequisite)
+          this.db.prepare('INSERT INTO work_dependencies VALUES(?,?)').run(task, prerequisite);
         this.log(task, a, 'PLANNED');
       }
       for (const s of steps)

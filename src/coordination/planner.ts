@@ -76,8 +76,9 @@ export function validatePlan(policy: Policy, steps: Step[], suggestion?: Suggest
     (goals.size !== 1 || agents.size !== steps.length || steps.some((s) => s.after.length))
   )
     throw Error('INVALID_INDEPENDENT');
-  if (mode === 'collaborative' && goals.size !== steps.length) throw Error('DUPLICATE_GOAL');
-  if (mode === 'hybrid') throw Error('ELECTION_REQUIRED');
+  if ((mode === 'collaborative' || mode === 'hybrid') && goals.size !== steps.length)
+    throw Error('DUPLICATE_GOAL');
+
   const done = new Set<string>(),
     active = new Set<string>();
   function visit(slot: string) {

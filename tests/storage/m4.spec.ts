@@ -253,8 +253,29 @@ it('transactional planning, dependency checks, duplicate request and independent
   expect(() => other.checkpoint(r.id, 2, eb.id, eb.fence, second, true)).toThrow('WINNER_REQUIRED');
   const chosen = await sp.persistMemory(cmd('p', 'chosen'), principal);
   const final = other.checkpoint(r.id, 2, eb.id, eb.fence, chosen.revisionId, true);
+  const next = () =>
+    board.plan(
+      'implement',
+      steps,
+      () => ({ ...policy, manual: 'hybrid', allowed: ['hybrid'] }),
+      undefined,
+      parallel,
+    );
+  expect(next).toThrow('WINNER_NOT_ACCEPTED');
   board.finish(r.id, final.revision, 'accept');
   expect(board.snapshot(r.id).state).toBe('COMPLETED');
+  const phase = next();
+  expect(next()).toBe(phase);
+  const start = board.list(phase)[0];
+  expect(start.mode).toBe('hybrid');
+  expect(start.blocked).toBe(false);
+  await sp.forget(
+    chosen.nodeId,
+    { ...a, capabilities: [...a.capabilities, 'memory:forget'] },
+    { expectedRevision: chosen.revisionId },
+  );
+  expect(() => board.dispatch(start.id)).toThrow('CONTENT_UNAVAILABLE');
+  expect(() => board.snapshot(r.id)).toThrow('CONTENT_UNAVAILABLE');
 });
 import { deliver } from '../../src/coordination/adapter.ts';
 import { createServer } from 'node:http';
