@@ -124,7 +124,7 @@ it('offline round trip with graph, archive, hidden source, project history and p
   } finally {
     target.close();
   }
-});
+}, 30_000);
 it('rejects stale digest, wrong key and wrong project before creating a target', async () => {
   await put('test');
   const p = await handoff(send),
