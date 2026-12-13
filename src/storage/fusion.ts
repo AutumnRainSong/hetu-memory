@@ -9,11 +9,15 @@ export async function hybridRecall(
   text: string,
   vector: Float32Array,
   limit = 8,
+  options?: { model: string; project: string },
 ) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw Error('INVALID_LIMIT');
   const lists = await Promise.all([
-    provider.query({ text }, auth),
-    provider.vectorSearch(vector, 100, auth),
+    provider.query(
+      { text, scope: options ? { layer: 'project', project_id: options.project } : undefined },
+      auth,
+    ),
+    provider.vectorSearch(vector, 100, auth, options),
   ]);
   const fused = new Map<RevisionId, Hit>();
   for (const list of lists) {
@@ -30,7 +34,12 @@ export async function hybridRecall(
     (a, b) => b.score - a.score || a.revision_id.localeCompare(b.revision_id),
   )) {
     const n = await provider.get({ kind: 'revision', revisionId: hit.revision_id }, auth);
-    if (n && n.version_state === 'CURRENT' && n.content_state === 'FULL')
+    if (
+      n &&
+      (!options || (n.scope.layer === 'project' && n.scope.project_id === options.project)) &&
+      n.version_state === 'CURRENT' &&
+      n.content_state === 'FULL'
+    )
       result.push({ ...hit, scope: n.scope });
     if (result.length === limit) break;
   }

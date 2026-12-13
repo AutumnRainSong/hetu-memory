@@ -594,6 +594,117 @@ export class SqliteStorageProvider implements StorageTx {
       throw error;
     }
   }
+  // Missing projections also cover pre-upgrade rows and revived memories without an outbox entry.
+  async embedPending(
+    project: string,
+    resolve: ResolvePrincipal,
+    model: { id: string; encode(input: string): Promise<Float32Array> },
+  ) {
+    const store = this.blobs;
+    if (!store || !model.id || model.id === 'manual') throw Error('INVALID_EMBEDDING_CONFIG');
+    const initial = resolve();
+    const owner = initial.authContext.ownerId;
+    const check = () => {
+      const p = resolve();
+      if (
+        p.jti !== initial.jti ||
+        p.authContext.agentId !== initial.authContext.agentId ||
+        p.authContext.ownerId !== owner
+      )
+        throw Error('AUTH_CHANGED');
+      return verify(
+        this.db,
+        () => p,
+        materialize(sessionCommand(owner, project, 'check'), p.authContext.agentId).node,
+      ).authContext;
+    };
+    const auth = check();
+    const rows = this.db.prepare(`SELECT n.*,so.value sensitivity_value FROM nodes n
+      LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
+      LEFT JOIN embeddings e USING(revision_id) LEFT JOIN embedding_retry retry USING(revision_id)
+      WHERE n.owner_id=? AND n.layer='project' AND n.project_id=? AND n.version_state='CURRENT'
+      AND n.content_state='FULL' AND n.content_ref IS NOT NULL AND (e.model IS NULL OR e.model<>?)
+      AND NOT EXISTS(SELECT 1 FROM unavailable u WHERE u.revision_id=n.revision_id)
+      AND (retry.due IS NULL OR retry.model<>? OR retry.due<=unixepoch()) ORDER BY coalesce(retry.due,0),n.rowid`);
+    const batch: MemoryNode[] = [];
+    for (const row of rows.iterate(
+      owner,
+      project,
+      model.id,
+      model.id,
+    ) as unknown as Iterable<NodeRow>) {
+      const node = this.rowToNode(row);
+      if (
+        isVisible(auth, node.scope, node.sensitivity) &&
+        node.content_ref === mainPath(owner, project, node.content_hash)
+      )
+        batch.push(node);
+      if (batch.length === 25) break;
+    }
+    let processed = 0,
+      failed = 0;
+    for (const node of batch) {
+      const rev = node.revision_id;
+      const current = () => {
+        const a = check();
+        const row = this.loadRow({ kind: 'revision', revisionId: rev });
+        if (
+          !row ||
+          row.version_state !== 'CURRENT' ||
+          row.content_state !== 'FULL' ||
+          this.hidden(rev) ||
+          row.content_ref !== node.content_ref ||
+          row.content_hash !== node.content_hash ||
+          !isVisible(a, this.rowToScope(row), this.rowToNode(row).sensitivity)
+        )
+          throw Error('STALE');
+        const gen = this.db
+          .prepare(
+            "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL",
+          )
+          .get(ownerKeyFor(owner), node.content_ref!, node.content_hash)?.gen;
+        if (typeof gen !== 'number') throw Error('STALE');
+        return gen;
+      };
+      try {
+        const gen = current();
+        const bytes = await store.readVerified(
+          BlobStore.genRefFor(node.content_ref!, gen),
+          node.content_hash,
+        );
+        if (current() !== gen) throw Error('STALE');
+        const vector = unit(await model.encode(bytes.toString('utf8')));
+        await this.withTx(() => {
+          if (current() !== gen) throw Error('STALE');
+          this.db
+            .prepare('INSERT OR REPLACE INTO embeddings(revision_id,vector,model) VALUES(?,?,?)')
+            .run(rev, new Uint8Array(vector.buffer), model.id);
+          this.db.prepare('DELETE FROM embedding_retry WHERE revision_id=?').run(rev);
+          this.db
+            .prepare(
+              "UPDATE outbox SET consumed_at=CURRENT_TIMESTAMP WHERE kind='index' AND entity_id=? AND consumed_at IS NULL",
+            )
+            .run(node.node_id);
+        });
+        processed++;
+      } catch {
+        await this.withTx(() => {
+          check();
+          this.db
+            .prepare(
+              `INSERT OR REPLACE INTO embedding_retry SELECT revision_id,?,unixepoch()+30 FROM nodes
+            WHERE revision_id=? AND version_state='CURRENT' AND content_state='FULL'
+            AND NOT EXISTS(SELECT 1 FROM unavailable WHERE revision_id=?)
+            AND NOT EXISTS(SELECT 1 FROM embeddings WHERE revision_id=? AND model=?)`,
+            )
+            .run(model.id, rev, rev, rev, model.id);
+        });
+        failed++;
+      }
+    }
+    return { processed, failed };
+  }
+
   async indexVector(rev: RevisionId, values: Float32Array, auth: AuthContext) {
     const v = unit(values);
     return this.withTx(() => {
@@ -606,12 +717,17 @@ export class SqliteStorageProvider implements StorageTx {
       )
         throw new ForbiddenError('PERMISSION_DENIED');
       this.db
-        .prepare('INSERT OR REPLACE INTO embeddings VALUES(?,?)')
+        .prepare('INSERT OR REPLACE INTO embeddings(revision_id,vector) VALUES(?,?)')
         .run(rev, new Uint8Array(v.buffer));
     });
   }
 
-  async vectorSearch(values: Float32Array, budget: number, auth: AuthContext): Promise<Hit[]> {
+  async vectorSearch(
+    values: Float32Array,
+    budget: number,
+    auth: AuthContext,
+    options?: { model: string; project: string },
+  ): Promise<Hit[]> {
     const a = assertValidAuth(auth),
       v = unit(values),
       hits: Hit[] = [];
@@ -620,10 +736,14 @@ export class SqliteStorageProvider implements StorageTx {
     const candidates = this.db
       .prepare(`SELECT n.*,so.value sensitivity_value,e.vector FROM nodes n JOIN embeddings e USING(revision_id)
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE owner_id=? AND content_state='FULL' AND version_state='CURRENT'
-      AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=?`);
-    for (const r of candidates.iterate(a.ownerId, v.byteLength) as unknown as Iterable<
-      NodeRow & { vector: Uint8Array }
-    >) {
+      AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=? AND e.model=? AND (? IS NULL OR (n.layer='project' AND n.project_id=?))`);
+    for (const r of candidates.iterate(
+      a.ownerId,
+      v.byteLength,
+      options?.model ?? 'manual',
+      options?.project ?? null,
+      options?.project ?? null,
+    ) as unknown as Iterable<NodeRow & { vector: Uint8Array }>) {
       const n = this.rowToNode(r);
       if (!isVisible(a, n.scope, n.sensitivity)) continue;
       const x = new Float32Array(Uint8Array.from(r.vector).buffer);

@@ -1,3 +1,4 @@
+import { localModel } from './embedding.ts';
 /** Run as an independent process. The digest role never receives workspace cleanup operations. */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { statSync } from 'node:fs';
@@ -38,6 +39,17 @@ async function main() {
   if (extra !== undefined) throw Error('INVALID_PARAMETER');
   const path = env('DB');
   if (!statSync(path).isFile()) throw Error('INVALID_DB');
+  if (role === 'embed') {
+    const model = localModel();
+    if (!model) throw Error('MISSING_MODEL');
+    const { sp, principal, project } = openHost('hetu-embed');
+    try {
+      await loop(() => sp.embedPending(project, principal, model));
+    } finally {
+      sp.close();
+    }
+    return;
+  }
   if (role === 'digest') {
     const { sp, principal, project } = openHost('hetu-digest');
     try {

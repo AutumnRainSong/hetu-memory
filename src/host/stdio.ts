@@ -1,3 +1,5 @@
+import { localModel } from './embedding.ts';
+import { hybridRecall } from '../storage/fusion.ts';
 /** Project-bound stdio adapter. The trusted launcher supplies a signed grant and pins its key.
  * Agent arguments cannot select the database, workspace, principal, or project.
  */
@@ -35,10 +37,16 @@ async function call(name: string, args: Record<string, string>) {
     return sp.persistMemory(c, principal);
   }
   if (name === 'recall') {
-    const hits = await sp.query(
-      { text: args.query, scope: { layer: 'project', project_id: project } },
-      a,
-    );
+    const model = localModel();
+    const vector = await model?.encode(args.query).catch(() => null);
+    const currentAuth = principal().authContext;
+    const hits =
+      vector && model
+        ? await hybridRecall(sp, currentAuth, args.query, vector, 8, { model: model.id, project })
+        : await sp.query(
+            { text: args.query, scope: { layer: 'project', project_id: project } },
+            currentAuth,
+          );
     const result = [];
     for (const hit of hits.slice(0, 8)) {
       const ref = { kind: 'revision' as const, revisionId: hit.revision_id };

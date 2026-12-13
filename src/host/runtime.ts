@@ -9,7 +9,7 @@ export function env(name: string) {
   if (!value) throw Error('missing HETU_' + name);
   return value;
 }
-export function openHost(audience: 'hetu-stdio' | 'hetu-digest') {
+export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed') {
   const key = createPublicKey(readFileSync(env('PUBLIC_KEY')));
   const [payload, signature, extra] = env('GRANT').split('.');
   if (

@@ -384,3 +384,69 @@ it('preserves single-source links through 014 upgrade and validates foreign keys
   expect(sp.raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   expect(await sp.digestNext('p', principal)).toBeNull();
 });
+
+it('projects only authorized text, separates model versions and recovers from a failed write', async () => {
+  const x = await sp.persistMemory(cmd(), principal);
+  await sp.persistMemory(cmd('q', 'isolated'), principal);
+  const v = new Float32Array([1, 0]);
+  const seen: string[] = [];
+  const model = {
+    id: 'v1',
+    encode: async (text: string) => {
+      seen.push(text);
+      return v;
+    },
+  };
+  sp.raw.exec(
+    "CREATE TRIGGER fail_ack BEFORE UPDATE OF consumed_at ON outbox BEGIN SELECT RAISE(ABORT,'no'); END",
+  );
+  expect(await sp.embedPending('p', principal, model)).toEqual({ processed: 0, failed: 1 });
+  expect(count('embeddings')).toBe(0);
+  expect(await sp.embedPending('p', principal, model)).toEqual({ processed: 0, failed: 0 });
+  sp.raw.exec('DROP TRIGGER fail_ack; UPDATE embedding_retry SET due=0');
+  expect(await sp.embedPending('p', principal, model)).toEqual({ processed: 1, failed: 0 });
+  expect(seen).toEqual(['河图 memory', '河图 memory']);
+  expect(await sp.vectorSearch(v, 5, a, { project: 'p', model: 'v2' })).toEqual([]);
+  expect(await sp.vectorSearch(v, 5, a)).toEqual([]);
+  expect(
+    (await hybridRecall(sp, a, 'unrelated', v, 1, { project: 'p', model: 'v1' }))[0]?.revision_id,
+  ).toBe(x.revisionId);
+  expect(await sp.embedPending('p', principal, { ...model, id: 'v2' })).toEqual({
+    processed: 1,
+    failed: 0,
+  });
+  expect(await sp.vectorSearch(v, 5, a, { project: 'p', model: 'v1' })).toEqual([]);
+  expect(count('embedding_retry')).toBe(0);
+});
+it.each(['forget', 'revoke'])('rejects late embedding after %s', async (action) => {
+  const x = await sp.persistMemory(cmd(), principal);
+  const pending = sp.embedPending('p', principal, {
+    id: 'local',
+    encode: async () => {
+      if (action === 'forget') await sp.forget(x.nodeId, owner, { expectedRevision: x.revisionId });
+      else sp.raw.exec("INSERT INTO token_revocation VALUES('j',1,4102444800)");
+      return new Float32Array([1, 0]);
+    },
+  });
+  if (action === 'forget') expect((await pending).failed).toBe(1);
+  else await expect(pending).rejects.toThrow('PERMISSION_DENIED');
+  expect(count('embeddings')).toBe(0);
+  expect(count('embedding_retry')).toBe(0);
+});
+it('015 upgrade preserves manual vectors and downgrade removes model projections', async () => {
+  const x = await sp.persistMemory(cmd(), principal);
+  const vector = new Float32Array([1, 0]);
+  rollbackTo(sp.raw, 15);
+  sp.raw
+    .prepare('INSERT INTO embeddings VALUES(?,?)')
+    .run(x.revisionId, new Uint8Array(vector.buffer));
+  runMigrations(sp.raw);
+  expect(await sp.vectorSearch(vector, 2, a)).toHaveLength(1);
+  expect(await sp.vectorSearch(vector, 2, a, { project: 'p', model: 'new' })).toEqual([]);
+  await sp.embedPending('p', principal, { id: 'new', encode: async () => vector });
+  expect(await sp.vectorSearch(vector, 2, a, { project: 'p', model: 'new' })).toHaveLength(1);
+  rollbackTo(sp.raw, 15);
+  expect(count('embeddings')).toBe(0);
+  expect(count('nodes')).toBe(1);
+  expect(sp.raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+});

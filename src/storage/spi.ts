@@ -77,7 +77,7 @@ export interface StorageProvider {
   query(q: { text?: string; scope?: Partial<MemoryNode['scope']> }, auth: AuthContext): Promise<Hit[]>;
 
   graphTraverse(from: NodeRef, budget: TraverseBudget, auth: AuthContext): Promise<Subgraph>;
-  vectorSearch(v: Float32Array, budget: number, auth: AuthContext): Promise<Hit[]>;
+  vectorSearch(v: Float32Array, budget: number, auth: AuthContext, options?:{model:string;project:string}): Promise<Hit[]>;
 }
 
 /** StorageTx：事务与生命周期（全部需要授权，仅向受信任写入路径暴露） */
