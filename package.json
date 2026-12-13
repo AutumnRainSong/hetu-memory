@@ -16,6 +16,9 @@
     "schema:check": "node scripts/validate-luoshu.mjs",
     "typecheck": "tsc -p tsconfig.typetest.json --noEmit",
     "stdio": "node --experimental-transform-types src/host/stdio.ts",
+    "demo": "node --experimental-transform-types scripts/demo.mjs",
+    "dashboard": "node --experimental-transform-types src/host/dashboard.ts",
+    "portable": "node --experimental-transform-types src/host/portable.ts",
     "worker": "node --experimental-transform-types src/host/worker.ts"
   },
   "devDependencies": {

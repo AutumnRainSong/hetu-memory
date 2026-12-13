@@ -1,3 +1,5 @@
+import { offlineModel } from './offline.ts';
+import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { unit } from '../storage/persist.ts';
 
@@ -5,6 +7,10 @@ import { unit } from '../storage/persist.ts';
 export function localModel() {
   const model = process.env.HETU_EMBED_MODEL;
   if (!model) return null;
+  if (model === 'hetu-local') {
+    const path = process.env.HETU_EMBED_CORPUS;
+    return offlineModel(path ? JSON.parse(readFileSync(path, 'utf8')) : undefined);
+  }
   const port = Number(process.env.HETU_EMBED_PORT ?? 11434);
   const dimensions = Number(process.env.HETU_EMBED_DIM);
   const revision = process.env.HETU_EMBED_REV;

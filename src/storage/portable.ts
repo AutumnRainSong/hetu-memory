@@ -1,0 +1,443 @@
+/** Offline administrator operation for one dedicated project database. No MCP access. */
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from './sqlite.ts';
+import type { Db } from './blob-lifecycle.ts';
+import { BlobStore, sha256, ownerKeyFor } from './blob-store.ts';
+import { mainPath, indexText } from './persist.ts';
+import { runMigrations, MIGRATIONS } from './migrate.ts';
+
+const magic = Buffer.from('HETUPM01');
+const schema = MIGRATIONS.at(-1)!.version;
+const tables = [
+  'nodes',
+  'sensitivity_overlay',
+  'edges',
+  'derivations',
+  'forgotten_nodes',
+  'invalidated',
+  'blocked_content',
+  'purge_ledger',
+  'blob_objects',
+  'blob_refs',
+  'raw_events',
+  'session_sources',
+  'digest_sources',
+  'digest_watermarks',
+  'outbox',
+  'tasks',
+  'executions',
+  'task_journal',
+  'host_commands',
+  'host_inbox',
+  'host_bindings',
+  'proposals',
+  'proposal_history',
+  'work_plans',
+  'work_items',
+  'work_dependencies',
+  'rounds',
+  'submissions',
+  'ballots',
+] as const;
+type Row = Record<string, string | number | null>;
+type Data = Record<(typeof tables)[number], Row[]>;
+type Scope = { owner: string; project: string };
+type Manifest = Scope & {
+  id: string;
+  origin: string;
+  parent: string | null;
+  device: string;
+  created: string;
+  schema: number;
+  sourceHash: string;
+  source: string;
+  data: Data;
+  blobs: Record<string, string>;
+};
+const quote = (s: string) => '"' + s.replaceAll('"', '""') + '"';
+function columns(db: Db, t: string) {
+  return db
+    .prepare('PRAGMA table_info(' + quote(t) + ')')
+    .all()
+    .map((r) => String(r.name));
+}
+function version(db: Db) {
+  const rows = db.prepare('SELECT version,name FROM schema_migrations ORDER BY version').all();
+  if (
+    rows.length !== MIGRATIONS.length ||
+    rows.some((r, i) => r.version !== MIGRATIONS[i].version || r.name !== MIGRATIONS[i].name)
+  )
+    throw Error('SCHEMA_MISMATCH');
+}
+function validate(db: Db, { owner, project }: Scope) {
+  version(db);
+  if (
+    !owner ||
+    !project ||
+    db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
+    db.prepare('PRAGMA foreign_key_check').get()
+  )
+    throw Error('INVALID_DATABASE');
+  const reject = (sql: string, ...args: string[]) => {
+    if (db.prepare('SELECT 1 FROM ' + sql + ' LIMIT 1').get(...args))
+      throw Error('PROJECT_ISOLATION_REQUIRED');
+  };
+  reject(
+    "nodes WHERE owner_id IS NOT ? OR project_id IS NOT ? OR layer<>'project' OR agent_id IS NOT NULL",
+    owner,
+    project,
+  );
+  for (const table of ['tasks', 'session_sources', 'work_plans', 'proposals'])
+    reject(table + ' WHERE owner<>? OR project<>?', owner, project);
+  reject(
+    "blocked_content WHERE owner<>? OR scope_key<>json_array('project',?,NULL)",
+    owner,
+    project,
+  );
+  reject('agent_state WHERE owner_id<>?', owner);
+  reject('agent_membership WHERE project_id<>?', project);
+  reject(
+    'raw_events WHERE NOT EXISTS(SELECT 1 FROM session_sources WHERE raw_id=raw_events.id AND stream=raw_events.session_id)',
+  );
+  reject(
+    "blob_objects WHERE owner_key<>? OR state NOT IN ('ACTIVE','DELETED') OR quarantine_reason IS NOT NULL",
+    ownerKeyFor(owner),
+  );
+  reject("blob_cleanup_tasks WHERE status<>'done'");
+  reject("purge_blob_marks WHERE status<>'done'");
+  reject("host_commands WHERE state IN ('UNKNOWN','PENDING')");
+  reject("executions WHERE state='RUNNING'");
+  reject("tasks WHERE state='RUNNING'");
+  reject('nodes n JOIN purge_ledger p ON n.node_id=p.node_id');
+  reject('nodes n JOIN blocked_content b ON b.hash=n.content_hash');
+  reject('digest_jobs WHERE token IS NOT NULL AND expires>unixepoch()');
+  reject(
+    "outbox o WHERE kind='digest' AND NOT EXISTS(SELECT 1 FROM session_sources s WHERE s.stream=o.entity_id AND s.seq=o.seq)",
+  );
+  reject(
+    "outbox o WHERE kind<>'digest' AND entity_id<>? AND NOT EXISTS(SELECT 1 FROM nodes n WHERE n.node_id=o.entity_id)",
+    project,
+  );
+  reject("nodes n WHERE n.content_state='MINIMIZED' AND n.minimized_blob_ref IS NULL");
+  reject(
+    "nodes n JOIN forgotten_nodes f ON f.revision_id=n.revision_id WHERE f.previous='FULL' AND NOT EXISTS(SELECT 1 FROM blob_refs r WHERE r.revision_id=n.revision_id AND r.kind='main')",
+  );
+  reject(
+    'session_sources s LEFT JOIN raw_events r ON s.raw_id=r.id WHERE s.suppressed=0 AND s.raw_id IS NOT NULL AND r.session_id IS NOT s.stream',
+  );
+  for (const row of db
+    .prepare(
+      'SELECT s.hash,r.role,r.text FROM raw_events r JOIN session_sources s ON r.id=s.raw_id',
+    )
+    .iterate()) {
+    if (sha256(JSON.stringify([row.role, row.text])) !== row.hash)
+      throw Error('SOURCE_HASH_MISMATCH');
+  }
+  reject(`blob_refs r LEFT JOIN blob_objects b ON b.blob_ref=r.blob_ref AND b.owner_key=r.owner_key AND b.gen=r.gen AND b.kind=r.kind
+ LEFT JOIN nodes n ON n.revision_id=r.revision_id AND n.node_id=r.node_id
+ WHERE b.state IS NOT 'ACTIVE' OR n.content_hash IS NOT b.content_hash`);
+  reject(
+    `nodes n WHERE n.content_state='FULL' AND NOT EXISTS(SELECT 1 FROM blob_refs r WHERE r.revision_id=n.revision_id AND r.kind='main' AND r.blob_ref=n.content_ref)`,
+  );
+  reject(`nodes n LEFT JOIN forgotten_nodes f ON f.revision_id=n.revision_id
+ WHERE coalesce(n.minimized_blob_ref,f.archive_ref) IS NOT NULL AND NOT EXISTS(SELECT 1 FROM blob_refs r WHERE r.revision_id=n.revision_id AND r.kind='archive' AND r.blob_ref=coalesce(n.minimized_blob_ref,f.archive_ref))`);
+}
+function physical(row: Row, s: Scope) {
+  const hash = String(row.content_hash);
+  if (!/^sha256:[0-9a-f]{64}$/.test(hash)) throw Error('INVALID_HASH');
+  const main = mainPath(s.owner, s.project, hash);
+  const ref = row.kind === 'main' ? main : main.replace('/blobs/', '/archive/');
+  if (row.blob_ref !== ref || row.owner_key !== ownerKeyFor(s.owner))
+    throw Error('INVALID_BLOB_SCOPE');
+  return BlobStore.genRefFor(ref, Number(row.gen));
+}
+function readData(db: Db) {
+  const data = {} as Data;
+  for (const t of tables) {
+    const filter =
+      t === 'blob_objects'
+        ? " WHERE state='ACTIVE' AND EXISTS(SELECT 1 FROM blob_refs r WHERE r.blob_ref=blob_objects.blob_ref AND r.owner_key=blob_objects.owner_key)"
+        : '';
+    data[t] = db.prepare('SELECT * FROM ' + quote(t) + filter).all() as Row[];
+  }
+  return data;
+}
+function insertRows(db: Db, m: Manifest) {
+  for (const t of tables) {
+    const names = columns(db, t);
+    const insert = db.prepare(
+      'INSERT INTO ' +
+        quote(t) +
+        '(' +
+        names.map(quote).join(',') +
+        ') VALUES(' +
+        names.map(() => '?').join(',') +
+        ')',
+    );
+    for (const row of m.data[t]) {
+      if (Object.keys(row).length !== names.length || names.some((n) => !Object.hasOwn(row, n)))
+        throw Error('INVALID_COLUMNS');
+      insert.run(...names.map((n) => row[n]));
+    }
+  }
+  validate(db, m);
+}
+function lock(db: Db, id: string, digest: string) {
+  db.exec('CREATE TABLE transferred(id TEXT PRIMARY KEY,digest TEXT NOT NULL)');
+  db.prepare('INSERT INTO transferred VALUES(?,?)').run(id, digest);
+  const names = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+    .all();
+  for (const { name } of names)
+    for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+      db.exec(
+        `CREATE TRIGGER ${quote('freeze_' + event + '_' + name)} BEFORE ${event} ON ${quote(String(name))} BEGIN SELECT RAISE(ABORT,'HANDOFF_READ_ONLY'); END;`,
+      );
+    }
+}
+function durable(path: string, bytes: Buffer) {
+  const fd = openSync(path, 'wx', 0o600);
+  try {
+    writeFileSync(fd, bytes);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+function syncDirectory(path: string) {
+  // Windows does not support opening a directory for fsync via this API.
+  if (process.platform === 'win32') return;
+  const fd = openSync(dirname(path), 'r');
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+function encrypt(m: Manifest, key: Buffer) {
+  const iv = randomBytes(12),
+    c = createCipheriv('aes-256-gcm', key, iv);
+  c.setAAD(magic);
+  const ciphertext = Buffer.concat([c.update(JSON.stringify(m), 'utf8'), c.final()]);
+  return Buffer.concat([magic, iv, c.getAuthTag(), ciphertext]);
+}
+function decrypt(file: string, key: Buffer, expected: string) {
+  const bytes = readFileSync(file);
+  if (sha256(bytes) !== expected || !bytes.subarray(0, 8).equals(magic))
+    throw Error('PACKAGE_MISMATCH');
+  const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(8, 20));
+  c.setAAD(magic);
+  c.setAuthTag(bytes.subarray(20, 36));
+  const m = JSON.parse(
+    Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8'),
+  ) as Manifest;
+  if (
+    m.schema !== schema ||
+    !m.id ||
+    !m.origin ||
+    !m.device ||
+    sha256(Buffer.from(m.source, 'base64')) !== m.sourceHash
+  )
+    throw Error('INVALID_MANIFEST');
+  return m;
+}
+export type Send = Scope & {
+  dbPath: string;
+  blobRoot: string;
+  device: string;
+  sourceZip: string;
+  approvedSourceHash: string;
+  output: string;
+  key: Buffer;
+};
+export async function handoff(o: Send) {
+  if (!existsSync(o.dbPath) || !existsSync(o.blobRoot) || !o.device || existsSync(o.output))
+    throw Error('INVALID_PATH');
+  const source = readFileSync(o.sourceZip);
+  if (sha256(source) !== o.approvedSourceHash || source.readUInt32LE(0) !== 0x04034b50)
+    throw Error('UNAPPROVED_SOURCE');
+  const db = new DatabaseSync(o.dbPath),
+    id = randomUUID(),
+    temp = o.output + '.' + id + '.partial';
+  let commit = false;
+  try {
+    db.exec('PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;BEGIN IMMEDIATE');
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get())
+      throw Error('HANDOFF_READ_ONLY');
+    validate(db, o);
+    const prev = db.prepare("SELECT 1 FROM sqlite_master WHERE name='lineage'").get()
+      ? db.prepare('SELECT * FROM lineage').get()
+      : undefined;
+    if (prev && (prev.owner !== o.owner || prev.project !== o.project))
+      throw Error('PROJECT_MISMATCH');
+    const data = readData(db);
+    for (const event of data.outbox)
+      if (event.payload !== null) throw Error('UNREVIEWED_OUTBOX_PAYLOAD');
+    const store = new BlobStore(o.blobRoot),
+      blobs: Record<string, string> = {};
+    for (const row of data.blob_objects) {
+      const path = physical(row, o);
+      const bytes = await store.readVerified(path, String(row.content_hash));
+      blobs[String(row.content_hash)] = bytes.toString('base64');
+    }
+    const origin = prev ? String(prev.origin) : randomUUID();
+    const packet = encrypt(
+      {
+        id,
+        origin,
+        parent: prev ? String(prev.id) : null,
+        owner: o.owner,
+        project: o.project,
+        device: o.device,
+        created: new Date().toISOString(),
+        schema,
+        sourceHash: o.approvedSourceHash,
+        source: source.toString('base64'),
+        data,
+        blobs,
+      },
+      o.key,
+    );
+    const digest = sha256(packet);
+    durable(temp, packet);
+    syncDirectory(temp);
+    const check = decrypt(temp, o.key, digest);
+    const verifyDb = new DatabaseSync(':memory:');
+    try {
+      verifyDb.exec('PRAGMA foreign_keys=ON');
+      runMigrations(verifyDb);
+      verifyDb.exec('BEGIN;PRAGMA defer_foreign_keys=ON');
+      insertRows(verifyDb, check);
+      verifyDb.exec('COMMIT');
+    } finally {
+      verifyDb.close();
+    }
+    lock(db, id, digest);
+    db.exec('COMMIT');
+    commit = true;
+    linkSync(temp, o.output);
+    syncDirectory(o.output);
+    rmSync(temp);
+    return {
+      id,
+      origin,
+      digest,
+      parent: check.parent,
+      records: data.nodes.length,
+      blobs: Object.keys(blobs).length,
+    };
+  } catch (e) {
+    if (commit) throw Error('HANDOFF_COMMITTED_USE_RECOVER');
+    if (!commit) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      rmSync(temp, { force: true });
+    }
+    throw e;
+  } finally {
+    db.close();
+  }
+}
+export type Receive = Scope & {
+  file: string;
+  destination: string;
+  key: Buffer;
+  digest: string;
+  origin: string;
+  parent: string | null;
+};
+export async function receive(o: Receive) {
+  if (existsSync(o.destination)) throw Error('DESTINATION_EXISTS');
+  const m = decrypt(o.file, o.key, o.digest);
+  if (
+    m.owner !== o.owner ||
+    m.project !== o.project ||
+    m.origin !== o.origin ||
+    m.parent !== o.parent
+  )
+    throw Error('LINEAGE_MISMATCH');
+  const dir = mkdtempSync(join(dirname(o.destination), '.hetu-stage-'));
+  try {
+    const root = join(dir, 'blobs');
+    mkdirSync(root, { mode: 0o700 });
+    const db = new DatabaseSync(join(dir, 'memory.sqlite'));
+    try {
+      db.exec('PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL');
+      runMigrations(db);
+      db.exec('BEGIN IMMEDIATE;PRAGMA defer_foreign_keys=ON');
+      insertRows(db, m);
+      const store = new BlobStore(root);
+      for (const row of m.data.blob_objects) {
+        const path = physical(row, o),
+          hash = String(row.content_hash),
+          bytes = Buffer.from(m.blobs[hash], 'base64');
+        if (sha256(bytes) !== hash) throw Error('INVALID_BLOB');
+        await store.writeAtomic(path, bytes);
+        await store.readVerified(path, hash);
+      }
+      for (const n of m.data.nodes)
+        if (
+          n.version_state === 'CURRENT' &&
+          !db.prepare('SELECT 1 FROM unavailable WHERE revision_id=?').get(n.revision_id)
+        ) {
+          if (n.content_state === 'FULL')
+            indexText(
+              db,
+              String(n.revision_id),
+              Buffer.from(m.blobs[String(n.content_hash)], 'base64').toString('utf8'),
+            );
+          else if (n.stub_summary) indexText(db, String(n.revision_id), String(n.stub_summary));
+        }
+      db.exec(
+        'CREATE TABLE lineage(id TEXT PRIMARY KEY,origin TEXT NOT NULL,owner TEXT NOT NULL,project TEXT NOT NULL)',
+      );
+      db.prepare('INSERT INTO lineage VALUES(?,?,?,?)').run(m.id, m.origin, m.owner, m.project);
+      db.exec('COMMIT');
+    } finally {
+      db.close();
+    }
+    durable(join(dir, 'source.zip'), Buffer.from(m.source, 'base64'));
+    if (existsSync(o.destination)) throw Error('DESTINATION_EXISTS');
+    renameSync(dir, o.destination);
+    return { id: m.id, origin: m.origin, records: m.data.nodes.length };
+  } catch (e) {
+    rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+}
+
+// A process can exit between the SQLite commit and publishing the hard link.
+export function recoverHandoff(dbPath: string, output: string, key: Buffer) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const row = db.prepare('SELECT id,digest FROM transferred').get();
+    if (!row || !/^[-a-f0-9]{36}$/.test(String(row.id))) throw Error('NO_HANDOFF');
+    const temp = output + '.' + row.id + '.partial',
+      published = existsSync(output);
+    const packet = decrypt(published ? output : temp, key, String(row.digest));
+    if (packet.id !== row.id) throw Error('PACKAGE_MISMATCH');
+    if (!published) {
+      linkSync(temp, output);
+      syncDirectory(output);
+      rmSync(temp);
+    }
+    return { id: packet.id, origin: packet.origin, digest: row.digest, parent: packet.parent };
+  } finally {
+    db.close();
+  }
+}

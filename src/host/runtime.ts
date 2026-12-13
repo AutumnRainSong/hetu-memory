@@ -9,7 +9,7 @@ export function env(name: string) {
   if (!value) throw Error('missing HETU_' + name);
   return value;
 }
-export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed') {
+export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed' | 'hetu-dashboard') {
   const key = createPublicKey(readFileSync(env('PUBLIC_KEY')));
   const [payload, signature, extra] = env('GRANT').split('.');
   if (
@@ -21,6 +21,7 @@ export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed') 
     throw Error('invalid grant');
   const grant = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
     aud: string;
+    tasks?: string[];
     exp: number;
     jti: string;
     authContext: AuthContext;

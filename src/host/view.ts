@@ -1,0 +1,102 @@
+export const view = String.raw`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>河图 · 项目工作台</title>
+<style nonce="__NONCE__">
+*{box-sizing:border-box}body{margin:0;background:#f6f6f1;color:#19372f;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header{background:#153e36;color:#fff}header>div,main{max-width:1320px;margin:auto;padding:0 5%}header>div,.line,nav,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header>div{min-height:76px}svg{width:38px}header b{font-size:21px;letter-spacing:2px}
+header small{color:#b7d5ca;letter-spacing:2px}.push{margin-left:auto}#who{overflow-wrap:anywhere}
+main{padding-top:36px;padding-bottom:80px}h1,h2,p{margin:0}h1{font-size:32px;font-weight:640;overflow-wrap:anywhere}small,.sub{color:#60756f;font-size:13px}
+button,input{font:inherit;border-radius:8px;padding:9px 16px;border:1px solid #d1dad3;background:#fff;color:inherit}button{cursor:pointer}
+button:hover{border-color:#48816a}button:disabled{opacity:.6}button:focus-visible,input:focus-visible{outline:3px solid #d99e49}
+nav{border-bottom:1px solid #d7ded9;margin:25px 0;gap:24px}nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:12px 0}
+nav button[aria-pressed=true]{color:#0e715a;border-bottom-color:#0e715a;font-weight:700}
+#board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:20px}
+section{min-width:0;padding:14px;border-radius:12px;background:#e9ede8;border-top:3px solid #80958c}
+section:nth-child(2){border-color:#298c73}section:nth-child(3){border-color:#c58f36}section:nth-child(4){border-color:#5678a4}
+h2{font-size:16px;display:flex;align-items:center;gap:10px;margin-bottom:15px}h2 span{font:13px system-ui;background:#ffffffa6;border-radius:20px;padding:3px 9px}
+article{border:1px solid #dde4dc;border-radius:10px;margin:10px 0;background:white;padding:17px;overflow-wrap:anywhere;box-shadow:0 2px 3px #0a392908}
+article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:pointer;font-size:13px;color:#336654}details{margin-top:12px}
+.badge{background:#e0f2e9;color:#1c624f;padding:3px 8px;border-radius:6px;font-size:12px}
+#notice{color:#914d16;margin:10px 0}.empty{text-align:center;color:#64776d;padding:40px 0;font-size:14px}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:14px;margin-top:16px}
+#cards article{display:flex;flex-direction:column;align-items:flex-start;gap:6px}#cards button{margin-top:auto}form{display:flex;gap:8px;flex-wrap:wrap}input{min-width:0;flex:1}
+.primary{background:#15634f;border-color:#15634f;color:white} [hidden]{display:none!important}
+@media(max-width:980px){#board{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){#board{grid-template-columns:1fr}header>div{padding:14px 5%;gap:8px}header small{display:none}h1{font-size:24px}main{padding-top:20px}.push{margin-left:0}}
+</style></head>
+<body><header><div><svg viewBox="0 0 40 40" aria-hidden="true"><path stroke="#9bcebb" fill="none" stroke-width="2" d="M20 4 36 20 20 36 4 20Z M4 20H36 M20 4V36"/><g fill="#f4dd9e"><circle cx="20" cy="4" r="4"/><circle cx="20" cy="36" r="4"/><circle cx="4" cy="20" r="4"/><circle cx="36" cy="20" r="4"/></g><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
+<b>河图</b><small>HETU MEMORY</small><span class="push" id="who"></span></div></header>
+<main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button></div>
+<nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button></nav>
+<p role="status" id="notice"></p>
+<div id="work"><div class="line"><span class="sub" id="info"></span><label class="push"><input type="checkbox" id="mine"> 只看分配给我的任务</label></div><div id="board"></div>
+<details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
+<div id="library" hidden><form><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
+<div id="cards"></div></div></main>
+<script nonce="__NONCE__">
+const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
+if(token)sessionStorage.setItem('access',token);
+history.replaceState(null,'','/');
+let data,seq=0,lib=false;
+const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'混合实施',single:'单独执行'};
+function add(root,tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;root.append(el);return el}
+async function api(path,args){
+ const res=await fetch('/'+path,{method:'POST',body:JSON.stringify(args),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
+ if(!res.ok)throw Error();return res.json();
+}
+function showLibrary(on){
+ lib=on;$('library').hidden=!on;$('work').hidden=on;
+ $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
+}
+function task(root,t){
+ const el=add(root,'article','');
+ add(el,'span',t.blocked?'等待依赖':modes[t.mode]||'顺序接续','badge');
+ add(el,'p',t.card.text||'无摘要');
+ add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
+ const d=add(el,'details','');add(d,'summary','查看交接信息');
+ if(t.recommendation)add(d,'div','本地建议 · '+modes[t.recommendation.mode]+'（未派发）','sub');
+ add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
+ add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
+}
+function draw(){
+ $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
+ if(!data)return;
+ $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
+ const list=data.tasks.filter(t=>!$('mine').checked||t.assigned===data.agent);
+ $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 最多显示最近 100 项';
+ for(const [state,label] of [['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']]){
+ const col=add($('board'),'section',''),items=list.filter(t=>t.state===state);
+ add(add(col,'h2',label),'span',items.length);
+ if(!items.length)add(col,'div','暂无任务','empty');
+ items.forEach(t=>task(col,t));
+ }
+ const old=list.filter(t=>t.state==='CANCELLED');$('cancelled').hidden=!old.length;old.forEach(t=>task($('old'),t));
+ if(!data.memories.length)add($('cards'),'p','没有匹配的可见记忆','empty');
+ for(const m of data.memories){
+ const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
+ add(el,'small',m.id);
+ if(data.create&&m.card.state==='FULL'){
+ const button=add(el,'button','以此创建任务');
+ const request=crypto.randomUUID();
+ button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);$('mine').checked=false;await load();}catch{$('notice').textContent='未确认创建结果，请刷新核对。';}};
+ }
+ }
+}
+async function load(){
+ const id=++seq;
+ try{
+ const d=await api('snapshot',{query:$('query').value});
+ if(seq!==id)return;
+ data=d;$('notice').textContent='';
+ }catch{
+ if(seq!==id)return;data=null;$('project').textContent='未连接';$('who').textContent='';$('info').textContent='';$('notice').textContent='无法读取项目。请检查授权或从终端重新打开工作台链接。';
+ }
+ draw();
+}
+$('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
+$('mine').onchange=draw;$('refresh').onclick=load;$('reset').onclick=()=>{$('query').value='';load()};
+document.querySelector('form').onsubmit=e=>{e.preventDefault();load()};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+load();setInterval(()=>{if(!document.hidden)load()},30000);
+</script></body></html>`;
