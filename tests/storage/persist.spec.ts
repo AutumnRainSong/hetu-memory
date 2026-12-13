@@ -450,3 +450,17 @@ it('015 upgrade preserves manual vectors and downgrade removes model projections
   expect(count('nodes')).toBe(1);
   expect(sp.raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 });
+
+it('BM25 同分按内容哈希稳定排序，最后才使用随机修订 ID', async () => {
+  for (const word of ['red', 'blue', 'pink', 'green', 'orange', 'yellow'])
+    await sp.persistMemory(cmd('p', 'colour ' + word), principal);
+  const hits = await sp.query({ text: 'colour' }, a);
+  expect(hits).toHaveLength(6);
+  expect(new Set(hits.map((h) => h.score)).size).toBe(1);
+  const hashes = hits.map(
+    (hit) =>
+      sp.raw.prepare('SELECT content_hash FROM nodes WHERE revision_id=?').get(hit.revision_id)!
+        .content_hash,
+  );
+  expect(hashes).toEqual([...hashes].sort());
+});

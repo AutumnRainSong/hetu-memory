@@ -75,3 +75,7 @@ node --experimental-transform-types scripts/verify-memory.mjs 5000
 | 提交 / 环境 | 场景 / 轮次 | 预期 | 实际 / 耗时 | 结论 | 复现步骤 / 脱敏证据编号 |
 |---|---|---|---|---|---|
 | | | | | | |
+
+## 开发者对照样例
+
+用 node --experimental-transform-types scripts/verify-semantic.mjs tests/fixtures/semantic-smoke.json 检查工具。20 个开发样例的三轮本地重建均得到 BM25 首位 14、前三位 17，混合检索首位 13、前三位 17。这组题已公开，不能混入盲测集，尤其不能据此宣称混合检索优于关键词检索。当前仅固定了 BM25 同分项的内容排序，近似向量图、大批量候选和不同平台的结果仍需重复测量。

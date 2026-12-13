@@ -262,7 +262,7 @@ export class SqliteStorageProvider implements StorageTx {
         WHERE term IN (${terms.map(() => '?').join(',')})),
       ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
         FROM matched CROSS JOIN stats GROUP BY revision_id)
-      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,revision_id LIMIT 100`
+      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,visible.content_hash,revision_id LIMIT 100`
       : `${visible} ORDER BY n.revision_sequence DESC,n.revision_id LIMIT 100`;
     const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
       score?: number;
