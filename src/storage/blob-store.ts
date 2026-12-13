@@ -11,7 +11,6 @@
 import {
   mkdir,
   readFile,
-  writeFile,
   unlink,
   realpath,
   lstat,
@@ -267,8 +266,14 @@ export class BlobStore {
     await mkdir(dirname(abs), { recursive: true });
     await this.secureResolve(ref); // publish 前复检父目录
     const tmp = `${abs}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const handle = await open(tmp, 'wx', 0o600);
     try {
-      await writeFile(tmp, buf);
+      try {
+        await handle.writeFile(buf);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
       // 校验临时文件完整内容（防半写）
       const tmpHash = sha256(await readFile(tmp));
       if (tmpHash !== hash) throw new BlobIoError(ref, new Error('临时文件内容 Hash 校验失败'));
@@ -285,6 +290,14 @@ export class BlobStore {
       }
 
       await this.publishNoReplace(tmp, abs, ref, hash);
+      // Persist the new name and any newly created ancestor entries before SQLite commit.
+      if (process.platform !== 'win32') {
+        for (let dir = dirname(abs); ; dir = dirname(dir)) {
+          const fd = await open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+          try { await fd.sync(); } finally { await fd.close(); }
+          if (dir === this.realRootPath || dirname(dir) === dir) break;
+        }
+      }
       return hash;
     } catch (e) {
       await unlink(tmp).catch(() => {});

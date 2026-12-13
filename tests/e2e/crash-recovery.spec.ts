@@ -66,3 +66,38 @@ it('真实子进程在 rename 后、isolated 提交前中断，重启更换租�
     rmSync(root, { recursive: true, force: true });
   }
 }, 20000);
+
+it('queues only expired unreferenced main writes, and cleans exactly the abandoned generation', async () => {
+  const { reapExpired } = await import('../../src/storage/reap-expired.ts');
+  const root = mkdtempSync(join(tmpdir(), 'hetu-abort-'));
+  const db = new DatabaseSync(join(root, 'db'));
+  try {
+    runMigrations(db);
+    const store = new BlobStore(root);
+    for (const name of ['expired', 'live', 'isolated']) {
+      const hash = sha256(name),
+        ref = BlobStore.mainRefFor('o', hash);
+      db.prepare(
+        "INSERT INTO blob_objects(owner_key,blob_ref,kind,state,content_hash,gen,reserve_token,reserve_at,quarantine_reason) VALUES(?,?,'main','WRITING',?,1,?,unixepoch()-?,?)",
+      ).run(
+        ownerKeyFor('o'),
+        ref,
+        hash,
+        name,
+        name === 'live' ? 0 : 601,
+        name === 'isolated' ? 'review' : null,
+      );
+      await store.write(BlobStore.genRefFor(ref, 1), name);
+    }
+    expect(reapExpired(db)).toBe(1);
+    expect(reapExpired(db)).toBe(0);
+    expect((await runCleanup(db, store)).failed).toHaveLength(0);
+    for (const name of ['expired', 'live', 'isolated']) {
+      const ref = BlobStore.mainRefFor('o', sha256(name));
+      expect(existsSync(join(root, BlobStore.genRefFor(ref, 1)))).toBe(name !== 'expired');
+    }
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -14,6 +14,7 @@ const roots = new Set([
   '.prettierrc',
   'README.md',
   'LOCAL-GUIDE.md',
+  'PARTNER-QA.md',
   'package.json',
   'package-lock.json',
   'tsconfig.json',

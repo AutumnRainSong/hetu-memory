@@ -6,8 +6,13 @@ import { join } from 'node:path';
 import { SqliteStorageProvider } from '../src/storage/sqlite-provider.ts';
 import { runMigrations } from '../src/storage/migrate.ts';
 import { sessionCommand } from '../src/storage/persist.ts';
+const count = Number(process.argv[2] ?? 500);
+if (!Number.isSafeInteger(count) || count < 4 || count > 100000 || count % 4)
+  throw Error('Use a multiple of four from 4 to 100000');
+const started = performance.now();
 const dir = mkdtempSync(join(tmpdir(), 'hetu-bench-'));
-const sp = new SqliteStorageProvider({ dbPath: join(dir, 'bench.db'), blobRoot: dir });
+const options = { dbPath: join(dir, 'bench.db'), blobRoot: dir };
+let sp = new SqliteStorageProvider(options);
 const writer = {
   ownerId: 'o',
   agentId: 'a',
@@ -37,7 +42,7 @@ try {
   sp.raw.exec(
     "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o'),('b','o'); INSERT INTO agent_membership VALUES('a','p'),('a','q'),('b','p')",
   );
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < count; i++) {
     const c = sessionCommand(
       'o',
       i % 4 === 0 ? 'q' : 'p',
@@ -52,7 +57,9 @@ try {
     await sp.persistMemory(c, () => ({ authContext: writer, jti: 'bench', exp: 4102444800 }));
     write.push(performance.now() - t);
   }
-  for (let i = 0; i < 500; i++) {
+  sp.close();
+  sp = new SqliteStorageProvider(options);
+  for (let i = 0; i < count; i++) {
     const t = performance.now();
     const result = await sp.query({ text: 'canary' + i }, reader);
     read.push(performance.now() - t);
@@ -66,8 +73,10 @@ try {
       platform: process.platform,
       write: ranges(write),
       query: ranges(read),
-      denied: 375,
-      allowed: 125,
+      denied: (count * 3) / 4,
+      allowed: count / 4,
+      elapsedSeconds: (performance.now() - started) / 1000,
+      peakRSSKiB: process.resourceUsage().maxRSS,
     }),
   );
 } finally {

@@ -57,6 +57,8 @@ type Row = Record<string, string | number | null>;
 type Data = Record<(typeof tables)[number], Row[]>;
 type Scope = { owner: string; project: string };
 type Manifest = Scope & {
+  parentDigest?: string;
+  mergedFrom?: string[];
   id: string;
   origin: string;
   parent: string | null;
@@ -356,6 +358,7 @@ export async function handoff(o: Send) {
       id,
       origin,
       parent: prev ? String(prev.id) : null,
+      parentDigest: prev?.digest ? String(prev.digest) : undefined,
       owner: o.owner,
       project: o.project,
       device: o.device,
@@ -421,6 +424,7 @@ export async function handoff(o: Send) {
   }
 }
 export type Receive = Scope & {
+  floor?: Base;
   base?: Base;
   file: string;
   destination: string;
@@ -439,6 +443,7 @@ export async function receive(o: Receive) {
     m.parent !== o.parent
   )
     throw Error('LINEAGE_MISMATCH');
+  if (o.floor) checkFloor(m, decrypt(o.floor.file, o.key, o.floor.digest));
   const dir = mkdtempSync(join(dirname(o.destination), '.hetu-stage-'));
   try {
     const root = join(dir, 'blobs');
@@ -514,4 +519,174 @@ export function recoverHandoff(dbPath: string, output: string, key: Buffer, base
   } finally {
     db.close();
   }
+}
+// A trusted, separately pinned complete snapshot is a minimum deletion floor.
+// This does not discover later offline copies or prove deletion outside this store.
+function checkFloor(m: Manifest, floor: Manifest) {
+  if (m.owner !== floor.owner || m.origin !== floor.origin || m.project !== floor.project)
+    throw Error('LINEAGE_MISMATCH');
+  const purged = new Set(m.data.purge_ledger.map((r) => r.node_id));
+  const hidden = new Set(m.data.forgotten_nodes.map((r) => r.node_id));
+  const blocked = new Set(m.data.blocked_content.map((r) => r.hash));
+  const invalid = new Set(m.data.invalidated.map((r) => r.revision_id));
+  const suppressed = new Set(
+    m.data.session_sources.filter((r) => r.suppressed === 1).map((r) => r.id),
+  );
+  if (
+    floor.data.purge_ledger.some((r) => !purged.has(r.node_id)) ||
+    floor.data.blocked_content.some((r) => !blocked.has(r.hash)) ||
+    floor.data.forgotten_nodes.some((r) => !hidden.has(r.node_id) && !purged.has(r.node_id)) ||
+    floor.data.invalidated.some((r) => !invalid.has(r.revision_id)) ||
+    floor.data.session_sources.some((r) => r.suppressed === 1 && !suppressed.has(r.id))
+  )
+    throw Error('STALE_DELETION_STATE');
+}
+type Merge = Scope & {
+  base: Base;
+  left: Base;
+  right: Base;
+  key: Buffer;
+  origin: string;
+  device: string;
+  output: string;
+  floor?: Base;
+};
+const appendTables = new Set([
+  'nodes',
+  'blob_refs',
+  'blob_objects',
+  'sensitivity_overlay',
+  'outbox',
+]);
+// Only rebase independent new memories. Never guess the ordering of edits,
+// task journals, elections, session cursors, visibility changes or deletes.
+function additions(base: Manifest, side: Manifest) {
+  const extra = {} as Data;
+  for (const t of tables) {
+    const rows = new Map(side.data[t].map((row) => [JSON.stringify(row), row]));
+    for (const r of base.data[t]) if (!rows.delete(JSON.stringify(r))) return null;
+    if (rows.size && !appendTables.has(t)) return null;
+    extra[t] = [...rows.values()];
+  }
+  const ids = new Set(extra.nodes.map((n) => n.node_id));
+  if (
+    base.data.nodes.some((n) => ids.has(n.node_id)) ||
+    ids.size !== extra.nodes.length ||
+    extra.nodes.some(
+      (n) =>
+        n.content_state !== 'FULL' ||
+        n.version_state !== 'CURRENT' ||
+        n.revision_sequence !== 1 ||
+        JSON.parse(String(n.provenance)).source_refs?.length,
+    ) ||
+    extra.sensitivity_overlay.some((r) => !ids.has(r.node_id)) ||
+    extra.blob_refs.some((r) => !ids.has(r.node_id)) ||
+    extra.outbox.some((r) => !ids.has(r.entity_id) || r.kind !== 'index')
+  )
+    return null;
+  return extra;
+}
+
+export function mergeBranches(o: Merge) {
+  if (!o.device || existsSync(o.output)) throw Error('INVALID_PATH');
+  const base = decrypt(o.base.file, o.key, o.base.digest);
+  const left = decrypt(o.left.file, o.key, o.left.digest, o.base);
+  const right = decrypt(o.right.file, o.key, o.right.digest, o.base);
+  if (
+    [left, right, base].some(
+      (m) => m.owner !== o.owner || m.project !== o.project || m.origin !== o.origin,
+    ) ||
+    left.id === right.id ||
+    left.device === right.device ||
+    [left, right].some((m) => m.parent !== base.id || m.parentDigest !== o.base.digest)
+  )
+    throw Error('LINEAGE_MISMATCH');
+  if (
+    left.sourceHash !== base.sourceHash &&
+    right.sourceHash !== base.sourceHash &&
+    left.sourceHash !== right.sourceHash
+  )
+    throw Error('SOURCE_CONFLICT');
+  const source = left.sourceHash === base.sourceHash ? right : left;
+  let target = left,
+    other = right,
+    extra = additions(base, right);
+  if (!extra) {
+    target = right;
+    other = left;
+    extra = additions(base, left);
+  }
+  if (!extra) throw Error('HISTORY_CONFLICT');
+  const data = target.data;
+  const existing = new Set(data.nodes.map((r) => r.node_id));
+  const revisions = new Set(data.nodes.map((r) => r.revision_id));
+  const denied = new Set(data.blocked_content.map((r) => r.hash));
+  const refs = new Set(data.blob_objects.map((r) => r.blob_ref));
+  if (
+    extra.nodes.some(
+      (r) => existing.has(r.node_id) || revisions.has(r.revision_id) || denied.has(r.content_hash),
+    ) ||
+    extra.blob_objects.some((r) => refs.has(r.blob_ref))
+  )
+    throw Error('MEMORY_CONFLICT');
+  let seq = data.blob_refs.reduce((max, r) => Math.max(max, Number(r.seq)), 0);
+  for (const r of extra.blob_refs) r.seq = ++seq;
+  for (const t of tables) for (const row of extra[t]) data[t].push(row);
+  const blobs: Record<string, string> = {};
+  for (const row of data.blob_objects) {
+    physical(row, o);
+    const hash = String(row.content_hash);
+    const value = target.blobs[hash] ?? other.blobs[hash];
+    if (typeof value !== 'string' || sha256(Buffer.from(value, 'base64')) !== hash)
+      throw Error('INVALID_BLOB');
+    blobs[hash] = value;
+  }
+  const m: Manifest = {
+    id: randomUUID(),
+    origin: o.origin,
+    project: o.project,
+    owner: o.owner,
+    device: o.device,
+    created: new Date().toISOString(),
+    schema,
+    parent: base.id,
+    parentDigest: o.base.digest,
+    mergedFrom: [o.left.digest, o.right.digest],
+    source: source.source,
+    sourceHash: source.sourceHash,
+    data,
+    blobs,
+  };
+  checkFloor(m, base);
+  if (o.floor) checkFloor(m, decrypt(o.floor.file, o.key, o.floor.digest));
+  const db = new DatabaseSync(':memory:');
+  try {
+    runMigrations(db);
+    db.exec('PRAGMA foreign_keys=ON;BEGIN;PRAGMA defer_foreign_keys=ON');
+    insertRows(db, m);
+    db.exec('COMMIT');
+  } catch {
+    throw Error('HISTORY_CONFLICT');
+  } finally {
+    db.close();
+  }
+  const packet = encrypt(m, o.key),
+    digest = sha256(packet);
+  const tmp = o.output + '.' + m.id + '.partial';
+  durable(tmp, packet);
+  try {
+    decrypt(tmp, o.key, digest);
+    linkSync(tmp, o.output);
+    syncDirectory(o.output);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return {
+    id: m.id,
+    origin: m.origin,
+    parent: m.parent,
+    digest,
+    mergedFrom: m.mergedFrom,
+    records: data.nodes.length,
+  };
 }

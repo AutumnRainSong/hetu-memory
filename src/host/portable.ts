@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { handoff, receive, recoverHandoff } from '../storage/portable.ts';
+import { mergeBranches, handoff, receive, recoverHandoff } from '../storage/portable.ts';
 import { env } from './runtime.ts';
 
 async function main() {
@@ -17,7 +17,23 @@ async function main() {
       ? { file: env('BASE_PACKAGE'), digest: env('BASE_HASH') }
       : undefined;
   if (op === 'recover') return recoverHandoff(env('DB'), path, key, base);
-  const scope = { base, owner: env('OWNER'), project: env('PROJECT'), key };
+  const floor =
+    process.env.HETU_FLOOR_PACKAGE || process.env.HETU_FLOOR_HASH
+      ? { file: env('FLOOR_PACKAGE'), digest: env('FLOOR_HASH') }
+      : undefined;
+  const scope = { base, floor, owner: env('OWNER'), project: env('PROJECT'), key };
+  if (op === 'merge') {
+    if (!base) throw Error('BASE_REQUIRED');
+    return mergeBranches({
+      ...scope,
+      base,
+      device: env('DEVICE'),
+      origin: env('ORIGIN'),
+      output: path,
+      left: { file: env('LEFT_PACKAGE'), digest: env('LEFT_HASH') },
+      right: { file: env('RIGHT_PACKAGE'), digest: env('RIGHT_HASH') },
+    });
+  }
   if (op === 'handoff') {
     if (env('HANDOFF') !== 'HANDOFF_READ_ONLY') throw Error('EXPLICIT_HANDOFF_REQUIRED');
     return handoff({

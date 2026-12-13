@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
 import { runMigrations } from '../../src/storage/migrate.ts';
 import { sessionCommand } from '../../src/storage/persist.ts';
-import { handoff, receive, recoverHandoff, type Send } from '../../src/storage/portable.ts';
+import {
+  mergeBranches,
+  handoff,
+  receive,
+  recoverHandoff,
+  type Send,
+} from '../../src/storage/portable.ts';
 import { sha256 } from '../../src/storage/blob-store.ts';
 import { TaskBoard } from '../../src/coordination/tasks.ts';
 import type { AuthContext } from '../../src/auth/context.ts';
@@ -224,3 +230,121 @@ it('requires an authenticated parent and reuses unchanged rows, attachments and 
     c.close();
   }
 }, 30000);
+
+async function forkProject() {
+  const old = await put('obsolete');
+  const packet = await handoff(send);
+  const base = { file: send.output, digest: packet.digest };
+  async function branch(
+    device: string,
+    action: 'add' | 'purge' | 'hide' = 'add',
+    changeSource = false,
+  ) {
+    const destination = join(dir, device);
+    await receive({ ...send, ...packet, file: base.file, destination });
+    const options = {
+      dbPath: join(destination, 'memory.sqlite'),
+      blobRoot: join(destination, 'blobs'),
+    };
+    const target = new SqliteStorageProvider(options);
+    try {
+      provision(target);
+      if (action === 'purge') {
+        expect(
+          (await target.purge(old.nodeId, a, 'user', { expectedRevision: old.revisionId })).ok,
+        ).toBe(true);
+        await target.reconcile();
+      } else if (action === 'hide') {
+        expect((await target.forget(old.nodeId, a, { expectedRevision: old.revisionId })).ok).toBe(
+          true,
+        );
+      } else await target.persistMemory(sessionCommand('o', 'p', device), principal);
+    } finally {
+      target.close();
+    }
+    const file = destination + '.pm';
+    const sourceZip = join(destination, 'source.zip');
+    if (changeSource) writeFileSync(sourceZip, Buffer.from('PK\x03\x04' + device));
+    const out = await handoff({
+      ...send,
+      ...options,
+      device,
+      output: file,
+      sourceZip,
+      approvedSourceHash: sha256(readFileSync(sourceZip)),
+    });
+    return { file, digest: out.digest };
+  }
+  return {
+    branch,
+    packet,
+    merge: {
+      ...send,
+      base,
+      origin: packet.origin,
+      device: 'merge',
+      output: join(dir, 'merged.pm'),
+    },
+  };
+}
+it('unites independent offline memories without reusing branch-local blob sequence numbers', async () => {
+  const { branch, merge } = await forkProject();
+  const left = await branch('alpha', 'add', true),
+    right = await branch('bravo');
+  const p = mergeBranches({ ...merge, left, right });
+  const destination = join(dir, 'restored');
+  expect(p.records).toBe(3);
+  await receive({ ...send, ...p, destination, file: merge.output });
+  expect(readFileSync(join(destination, 'source.zip'))).toEqual(
+    readFileSync(join(dir, 'alpha', 'source.zip')),
+  );
+  const restored = new SqliteStorageProvider({
+    dbPath: join(destination, 'memory.sqlite'),
+    blobRoot: join(destination, 'blobs'),
+  });
+  try {
+    provision(restored);
+    for (const text of ['obsolete', 'alpha', 'bravo'])
+      expect(await restored.query({ text }, a)).toHaveLength(1);
+  } finally {
+    restored.close();
+  }
+}, 60000);
+it('rejects a stale package with a deletion floor and preserves a purge alongside a new memory', async () => {
+  const { branch, packet, merge } = await forkProject();
+  const right = await branch('right', 'purge'),
+    left = await branch('newrecord');
+  const destination = join(dir, 'restored');
+  await expect(
+    receive({ ...send, ...packet, file: send.output, destination, floor: right }),
+  ).rejects.toThrow('STALE_DELETION_STATE');
+  expect(existsSync(destination)).toBe(false);
+  const p = mergeBranches({ ...merge, left, right, floor: right });
+  await receive({ ...send, ...p, destination, file: merge.output, floor: right });
+  const restored = new SqliteStorageProvider({
+    dbPath: join(destination, 'memory.sqlite'),
+    blobRoot: join(destination, 'blobs'),
+  });
+  try {
+    provision(restored);
+    expect(await restored.query({ text: 'obsolete' }, a)).toHaveLength(0);
+    expect(await restored.query({ text: 'newrecord' }, a)).toHaveLength(1);
+    await expect(
+      restored.persistMemory(sessionCommand('o', 'p', 'obsolete'), principal),
+    ).rejects.toThrow('MARKER_CONFLICT');
+  } finally {
+    restored.close();
+  }
+}, 60000);
+it('isolates conflicting source snapshots, tampered inputs and competing lifecycle operations', async () => {
+  const { branch, merge } = await forkProject();
+  const left = await branch('alpha', 'hide', true),
+    right = await branch('bravo', 'purge', true);
+  expect(() => mergeBranches({ ...merge, left, right })).toThrow('SOURCE_CONFLICT');
+  expect(() => mergeBranches({ ...merge, left, right: { ...right, digest: 'bad' } })).toThrow(
+    'PACKAGE_MISMATCH',
+  );
+  const other = await branch('charlie', 'purge');
+  expect(() => mergeBranches({ ...merge, left, right: other })).toThrow('HISTORY_CONFLICT');
+  expect(existsSync(merge.output)).toBe(false);
+}, 60000);

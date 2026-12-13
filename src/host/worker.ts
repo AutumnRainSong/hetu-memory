@@ -1,3 +1,4 @@
+import { reapExpired } from '../storage/reap-expired.ts';
 import { localModel } from './embedding.ts';
 /** Run as an independent process. The digest role never receives workspace cleanup operations. */
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -107,6 +108,7 @@ async function main() {
       if (!statSync(root).isDirectory()) throw Error('INVALID_ROOT');
       const store = new BlobStore(root);
       await loop(async () => {
+        reapExpired(db);
         const r = await runCleanup(db, store);
         const dead = Number(
           db
