@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-需要 Node.js 22.24 或 24.24。[下载源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/c9e42fe96515cc2da1cca35892b382416f50c505.zip)，解压后在包含 `package.json` 的目录打开终端。
+需要 Node.js 22.24 或 24.24。[下载源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/1aaf55a218886dd4d57392d170faee1a473f191a.zip)，解压后在包含 `package.json` 的目录打开终端。
 
 **Windows PowerShell**
 
@@ -24,7 +24,7 @@ npm run demo
 
 打开终端打印的完整本机网址。在看板切换到项目记忆，搜索「跨会话」，打开一条记录并选择「以此创建任务」。返回看板即可看到新任务。按 **Ctrl+C** 退出。
 
-演示使用临时项目。要让自己的 Agent 连接持久化项目，并在以后继续使用同一份数据，请按[部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/c9e42fe96515cc2da1cca35892b382416f50c505/LOCAL-GUIDE.md)配置项目目录和授权。
+演示使用临时项目。要让自己的 Agent 连接持久化项目，并在以后继续使用同一份数据，请按[部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/LOCAL-GUIDE.md)配置项目目录和授权。
 
 ## 架构总览
 
@@ -41,6 +41,6 @@ flowchart TD
 
 | 文档 | 适合什么时候看 |
 | --- | --- |
-| [部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/c9e42fe96515cc2da1cca35892b382416f50c505/LOCAL-GUIDE.md) | 配置自己的项目和 Agent，处理日常使用问题 |
-| [使用反馈](https://github.com/AutumnRainSong/hetu-memory/blob/c9e42fe96515cc2da1cca35892b382416f50c505/PARTNER-QA.md) | 记录完成实际工作时遇到的障碍 |
-| [架构与设计](https://github.com/AutumnRainSong/hetu-memory/blob/c9e42fe96515cc2da1cca35892b382416f50c505/docs/architecture/multi-agent/README.md) | 了解协作、权限和数据治理的设计 |
+| [部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/LOCAL-GUIDE.md) | 配置自己的项目和 Agent，处理日常使用问题 |
+| [使用反馈](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/PARTNER-QA.md) | 记录完成实际工作时遇到的障碍 |
+| [架构与设计](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/docs/architecture/multi-agent/README.md) | 了解协作、权限和数据治理的设计 |
