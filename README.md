@@ -1,12 +1,10 @@
 ﻿# 河图 HeTu Memory
 
-**让 Agent 在换会话之后，接着做同一个项目。**
-
-河图是面向多 Agent 协作的本地项目记忆系统。你可以在当前会话记录一项决定、它的来由和下一步。之后换一个会话，或把工作交给另一个 Agent，都可以在同一项目里找回这些记录。人可以通过本地看板查看项目记忆、从记忆创建任务，并跟进进度。
+河图给 AI 助手提供一份可以跨会话使用的项目记忆。比如今天定了接口方案，明天打开新会话，可以先查到当时的决定、原因和待办，再继续做下去。项目资料保存在运行河图的电脑上。
 
 ## 快速开始
 
-需要 Node.js 22.24 或 24.24。[下载源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/1aaf55a218886dd4d57392d170faee1a473f191a.zip)，解压后在包含 `package.json` 的目录打开终端。
+安装 Node.js 22.24 或 24.24。[下载河图源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/75b7dac2b6b68c52d0285820579d2d4759f30310.zip)，解压后在有 `package.json` 的目录打开终端。
 
 **Windows PowerShell**
 
@@ -17,30 +15,29 @@ npm.cmd run demo
 
 **Linux**
 
-```bash
+```sh
 npm ci
 npm run demo
 ```
 
-打开终端打印的完整本机网址。在看板切换到项目记忆，搜索「跨会话」，打开一条记录并选择「以此创建任务」。返回看板即可看到新任务。按 **Ctrl+C** 退出。
+打开终端给出的完整网址。进入 **项目记忆**，搜索「跨会话」，选一条记录并点击 **以此创建任务**。回到 **任务看板** 就能看到这项任务。按 **Ctrl+C** 结束演示。
 
-演示使用临时项目。要让自己的 Agent 连接持久化项目，并在以后继续使用同一份数据，请按[部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/LOCAL-GUIDE.md)配置项目目录和授权。
+演示使用自带的示例资料。要保存自己的工作记录，请[在电脑上创建项目](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/docs/SETUP.md)。手上已有项目配置，可以直接[打开看板、连接 AI 助手](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/LOCAL-GUIDE.md)。
 
-## 架构总览
-
-Agent 通过 MCP 读写项目记忆，人通过浏览器操作本地看板。两种入口指向同一个项目时，共享由项目权限控制的记忆和任务。更换会话后，Agent 可从同一个项目库找回上次记录。
+## 河图怎样工作
 
 ```mermaid
 flowchart TD
-    Agent["Agent 客户端"] -->|"MCP · 记录与查找"| Hetu["河图 · 项目权限、记忆与任务"]
-    Human["浏览器"] -->|"本地看板 · 查看与跟进"| Hetu
-    Hetu -->|"持久化"| Data["本地项目 · SQLite 与附件"]
+    Person["浏览器里的任务看板"] -->|"查记录、建待办"| Hetu["河图 · 按项目检查访问权限"]
+    Assistant["支持 MCP 的 AI 客户端"] -->|"写入、查找项目记忆"| Hetu
+    Hetu --> Files["本机项目目录 · 数据库与附件"]
 ```
+
+看板与 AI 客户端连到同一个项目时，就能使用同一份记忆。这里的 MCP 是客户端连接河图工具的接口。看板里的待办由人跟进。需要自动派发和执行任务时，还要接入能运行 Agent 的宿主。
 
 ## 文档
 
-| 文档 | 适合什么时候看 |
-| --- | --- |
-| [部署与使用指南](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/LOCAL-GUIDE.md) | 配置自己的项目和 Agent，处理日常使用问题 |
-| [使用反馈](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/PARTNER-QA.md) | 记录完成实际工作时遇到的障碍 |
-| [架构与设计](https://github.com/AutumnRainSong/hetu-memory/blob/1aaf55a218886dd4d57392d170faee1a473f191a/docs/architecture/multi-agent/README.md) | 了解协作、权限和数据治理的设计 |
+- [日常使用](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/LOCAL-GUIDE.md) · 怎样记录决定、找回上下文、继续待办。
+- [创建和配置项目](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/docs/SETUP.md) · 在哪台电脑配置、填写哪些值、生成什么文件。
+- [反馈使用问题](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/PARTNER-QA.md) · 把你当时想办的事和卡住的地方告诉我们。
+- [设计文档](https://github.com/AutumnRainSong/hetu-memory/blob/75b7dac2b6b68c52d0285820579d2d4759f30310/docs/architecture/multi-agent/README.md) · 协作、任务和跨设备移交的设计。
