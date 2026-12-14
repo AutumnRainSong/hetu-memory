@@ -39,6 +39,49 @@
 | 测试跨设备移交、断电或长期运行 | 按[测试伙伴任务书](PARTNER-QA.md)执行并记录结果 |
 | 了解开发范围与限制 | 查看下方开发进度与设计文档 |
 
+## 框架设计
+
+### 河图与宿主如何协作
+
+```mermaid
+flowchart TD
+    User["用户、Agent 与本地看板"]
+    Entry["访问入口 · MCP stdio / 本地看板"]
+    Auth["权限检查 · 签名授权、项目成员与可见性"]
+    subgraph Hetu["河图核心"]
+        direction TB
+        Memory["M1-C 至 M4 · 记忆读写、治理、摘要、检索与决策"]
+        Tasks["M5 · 计划、依赖、选优、检查点与接管"]
+    end
+    Adapter["宿主适配器 · 任务请求与状态回执"]
+    Host["宿主框架 · 启动并运行 Agent"]
+    User --> Entry --> Auth
+    Auth --> Memory
+    Auth --> Tasks
+    Tasks -->|"召回上下文、引用已验收成果"| Memory
+    Tasks <-->|"授权命令与执行状态"| Adapter
+    Adapter <-->|"请求与回执"| Host
+```
+
+M3 会话摘要使用记忆事件流，M5 任务状态和宿主回执使用独立日志。MCP 记忆工具和本地看板可按下载说明试用。真实宿主的自动调度与接管仍在专项验收中。
+
+### 共享、私有和移交的数据边界
+
+```mermaid
+flowchart TD
+    Accepted["获授权的写入与已验收成果"]
+    Shared["项目共享记忆 · SQLite、正文与归档附件"]
+    Search["检索与交接 · 摘要、索引、来源证据"]
+    Portable["离线加密移交 · 全量包或增量包"]
+    Private["Agent 私有记忆 · 本地独立保存"]
+    Accepted --> Shared
+    Shared -->|"按权限召回"| Search
+    Shared -->|"经管理员确认移交"| Portable
+    Private -.->|"引用可见项目记忆"| Shared
+```
+
+虚线表示私有笔记可引用获准访问的项目记忆。离线包的导出范围包括项目记忆和任务历史，私有记忆与授权凭据留在原设备。删除受记忆生命周期规则约束。导入旧副本时，可配置可信删除记录以拒绝过期包。
+
 ## 一次交接应该是什么样的
 
 假设 Agent A 修复了一处缺陷，已通过本地测试，但还没验证 Windows 兼容性。你关掉会话，第二天改用 Agent B。按照河图的设计，B 接手时应该能直接回答三个问题。
