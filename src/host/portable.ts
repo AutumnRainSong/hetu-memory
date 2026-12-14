@@ -86,7 +86,10 @@ async function main() {
   throw Error('UNKNOWN_OPERATION');
 }
 main()
-  .then((data) => console.log(JSON.stringify(data)))
+  .then((data) => {
+    log('portable.run', 'ok');
+    console.log(JSON.stringify(data));
+  })
   .catch((e) => {
     log('portable.run', 'error', { code: reason(e) });
     console.error(

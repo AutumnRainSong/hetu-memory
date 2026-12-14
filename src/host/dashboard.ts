@@ -12,6 +12,7 @@ import { log, reason, lifecycle } from './log.ts';
 import { randomUUID } from 'node:crypto';
 lifecycle('dashboard');
 const { principal, sp, store, project } = openHost('hetu-dashboard');
+const background = process.env.HETU_BACKGROUND === '1' && !!process.send;
 const owner = principal().authContext.ownerId;
 const token = randomBytes(32).toString('hex');
 const grants = () =>
@@ -84,6 +85,7 @@ async function dashboard(query: string) {
     agent: auth.agentId,
     project,
     locked,
+    background,
     write: !locked && auth.capabilities.includes('memory:write'),
     create: !locked && grants().includes('create'),
   };
@@ -94,13 +96,18 @@ const server = createServer(async (req, res) => {
     start = Date.now();
   const event =
     'dashboard.' +
-    (['/', '/snapshot', '/remember', '/create'].includes(req.url ?? '')
+    (['/', '/snapshot', '/remember', '/create', '/stop'].includes(req.url ?? '')
       ? req.url === '/'
         ? 'page'
         : req.url!.slice(1)
       : 'unknown');
   res.setHeader('X-Hetu-Trace', trace);
   let code: string | undefined, ref: string | undefined;
+  res.on('close', () => {
+    if (!res.writableFinished) log(event, 'interrupted', { trace, ms: Date.now() - start });
+  });
+  if (event === 'dashboard.remember' || event === 'dashboard.create')
+    log(event, 'start', { trace });
   res.on('finish', () =>
     log(event, res.statusCode >= 400 ? 'error' : 'ok', {
       trace,
@@ -147,6 +154,11 @@ const server = createServer(async (req, res) => {
     const input = JSON.parse(body);
     principal();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (background && req.url === '/stop') {
+      res.end('{}');
+      shutdown();
+      return;
+    }
     if (
       req.url === '/remember' &&
       typeof input.text === 'string' &&
@@ -186,8 +198,19 @@ server.listen(0, '127.0.0.1', () => {
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
   log('dashboard.ready');
+  if (background) {
+    setTimeout(shutdown, Math.max(1, principal().exp * 1000 - Date.now())).unref();
+    process.send!('http://' + endpoint + '/#' + token);
+    return;
+  }
   console.error('在浏览器打开以下完整地址。保持窗口开启，按 Ctrl+C 退出。');
   console.log('http://' + endpoint + '/#' + token);
 });
-for (const sig of ['SIGTERM', 'SIGINT'] as const)
-  process.once(sig, () => server.close(() => sp.close()));
+function shutdown() {
+  if (server.listening)
+    server.close(() => {
+      log('dashboard.stop');
+      sp.close();
+    });
+}
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, shutdown);

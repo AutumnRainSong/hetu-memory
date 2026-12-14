@@ -7,7 +7,7 @@ const run = randomUUID();
 const fingerprint = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12);
 let warned = false;
 let lastFile = '';
-export function reason(e: unknown) {
+function category(e: unknown) {
   const code = (e as NodeJS.ErrnoException)?.code;
   if (typeof code === 'string' && /^(E[A-Z_]+|SQLITE_[A-Z_]+)$/.test(code)) return code;
   const s = e instanceof Error ? e.message : '';
@@ -29,6 +29,22 @@ export function reason(e: unknown) {
   )
     return s;
   return e instanceof SyntaxError ? 'INVALID_JSON' : 'FAILED';
+}
+export function reason(e: unknown) {
+  const frames = e instanceof Error ? (e.stack?.split('\n').slice(1) ?? []) : [];
+  const locations = frames
+    .filter((f) => /^\s+at /.test(f))
+    .map((f) =>
+      f
+        .match(
+          /\/(?:src\/(?:storage|host|auth|coordination)|scripts)\/([a-z0-9-]+\.m?ts|[a-z0-9-]+\.mjs):([0-9]+):([0-9]+)\)?$/,
+        )
+        ?.slice(1)
+        .join(':'),
+    )
+    .filter(Boolean)
+    .slice(0, 3);
+  return [category(e), ...locations].join(' @ ');
 }
 // Only pass fixed operation names, never request arguments, URLs or error messages.
 export function log(

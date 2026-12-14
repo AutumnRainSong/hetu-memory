@@ -240,6 +240,8 @@ export function rollbackTo(db: Db, targetVersion: number): { rolledBack: number[
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { lifecycle, log } = await import('../host/log.ts');
+  lifecycle('migration');
   const dryRun = process.argv.includes('--dry-run');
   const mapping = process.env.HETU_LEGACY_MANIFEST;
   const legacyScopeManifest = mapping
@@ -254,9 +256,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     dryRun,
   });
   if ('kind' in result && result.kind === 'DRY_RUN_REPORT') {
+    log('migration.preview');
     console.log(result.text);
   } else {
     const applied = (result as { applied: number[] }).applied;
+    log('migration.apply', 'ok', { count: applied.length });
     console.log(
       applied.length ? `applied migrations: ${applied.join(', ')}` : 'already up to date',
     );

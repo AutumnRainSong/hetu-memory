@@ -1,3 +1,4 @@
+import { fork } from 'node:child_process';
 import { connect } from './connect.mjs';
 import { lifecycle, log, reason } from '../src/host/log.ts';
 lifecycle('launcher');
@@ -53,6 +54,39 @@ async function startDashboard(env) {
   await import('../src/host/dashboard.ts');
 }
 
+async function background(project) {
+  const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { ...process.env, ...project.dashboardEnv, HETU_BACKGROUND: '1' },
+  });
+  const url = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(Error('后台启动超时，请查看项目日志。'));
+    }, 20000);
+    child.once('message', (msg) => {
+      clearTimeout(timeout);
+      resolve(msg);
+    });
+    child.once('exit', () => {
+      clearTimeout(timeout);
+      reject(Error('后台启动失败，请查看项目日志。'));
+    });
+    child.once('error', (e) => {
+      clearTimeout(timeout);
+      reject(e);
+    });
+  });
+  child.disconnect();
+  child.unref();
+  console.log(
+    '工作台已在后台运行。请复制完整链接，在页面点“停止后台”退出。此链接最多有效 24 小时。',
+  );
+  console.log(url);
+}
+
 function openDefault() {
   return openLocalProject(
     defaultDirectory,
@@ -86,10 +120,19 @@ async function chooseProject() {
     console.log('2. 自定义新项目或打开已有项目');
     console.log('3. 打开临时演示');
     console.log('4. 连接或断开 Claude Code / Codex 自动接续');
+    console.log('5. 在后台打开工作台（可关闭终端）');
     const choice = await ask('请选择', '1');
     if (choice === null) return null;
     if (choice === '1') return openDefault();
     if (choice === '3') return 'demo';
+    if (choice === '5') {
+      const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      if (root)
+        await background(
+          resolve(root) === defaultDirectory ? openDefault() : openLocalProject(root),
+        );
+      return null;
+    }
     if (choice === '4') {
       const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
       if (!root) return null;
@@ -108,7 +151,7 @@ async function chooseProject() {
       }
       return null;
     }
-    if (choice !== '2') throw Error('请输入 1 到 4。');
+    if (choice !== '2') throw Error('请输入 1 到 5。');
     const directory = await ask(
       '项目目录，保存数据库和附件，例如 D:\\hetu-data\\notes',
       defaultDirectory,

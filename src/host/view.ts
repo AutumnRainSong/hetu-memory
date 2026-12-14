@@ -27,7 +27,7 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 </style></head>
 <body><header><div><svg viewBox="0 0 40 40" aria-hidden="true"><path stroke="#9bcebb" fill="none" stroke-width="2" d="M20 4 36 20 20 36 4 20Z M4 20H36 M20 4V36"/><g fill="#f4dd9e"><circle cx="20" cy="4" r="4"/><circle cx="20" cy="36" r="4"/><circle cx="4" cy="20" r="4"/><circle cx="36" cy="20" r="4"/></g><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
 <b>河图</b><small>HETU MEMORY</small><span class="push" id="who"></span></div></header>
-<main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button></div>
+<main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
 <nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button></nav>
 <p role="status" id="notice"></p>
 <div id="work"><div class="line"><span class="sub" id="info"></span><label class="push"><input type="checkbox" id="mine"> 只看分配给我的任务</label></div><div id="board"></div>
@@ -62,7 +62,7 @@ function task(root,t){
 function draw(){
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
  if(!data)return;
- $('write').hidden=!data.write;
+ $('write').hidden=!data.write;$('stop').hidden=!data.background;
  $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
  const list=data.tasks.filter(t=>!$('mine').checked||t.assigned===data.agent);
  $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 最多显示最近 100 项';
@@ -106,5 +106,10 @@ $('write').onsubmit=async e=>{
 };
 $('search').onsubmit=e=>{e.preventDefault();load()};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+$('stop').onclick=async()=>{
+ if(!confirm('停止本次后台工作台？已保存的数据会保留。'))return;
+ try{await api('stop',{});sessionStorage.removeItem('access');location.replace('about:blank');}
+ catch(err){$('notice').textContent='停止结果未确认。追踪号 '+err.message;}
+};
 showLibrary(true);load();setInterval(()=>{if(!document.hidden)load()},30000);
 </script></body></html>`;

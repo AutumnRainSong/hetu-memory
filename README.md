@@ -1,40 +1,48 @@
-﻿# 河图 HeTu Memory
+# 河图记忆 · HeTu Memory
 
-河图给 AI 助手提供一份可以跨会话使用的项目记忆。比如今天定了接口方案，明天打开新会话，可以先查到当时的决定、原因和待办，再继续做下去。项目资料保存在运行河图的电脑上。
+河图把项目决定、工作进度和待办保存在你的电脑上。今天用 Claude Code 改接口，明天换 Codex 继续做，两边都能查到上一次为什么这样改、还有什么没做。
+
+你也可以只用浏览器记笔记、查资料和建待办。打开工作台无需注册账号，也不用提供模型密钥。
 
 ## 快速开始
 
-安装 Node.js 22.24 或 24.24。[下载河图源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/feat/m1c-m5-integration.zip)，解压后打开包含 `package.json` 的文件夹。
+从 [GitHub Releases](https://github.com/AutumnRainSong/hetu-memory/releases/latest) 下载与你的电脑对应的文件，完整解压到一个固定位置。
 
-在终端运行：
+| 系统 | 下载文件 | 如何启动 |
+| --- | --- | --- |
+| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
+
+第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
+
+在「项目记忆」写下今天的决定，例如「订单接口暂时保留旧字段，等移动端升级后再删除」。点 **保存记忆**，再点 **以此创建任务**，这件事就会出现在任务看板上。下次启动再按回车，搜索「旧字段」就能找到它。
+
+## 让助手接着做
+
+重新打开启动菜单，选 **4**。数据目录按回车，工作目录填你平时打开代码的文件夹，例如 `D:\work\shop`。选择 `claude` 或 `codex`，确认连接后重启助手。要换助手，在同一项目再连接另一个即可。
+
+开启后，河图会摘录助手的回复。新会话会收到最近的项目记录，提问时还能按关键词补充相关内容。**同一数据目录下的记录会共享给接入的助手**。不同项目请分别建库，敏感对话请关闭自动接续。[设置、隐私与故障排查](docs/SETUP.md)
+
+```mermaid
+flowchart TD
+  A["Claude Code / Codex"] -->|回复摘录| H["河图"]
+  H -->|最近进度和相关记录| A
+  B["浏览器工作台"] <-->|保存、搜索、建待办| H
+  H --> C["本机项目库"]
+  C --> D["项目记忆和附件"]
+  C --> E["任务与交接记录"]
+  H --> F["本机运行日志"]
+```
+
+工作台可以创建和查看任务。任务交给谁执行仍由你和助手决定。换电脑需要手动移交项目，两台电脑不会自动同步。
+
+## 从源码启动
+
+安装 Node.js 24 LTS，在含有 `package.json` 的目录执行以下两条命令。以后启动只需第二条。
 
 ```sh
 npm install
 npm run hetu
 ```
 
-Windows PowerShell 如果拦截 `npm.ps1`，使用 `npm.cmd install` 和 `npm.cmd run hetu`。第一次安装依赖需要联网。
-
-菜单出现后按回车，河图会在你的用户目录里创建一个项目。打开终端打印的完整网址，就能看到看板。默认项目刚建好时是空的。按提示把生成的连接文件导入 AI 客户端，就可以[存下第一条记录](LOCAL-GUIDE.md)。
-
-菜单里也可以自定义项目目录、名称和操作权限。想先看已有记录和待办的样子，选 **3. 打开临时演示**。
-
-设置项的含义和连接步骤见[创建和配置项目](docs/SETUP.md)。
-
-## 河图怎样工作
-
-```mermaid
-flowchart TD
-    Person["浏览器里的任务看板"] -->|"查记录、建待办"| Hetu["河图 · 按项目检查访问权限"]
-    Assistant["支持 MCP 的 AI 客户端"] -->|"写入、查找项目记忆"| Hetu
-    Hetu --> Files["本机项目目录 · 数据库与附件"]
-```
-
-看板与 AI 客户端连到同一个项目时，就能使用同一份记忆。这里的 MCP 是客户端连接河图工具的接口。看板里的待办由人跟进。需要自动派发和执行任务时，还要接入能运行 Agent 的宿主。
-
-## 文档
-
-- [日常使用](LOCAL-GUIDE.md) · 怎样记录决定、找回上下文、继续待办。
-- [创建和配置项目](docs/SETUP.md) · 在哪台电脑配置、填写哪些值、生成什么文件。
-- [反馈使用问题](PARTNER-QA.md) · 把你当时想办的事和卡住的地方告诉我们。
-- [设计文档](docs/architecture/multi-agent/README.md) · 协作、任务和跨设备移交的设计。
+Windows PowerShell 若拦截脚本，可用 `npm.cmd install` 和 `npm.cmd run hetu`。开发者可查阅[协作设计](https://github.com/AutumnRainSong/hetu-memory/tree/main/docs/architecture/multi-agent)。
