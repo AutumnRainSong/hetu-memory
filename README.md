@@ -4,9 +4,25 @@
 
 河图是一个本地优先、面向多种 Agent 框架的项目记忆与任务协调系统。它把项目事实、决策、任务进度和原始证据关联起来，让获授权的 Agent 共享工作进展，同时保留各自的私人经验与判断。
 
-> **开发中，首版尚未发布。** 当前重点是从 M3 会话摘要推进到 M4 检索与决策。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
+> **开发测试版可下载，首版正在验收。**首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
 >
 > [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
+
+## 下载与上手
+
+测试伙伴请统一使用提交 `e6313df`。仓库公开，下载 ZIP 无需安装 Git。
+
+1. [下载固定提交 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/e6313df9a7735378c1b586c8f72c48ccdfea5dc9.zip)，解压整个压缩包。
+2. 安装 Node.js 22.24 或 24.24，在包含 `package.json` 的目录打开终端。Windows 执行 `npm.cmd ci` 和 `npm.cmd run demo`，Linux 执行 `npm ci` 和 `npm run demo`。首次安装依赖需要连接 npm 源。
+3. 打开终端打印的完整本机网址。初始看板有 6 个任务。在项目记忆中搜索“跨会话”，选择一条记忆创建任务。按 **Ctrl+C** 结束演示。
+
+- 下载、演示和常见问题见[测试版 README](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/README.md)。
+- MCP 客户端配置和设备移交见[本地使用说明](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/LOCAL-GUIDE.md)。
+- 测试步骤、通过条件和回传模板见[测试伙伴任务书](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/PARTNER-QA.md)。
+
+## 主分支中的历史设计与进展
+
+以下为主分支保留的历史记录。当前测试版以本页下载入口对应的提交为准。
 
 ## 一次交接应该是什么样的
 
