@@ -1,36 +1,125 @@
-# 河图管理员手册
+# 配置河图项目
 
-管理员把项目准备好，再给使用者开通权限。看板和 Agent 连接同一个项目库，才能看到同一份项目记忆。
+下面用 Windows PowerShell 配置一个具体项目。看板与 Agent 共用一套数据库、附件目录和公钥，各自使用独立授权。已有团队配置时，直接用同事给你的配置连接。
 
-```mermaid
-flowchart TD
-    Admin["管理员"] -->|"建库"| Project["项目库 · 记忆、任务、附件"]
-    Admin -->|"登记"| Members["项目成员"]
-    Members -->|"按入口发授权"| Board["看板 · 人查看和建任务"]
-    Members -->|"按入口发授权"| Agent["Agent · 记录和查找记忆"]
-    Board --> Project
-    Agent --> Project
+## 1. 建库
+
+先在包含 `package.json` 的河图目录执行过 `npm.cmd ci`。下面四个值按你的情况改，后续命令会沿用它们。
+
+| 示例 | 怎么选 |
+| --- | --- |
+| `D:\hetu-data\inspection-notes` | 你电脑上的新目录，用来长期保存项目文件 |
+| `team-iqc` | 项目所有者的内部标识，例如团队简称 |
+| `inspection-notes` | 项目标识，例如工作名称的英文简称 |
+| `agent-review` | 这个 Agent 在河图里的名字，每个 Agent 单独取名 |
+
+```powershell
+$env:HETU_SETUP_DIR = 'D:\hetu-data\inspection-notes'
+$env:HETU_SETUP_OWNER = 'team-iqc'
+$env:HETU_SETUP_PROJECT = 'inspection-notes'
+$env:HETU_SETUP_AGENT = 'agent-review'
+New-Item -ItemType Directory -Path $env:HETU_SETUP_DIR
+$env:HETU_DB = Join-Path $env:HETU_SETUP_DIR 'memory.sqlite'
+npm.cmd run migrate
 ```
 
-| 做什么 | 为什么 | 做完得到什么 |
-| --- | --- | --- |
-| 建库 | 让记忆和任务在重启后还在 | 数据库与附件目录 |
-| 登记成员 | 决定谁可以进这个项目 | Agent 与项目的对应关系 |
-| 发授权 | 决定每个入口能做什么、多久有效 | 看板启动配置和各 Agent 的连接配置 |
+看到 `applied migrations` 后，目录里应出现 `memory.sqlite`。
 
-新来一个 Agent 时，登记它并给它发一份连接配置，继续使用原来的项目库。
+## 2. 登记成员并生成配置
 
-## 配置命令与维护
+在同一个 PowerShell 窗口复制运行下面一整段。它会登记一个看板身份和上一步填写的 Agent，并在项目目录生成两份有效期为一天的配置。只需看任务时，把代码中看板的 `['read', 'create']` 改为 `['read']`。Agent 只需查记忆时，把 `['memory:write']` 改为 `[]`。
 
-### 建库与授权
+<details>
+<summary>复制配置命令</summary>
 
-当前部署需要管理员初始化 SQLite 和签发授权，尚未提供交互式配置向导。设置 `HETU_DB` 后运行 `npm run migrate`，按部署的身份清单在 `agent_state` 登记启用的 Agent 和所有者，在 `agent_membership` 登记 Agent 与项目的关系。SQLite 和附件目录放在持久化本地存储上。更换设备时在新设备重新配置授权。
+```powershell
+@'
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
 
-授权以 Ed25519 签发。将 JSON 载荷编码为 base64url，签名该编码字符串的字节，得到 `payload.signature`。签名也用 base64url。载荷包含 `aud`、过期时间 `exp`（Unix 秒）、唯一的 `jti` 和 `authContext`。签发格式见 [源码示例](../scripts/demo.mjs)。
+const dir = process.env.HETU_SETUP_DIR;
+const owner = process.env.HETU_SETUP_OWNER;
+const project = process.env.HETU_SETUP_PROJECT;
+const agent = process.env.HETU_SETUP_AGENT;
+const dbPath = path.join(dir, 'memory.sqlite');
+const privatePath = path.join(dir, 'admin-private.pem');
+const publicPath = path.join(dir, 'public.pem');
 
-- 看板用 `hetu-dashboard`，在载荷的 `tasks` 中授予 `read`，允许创建任务时再授予 `create`。
-- MCP 用 `hetu-stdio`。允许记录项目记忆时，在 `authContext.capabilities` 中授予 `memory:write`。
-- 可选本地向量索引的进程使用 `hetu-embed` 授权，运行 `npm run worker -- embed --once`。索引和 MCP 同时设置 `HETU_EMBED_MODEL=hetu-local`，使用自定义语料时将 `HETU_EMBED_CORPUS` 指向相同的 UTF-8 JSON 字符串数组。
+if (!fs.existsSync(privatePath)) {
+  const { privateKey } = crypto.generateKeyPairSync('ed25519');
+  fs.writeFileSync(privatePath, privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    { flag: 'wx', mode: 0o600 });
+}
+const key = crypto.createPrivateKey(fs.readFileSync(privatePath));
+const publicPem = crypto.createPublicKey(key).export({ type: 'spki', format: 'pem' });
+if (!fs.existsSync(publicPath)) fs.writeFileSync(publicPath, publicPem, { flag: 'wx' });
+if (fs.readFileSync(publicPath, 'utf8') !== publicPem) throw Error('Public key mismatch');
+
+const db = new DatabaseSync(dbPath);
+const identities = ['dashboard-operator', agent];
+try {
+  db.exec('BEGIN');
+  for (const id of identities) {
+    db.prepare('INSERT INTO agent_state (agent_id, owner_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, owner);
+    const row = db.prepare('SELECT owner_id, disabled FROM agent_state WHERE agent_id = ?').get(id);
+    if (row.owner_id !== owner || row.disabled) throw Error('Identity unavailable: ' + id);
+    db.prepare('INSERT INTO agent_membership (agent_id, project_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, project);
+  }
+  db.exec('COMMIT');
+} finally { db.close(); }
+
+const shared = {
+  HETU_DB: dbPath,
+  HETU_BLOBS: path.join(dir, 'blobs'),
+  HETU_PROJECT: project,
+  HETU_OWNER: owner,
+  HETU_PUBLIC_KEY: publicPath
+};
+function grant(aud, id, capabilities, extra = {}) {
+  const payload = Buffer.from(JSON.stringify({
+    aud, exp: Math.floor(Date.now() / 1000) + 86400, jti: crypto.randomUUID(),
+    authContext: { ownerId: owner, agentId: id, projectIds: [project],
+      capabilities, maxSensitivity: 'normal', canReadGlobal: false },
+    ...extra
+  })).toString('base64url');
+  return payload + '.' + crypto.sign(null, Buffer.from(payload), key).toString('base64url');
+}
+const dashboard = { ...shared, HETU_GRANT: grant('hetu-dashboard',
+  'dashboard-operator', [], { tasks: ['read', 'create'] }) };
+const mcp = { mcpServers: { hetu: {
+  command: process.execPath,
+  args: ['--experimental-transform-types', path.resolve('src/host/stdio.ts')],
+  env: { ...shared, HETU_GRANT: grant('hetu-stdio', agent, ['memory:write']) }
+} } };
+for (const [name, data] of [['dashboard.env.json', dashboard], ['agent.mcp.json', mcp]]) {
+  fs.writeFileSync(path.join(dir, name), JSON.stringify(data, null, 2), { mode: 0o600 });
+}
+'@ | node
+```
+
+</details>
+
+`admin-private.pem` 由管理员留在本机，限制为本人可访问。两份 JSON 都含访问授权，只交给对应使用者。需要续期时保留原项目目录及标识，重新运行本节即可。增设 Agent 时，换成新 Agent 的名字再运行，随后为各 Agent 分开保存生成的配置文件，避免覆盖。重新签发不会提前撤销旧授权。
+
+## 3. 打开看板和连接 Agent
+
+**看板**。在源码目录执行以下命令。浏览器打开终端打印的完整地址，保留 `#` 后面的内容。
+
+```powershell
+$config = Get-Content -Raw (Join-Path $env:HETU_SETUP_DIR 'dashboard.env.json') | ConvertFrom-Json
+$config.PSObject.Properties | ForEach-Object {
+  [Environment]::SetEnvironmentVariable($_.Name, [string]$_.Value, 'Process')
+}
+npm.cmd run dashboard
+```
+
+下次开新窗口时，重新设置第一节的 `HETU_SETUP_DIR`，再执行上面的启动命令。
+
+**Agent**。打开项目目录里的 `agent.mcp.json`。如果客户端用 `mcpServers` 配置，把其中名为 `hetu` 的条目合并到客户端配置里。如果客户端有表单，服务器类型选 **stdio**，命令填 `command`，参数逐项填 `args`，环境变量按 `env` 原样填入。生成的路径适用于执行配置的本机。源码移动后，更新参数中的 `src/host/stdio.ts` 完整路径。
+
+重连后调用河图的 `introspect` 应看到 `agent-review` 和 `inspection-notes`，或者你第一节实际填入的名字。接着让 Agent 记录一句工作决定，在看板里搜其中一个词。
 
 ## 离线管理员移交
 
