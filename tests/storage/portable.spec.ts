@@ -1,7 +1,15 @@
 import { exportFloor } from '../../src/storage/portable.ts';
 import { expect, it, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { renameSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import {
+  readdirSync,
+  renameSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteStorageProvider } from '../../src/storage/sqlite-provider.ts';
@@ -232,13 +240,14 @@ it('requires an authenticated parent and reuses unchanged rows, attachments and 
   }
 }, 30000);
 
-async function forkProject() {
+async function forkProject(second = false) {
   const old = await put('obsolete');
+  const another = second ? await put('other') : old;
   const packet = await handoff(send);
   const base = { file: send.output, digest: packet.digest };
   async function branch(
     device: string,
-    action: 'add' | 'purge' | 'hide' = 'add',
+    action: 'add' | 'purge' | 'hide' | 'other' = 'add',
     changeSource = false,
   ) {
     const destination = join(dir, device);
@@ -255,6 +264,10 @@ async function forkProject() {
           (await target.purge(old.nodeId, a, 'user', { expectedRevision: old.revisionId })).ok,
         ).toBe(true);
         await target.reconcile();
+      } else if (action === 'other') {
+        expect(
+          (await target.forget(another.nodeId, a, { expectedRevision: another.revisionId })).ok,
+        ).toBe(true);
       } else if (action === 'hide') {
         expect((await target.forget(old.nodeId, a, { expectedRevision: old.revisionId })).ok).toBe(
           true,
@@ -371,4 +384,63 @@ it('propagates encrypted forget markers without carrying the source pack', async
     origin: packet.origin,
     floor,
   });
+}, 60000);
+it('publishes authenticated directory constraints and refuses stale, empty or tampered sets', async () => {
+  const floorDir = mkdtempSync(join(dir, 'floor-'));
+  send.floorDir = floorDir;
+  const { branch, packet } = await forkProject();
+  const current = await branch('east', 'hide');
+  const destination = join(dir, 'new');
+  await expect(receive({ ...send, ...packet, file: send.output, destination })).rejects.toThrow(
+    'STALE_DELETION_STATE',
+  );
+  const opts = { ...send, ...current, destination, parent: packet.id, origin: packet.origin };
+  await expect(receive({ ...opts, floorDir: mkdtempSync(join(dir, 'empty-')) })).rejects.toThrow(
+    'EMPTY_FLOOR_DIRECTORY',
+  );
+  await receive(opts);
+  const names = readdirSync(floorDir);
+  expect(names).toHaveLength(2);
+  writeFileSync(join(floorDir, names[0]), 'bad');
+  await expect(receive({ ...opts, destination: destination + '2' })).rejects.toThrow(
+    'PACKAGE_MISMATCH',
+  );
+}, 60000);
+it('binds an explicit source resolution to both diverging snapshots and the approved replacement', async () => {
+  const { branch, merge } = await forkProject();
+  const left = await branch('one', 'add', true),
+    right = await branch('two', 'add', true);
+  const resolution = {
+    file: send.sourceZip,
+    digest: send.approvedSourceHash,
+    left: sha256(readFileSync(join(dir, 'one', 'source.zip'))),
+    right: sha256(readFileSync(join(dir, 'two', 'source.zip'))),
+  };
+  expect(() =>
+    mergeBranches({ ...merge, left, right, resolution: { ...resolution, left: 'wrong' } }),
+  ).toThrow('SOURCE_CONFLICT');
+  const packet = mergeBranches({ ...merge, left, right, resolution });
+  const destination = join(dir, 'new');
+  await receive({ ...send, ...packet, file: merge.output, destination });
+  expect(readFileSync(join(destination, 'source.zip'))).toEqual(readFileSync(send.sourceZip));
+}, 60000);
+it('preserves both independent offline forget decisions', async () => {
+  const { branch, merge } = await forkProject(true);
+  const left = await branch('east', 'hide'),
+    right = await branch('west', 'other');
+  const packet = mergeBranches({ ...merge, left, right });
+  const destination = join(dir, 'final');
+  await receive({ ...send, ...packet, file: merge.output, destination, floor: left });
+  const target = new SqliteStorageProvider({
+    dbPath: join(destination, 'memory.sqlite'),
+    blobRoot: join(destination, 'blobs'),
+  });
+  try {
+    expect(
+      target.raw.prepare("SELECT * FROM nodes WHERE content_state='TOMBSTONE'").all(),
+    ).toHaveLength(2);
+    expect(target.raw.prepare('SELECT * FROM forgotten_nodes').all()).toHaveLength(2);
+  } finally {
+    target.close();
+  }
 }, 60000);

@@ -4,9 +4,9 @@
 
 河图是一个本地优先、面向多种 Agent 框架的项目记忆与任务协调系统。它把项目事实、决策、任务进度和原始证据关联起来，让获授权的 Agent 共享工作进展，同时保留各自的私人经验与判断。
 
-> **开发中，首版尚未发布。** 开发分支已提供独立看板、离线检索、任务交接与加密移交。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
+> **专项验收候选版，首版尚未发布。** 开发分支已提供独立看板、离线检索、任务交接与加密移交。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
 >
-> [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
+> [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [测试任务书](PARTNER-QA.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
 
 ## 从 GitHub 下载并运行
 
@@ -29,6 +29,8 @@
    ```
 
 4. 等终端输出本机网址，用浏览器打开完整链接，包括 `#` 后的部分。保持终端运行。初始看板显示 6 个示例任务。切到记忆页搜索“跨会话”，对匹配记录点击“以此创建任务”，返回看板确认新增任务。按 **Ctrl+C** 退出。
+
+正式验收先按[测试任务书](PARTNER-QA.md)核对版本。维护人员可运行 `npm.cmd run verify` 完成编译、类型、Lint、洛书格式和严格回归。两个设备同时改写任务或投票历史时会停止合并，须人工核对。删除记录只能阻止受管导入，外部副本仍需处置回执。
 
 演示使用独立的临时数据库，无需模型、API 密钥或 DSH。请使用示例数据，并将终端生成的访问链接留在本机。
 
@@ -129,11 +131,11 @@ flowchart TD
 
 | 阶段 | 当前能力 | 待验证或补齐 |
 | --- | --- | --- |
-| M1-C 写入与召回 | MCP 签名授权、成员复核、原子写入、BM25、存量库副本迁移演练 | 实际宿主授权、历史库与附件一致性、Windows 新增路径及真实断电恢复 |
-| M2 记忆治理 | 版本与删除治理、加密删除记录、受管导入检查、副本清单和签名回执核验 | 各设备接收最新删除记录、外部系统实际处置及未确认副本跟踪 |
+| M1-C 写入与召回 | MCP 签名授权、成员复核、原子写入、BM25、存量库副本迁移与附件哈希演练 | 实际宿主授权、历史库与附件一致性、Windows 新增路径及真实断电恢复 |
+| M2 记忆治理 | 版本与删除治理、加密删除记录及目录校验、受管导入检查、副本清单和签名回执核验 | 各设备接收最新删除记录、外部系统实际处置及未确认副本跟踪 |
 | M3 会话摘要 | 连续事件批处理、可追溯摘录、按项目告警、来源删除后重建 | 独立摘要质量评测、同库长时间运行与告警响应 |
-| M4 检索与决策 | 本地向量、HNSW、RRF、提案裁决、洛书选定文本和内部关系恢复与合并 | 洛书多版本链、归档和派生关系的完整交换，独立语义盲测及规模化性能 |
-| M5 任务接续与协作 | 检查点、调度建议、限并发派发、选举与验收、任务看板、私有笔记、离线移交 | 实际宿主调度和接管、复杂分叉冲突处理及跨设备验收 |
+| M4 检索与决策 | 本地向量、HNSW、RRF、提案裁决、洛书同一作者文本、连续版本链、归档及来源关系的事务恢复与合并 | 跨库真实样本、独立语义盲测及规模化性能 |
+| M5 任务接续与协作 | 检查点、调度建议、限并发派发、选举与验收、任务看板、私有笔记、离线移交、双方遗忘合并与源码冲突裁决 | 实际宿主调度和接管、并发历史冲突隔离及跨设备验收 |
 
 ## 设计与开发文档
 

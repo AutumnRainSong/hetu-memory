@@ -22,12 +22,13 @@ async function main() {
     process.env.HETU_BASE_PACKAGE || process.env.HETU_BASE_HASH
       ? { file: env('BASE_PACKAGE'), digest: env('BASE_HASH') }
       : undefined;
-  if (op === 'recover') return recoverHandoff(env('DB'), path, key, base);
+  const floorDir = process.env.HETU_FLOOR_DIR === undefined ? undefined : env('FLOOR_DIR');
+  if (op === 'recover') return recoverHandoff(env('DB'), path, key, base, floorDir);
   const floor =
     process.env.HETU_FLOOR_PACKAGE || process.env.HETU_FLOOR_HASH
       ? { file: env('FLOOR_PACKAGE'), digest: env('FLOOR_HASH') }
       : undefined;
-  const scope = { base, floor, owner: env('OWNER'), project: env('PROJECT'), key };
+  const scope = { base, floor, floorDir, owner: env('OWNER'), project: env('PROJECT'), key };
   if (op === 'floor')
     return exportFloor({
       ...scope,
@@ -43,6 +44,14 @@ async function main() {
       device: env('DEVICE'),
       origin: env('ORIGIN'),
       output: path,
+      resolution: process.env.HETU_RESOLVED_ZIP
+        ? {
+            file: env('RESOLVED_ZIP'),
+            digest: env('RESOLVED_HASH'),
+            left: env('LEFT_SOURCE_HASH'),
+            right: env('RIGHT_SOURCE_HASH'),
+          }
+        : undefined,
       left: { file: env('LEFT_PACKAGE'), digest: env('LEFT_HASH') },
       right: { file: env('RIGHT_PACKAGE'), digest: env('RIGHT_HASH') },
     });

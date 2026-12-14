@@ -9,6 +9,8 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
+  lstatSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -324,6 +326,7 @@ function decrypt(file: string, key: Buffer, expected: string, base?: Base): Mani
   return m;
 }
 export type Send = Scope & {
+  floorDir?: string;
   base?: Base;
   dbPath: string;
   blobRoot: string;
@@ -400,12 +403,14 @@ export async function handoff(o: Send) {
     } finally {
       verifyDb.close();
     }
+    if (o.floorDir) inspectDirectory(check, o.floorDir, o.key, !!prev);
     lock(db, id, digest);
     db.exec('COMMIT');
     commit = true;
     linkSync(temp, o.output);
     syncDirectory(o.output);
     rmSync(temp);
+    if (o.floorDir) publishFloor(check, o.floorDir, o.key);
     return {
       id,
       origin,
@@ -435,6 +440,7 @@ export async function handoff(o: Send) {
 }
 export type Receive = Scope & {
   floor?: Base;
+  floorDir?: string;
   base?: Base;
   file: string;
   destination: string;
@@ -454,6 +460,7 @@ export async function receive(o: Receive) {
   )
     throw Error('LINEAGE_MISMATCH');
   if (o.floor) checkFloor(m, readFloor(o.floor, o.key));
+  if (o.floorDir) inspectDirectory(m, o.floorDir, o.key, true);
   const dir = mkdtempSync(join(dirname(o.destination), '.hetu-stage-'));
   try {
     const root = join(dir, 'blobs');
@@ -502,6 +509,7 @@ export async function receive(o: Receive) {
     }
     durable(join(dir, 'source.zip'), Buffer.from(m.source, 'base64'));
     if (existsSync(o.destination)) throw Error('DESTINATION_EXISTS');
+    if (o.floorDir) inspectDirectory(m, o.floorDir, o.key, true);
     renameSync(dir, o.destination);
     return { id: m.id, origin: m.origin, records: m.data.nodes.length };
   } catch (e) {
@@ -511,7 +519,13 @@ export async function receive(o: Receive) {
 }
 
 // A process can exit between the SQLite commit and publishing the hard link.
-export function recoverHandoff(dbPath: string, output: string, key: Buffer, base?: Base) {
+export function recoverHandoff(
+  dbPath: string,
+  output: string,
+  key: Buffer,
+  base?: Base,
+  floorDir?: string,
+) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
     const row = db.prepare('SELECT id,digest FROM transferred').get();
@@ -525,6 +539,7 @@ export function recoverHandoff(dbPath: string, output: string, key: Buffer, base
       syncDirectory(output);
       rmSync(temp);
     }
+    if (floorDir) publishFloor(packet, floorDir, key);
     return { id: packet.id, origin: packet.origin, digest: row.digest, parent: packet.parent };
   } finally {
     db.close();
@@ -537,6 +552,12 @@ export function exportFloor(
 ) {
   const m = decrypt(o.file, o.key, o.digest, o.base);
   if (m.owner !== o.owner || m.project !== o.project) throw Error('LINEAGE_MISMATCH');
+  const packet = encodeFloor(m, o.key);
+  durable(o.output, packet);
+  syncDirectory(o.output);
+  return { origin: m.origin, source: m.id, digest: sha256(packet), bytes: packet.length };
+}
+function encodeFloor(m: Manifest, key: Buffer) {
   const data = m.data;
   const floor: Floor = {
     owner: m.owner,
@@ -552,10 +573,33 @@ export function exportFloor(
         .map(({ id }) => ({ id, suppressed: 1 })),
     },
   };
-  const packet = encrypt(floor, o.key, floorMagic);
-  durable(o.output, packet);
-  syncDirectory(o.output);
-  return { origin: m.origin, source: m.id, digest: sha256(packet), bytes: packet.length };
+  return encrypt(floor, key, floorMagic);
+}
+// A trusted directory is dedicated to one lineage. Keep every observed constraint.
+function inspectDirectory(m: Manifest, dir: string, key: Buffer, required: boolean) {
+  if (!lstatSync(dir).isDirectory()) throw Error('INVALID_FLOOR_DIRECTORY');
+  const files = readdirSync(dir).filter((x) => x.toLowerCase().endsWith('.df'));
+  if (required && !files.length) throw Error('EMPTY_FLOOR_DIRECTORY');
+  for (const name of files) {
+    const file = join(dir, name);
+    if (!/^[a-f0-9]{64}\.df$/.test(name) || !lstatSync(file).isFile())
+      throw Error('INVALID_FLOOR_FILE');
+    const bytes = readPacket(file, 'sha256:' + name.slice(0, 64));
+    checkFloor(m, openPacket(bytes, key, floorMagic) as Floor);
+  }
+}
+function publishFloor(m: Manifest, dir: string, key: Buffer) {
+  inspectDirectory(m, dir, key, false);
+  const bytes = encodeFloor(m, key),
+    file = join(dir, sha256(bytes).slice(7) + '.df');
+  const tmp = file + '.partial';
+  durable(tmp, bytes);
+  try {
+    linkSync(tmp, file);
+    syncDirectory(file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 function readFloor(ref: Base, key: Buffer): Floor {
   const bytes = readPacket(ref.file, ref.digest);
@@ -582,6 +626,7 @@ function checkFloor(m: Manifest, floor: Floor) {
     throw Error('STALE_DELETION_STATE');
 }
 type Merge = Scope & {
+  resolution?: Base & { left: string; right: string };
   base: Base;
   left: Base;
   right: Base;
@@ -590,6 +635,7 @@ type Merge = Scope & {
   device: string;
   output: string;
   floor?: Base;
+  floorDir?: string;
 };
 const appendTables = new Set([
   'nodes',
@@ -627,6 +673,71 @@ function additions(base: Manifest, side: Manifest) {
   return extra;
 }
 
+// For concurrent forget operations the only permissible changes are tombstones,
+// their recovery rows and monotonic invalidations. Never infer an unforget.
+function unionForgets(base: Manifest, left: Manifest, right: Manifest): Data {
+  const data = structuredClone(base.data);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const fail = () => {
+    throw Error('HISTORY_CONFLICT');
+  };
+  const originals = new Map(base.data.nodes.map((n) => [n.revision_id, n]));
+  const merged = new Map(data.nodes.map((n) => [n.revision_id, n]));
+  for (const side of [left, right]) {
+    for (const t of tables) {
+      if (t === 'nodes') continue;
+      if (t !== 'forgotten_nodes' && t !== 'invalidated') {
+        if (t === 'outbox') {
+          const hidden = new Set(side.data.forgotten_nodes.map((n) => n.node_id));
+          const remaining = new Set(side.data.outbox.map((r) => JSON.stringify(r)));
+          for (const row of base.data.outbox)
+            if (
+              !remaining.delete(JSON.stringify(row)) &&
+              (row.kind !== 'index' || !hidden.has(row.entity_id))
+            )
+              fail();
+          if (remaining.size) fail();
+          const pending = new Set(side.data.outbox.map((r) => JSON.stringify(r)));
+          data.outbox = data.outbox.filter((r) => pending.has(JSON.stringify(r)));
+          continue;
+        }
+        if (!same(side.data[t], base.data[t])) fail();
+        continue;
+      }
+      const rows = new Map(side.data[t].map((n) => [n.revision_id, n]));
+      const union = new Map(data[t].map((n) => [n.revision_id, n]));
+      for (const old of base.data[t]) if (!same(rows.get(old.revision_id), old)) fail();
+      for (const [id, row] of rows) {
+        if (union.has(id) && !same(union.get(id), row)) fail();
+        if (!union.has(id)) data[t].push(row);
+      }
+    }
+    if (side.data.nodes.length !== originals.size) fail();
+    const hidden = new Map(side.data.forgotten_nodes.map((n) => [n.revision_id, n]));
+    for (const n of side.data.nodes) {
+      const id = n.revision_id,
+        old = originals.get(id),
+        marker = hidden.get(id);
+      if (same(n, old)) continue;
+      if (
+        !old ||
+        !marker ||
+        marker.node_id !== old.node_id ||
+        marker.previous !== old.content_state ||
+        !same(n, {
+          ...old,
+          content_state: 'TOMBSTONE',
+          minimized_blob_ref: null,
+          minimized_blob_hash: null,
+        })
+      )
+        fail();
+      Object.assign(merged.get(id)!, n);
+    }
+  }
+  return data;
+}
+
 export function mergeBranches(o: Merge) {
   if (!o.device || existsSync(o.output)) throw Error('INVALID_PATH');
   const base = decrypt(o.base.file, o.key, o.base.digest);
@@ -641,13 +752,24 @@ export function mergeBranches(o: Merge) {
     [left, right].some((m) => m.parent !== base.id || m.parentDigest !== o.base.digest)
   )
     throw Error('LINEAGE_MISMATCH');
+  let source = left.sourceHash === base.sourceHash ? right : left;
   if (
     left.sourceHash !== base.sourceHash &&
     right.sourceHash !== base.sourceHash &&
     left.sourceHash !== right.sourceHash
-  )
-    throw Error('SOURCE_CONFLICT');
-  const source = left.sourceHash === base.sourceHash ? right : left;
+  ) {
+    const decision = o.resolution;
+    if (!decision || decision.left !== left.sourceHash || decision.right !== right.sourceHash)
+      throw Error('SOURCE_CONFLICT');
+    const bytes = readFileSync(decision.file);
+    if (
+      sha256(bytes) !== decision.digest ||
+      bytes.length < 4 ||
+      bytes.readUInt32LE(0) !== 0x04034b50
+    )
+      throw Error('UNAPPROVED_SOURCE');
+    source = { ...source, source: bytes.toString('base64'), sourceHash: decision.digest };
+  }
   let target = left,
     other = right,
     extra = additions(base, right);
@@ -656,22 +778,24 @@ export function mergeBranches(o: Merge) {
     other = left;
     extra = additions(base, left);
   }
-  if (!extra) throw Error('HISTORY_CONFLICT');
-  const data = target.data;
-  const existing = new Set(data.nodes.map((r) => r.node_id));
-  const revisions = new Set(data.nodes.map((r) => r.revision_id));
-  const denied = new Set(data.blocked_content.map((r) => r.hash));
-  const refs = new Set(data.blob_objects.map((r) => r.blob_ref));
-  if (
-    extra.nodes.some(
-      (r) => existing.has(r.node_id) || revisions.has(r.revision_id) || denied.has(r.content_hash),
-    ) ||
-    extra.blob_objects.some((r) => refs.has(r.blob_ref))
-  )
-    throw Error('MEMORY_CONFLICT');
-  let seq = data.blob_refs.reduce((max, r) => Math.max(max, Number(r.seq)), 0);
-  for (const r of extra.blob_refs) r.seq = ++seq;
-  for (const t of tables) for (const row of extra[t]) data[t].push(row);
+  const data = extra ? structuredClone(target.data) : unionForgets(base, left, right);
+  if (extra) {
+    const existing = new Set(data.nodes.map((r) => r.node_id));
+    const revisions = new Set(data.nodes.map((r) => r.revision_id));
+    const denied = new Set(data.blocked_content.map((r) => r.hash));
+    const refs = new Set(data.blob_objects.map((r) => r.blob_ref));
+    if (
+      extra.nodes.some(
+        (r) =>
+          existing.has(r.node_id) || revisions.has(r.revision_id) || denied.has(r.content_hash),
+      ) ||
+      extra.blob_objects.some((r) => refs.has(r.blob_ref))
+    )
+      throw Error('MEMORY_CONFLICT');
+    let seq = data.blob_refs.reduce((max, r) => Math.max(max, Number(r.seq)), 0);
+    for (const r of extra.blob_refs) r.seq = ++seq;
+    for (const t of tables) for (const row of extra[t]) data[t].push(row);
+  }
   const blobs: Record<string, string> = {};
   for (const row of data.blob_objects) {
     physical(row, o);
@@ -698,7 +822,10 @@ export function mergeBranches(o: Merge) {
     blobs,
   };
   checkFloor(m, base);
+  checkFloor(m, other);
+  checkFloor(m, target);
   if (o.floor) checkFloor(m, readFloor(o.floor, o.key));
+  if (o.floorDir) inspectDirectory(m, o.floorDir, o.key, true);
   const db = new DatabaseSync(':memory:');
   try {
     runMigrations(db);
@@ -716,6 +843,7 @@ export function mergeBranches(o: Merge) {
   durable(tmp, packet);
   try {
     decrypt(tmp, o.key, digest);
+    if (o.floorDir) publishFloor(m, o.floorDir, o.key);
     linkSync(tmp, o.output);
     syncDirectory(o.output);
   } finally {

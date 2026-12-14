@@ -9,8 +9,8 @@ export function reapExpired(db: Db) {
   try {
     const rows = db
       .prepare(
-        `SELECT owner_key,blob_ref,gen,reserve_token FROM blob_objects b
- WHERE state='WRITING' AND kind='main' AND quarantine_reason IS NULL
+        `SELECT kind,owner_key,blob_ref,gen,reserve_token FROM blob_objects b
+ WHERE state='WRITING' AND kind IN ('main','archive') AND quarantine_reason IS NULL
  AND reserve_token IS NOT NULL AND reserve_at<=unixepoch()-?
  AND NOT EXISTS(SELECT 1 FROM blob_refs r WHERE r.owner_key=b.owner_key AND r.blob_ref=b.blob_ref)
  ORDER BY reserve_at LIMIT 100`,
@@ -20,7 +20,7 @@ export function reapExpired(db: Db) {
       const result = abortReservation(db, {
         owner_key: String(row.owner_key),
         blob_ref: String(row.blob_ref),
-        kind: 'main',
+        kind: row.kind === 'archive' ? 'archive' : 'main',
         gen: Number(row.gen),
         reserveToken: String(row.reserve_token),
       });

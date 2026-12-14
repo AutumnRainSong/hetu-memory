@@ -20,6 +20,12 @@ export async function hybridRecall(
     provider.vectorSearch(vector, 100, auth, options),
   ]);
   const fused = new Map<RevisionId, Hit>();
+  // Ignore near-orthogonal noise only for our own random projections.
+  // Do not assume that external encoders share this cosine distribution.
+  if (options?.model.startsWith('random-index-v1:')) {
+    const threshold = 3 / Math.sqrt(vector.length);
+    lists[1] = lists[1].filter((hit) => hit.score >= threshold);
+  }
   for (const list of lists) {
     const seen = new Set<RevisionId>();
     for (const [i, h] of list.entries()) {

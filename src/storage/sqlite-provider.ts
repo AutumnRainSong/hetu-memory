@@ -295,15 +295,21 @@ export class SqliteStorageProvider implements StorageTx {
       const row = this.loadRow({ kind: 'revision', revisionId });
       if (!row || this.hidden(revisionId)) throw Error('UNAVAILABLE');
       const n = this.rowToNode(row);
+      const actor = verify(this.db, resolve, n);
       if (
-        verify(this.db, resolve, n).jti !== jti ||
+        actor.jti !== jti ||
         n.scope.layer !== 'project' ||
         n.scope.project_id !== project ||
         n.scope.owner_id !== a.ownerId ||
-        n.revision_sequence !== 1 ||
-        n.version_state !== 'CURRENT' ||
-        n.content_state !== 'FULL' ||
-        n.provenance.source_refs.length ||
+        (!authority.includeHistory &&
+          (n.revision_sequence !== 1 ||
+            n.version_state !== 'CURRENT' ||
+            n.content_state !== 'FULL' ||
+            n.provenance.source_refs.length)) ||
+        (n.version_state === 'SUPERSEDED' && !hasCap(actor.authContext, 'memory:supersede')) ||
+        (n.content_state === 'MINIMIZED' &&
+          (!hasCap(actor.authContext, 'memory:revive') ||
+            n.minimized_blob_ref !== n.content_ref?.replace('/blobs/', '/archive/'))) ||
         n.provenance.origin !== 'hot-path' ||
         n.content_ref !== mainPath(a.ownerId, project, n.content_hash) ||
         !authority.allow('export', structuredClone(n))
@@ -314,15 +320,16 @@ export class SqliteStorageProvider implements StorageTx {
     const records = [];
     for (const id of ids) {
       const node = inspect(id);
+      const { ref, kind } = objectOf(node);
       const gen = this.db
         .prepare(
-          "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND state='ACTIVE' AND content_hash=? AND quarantine_reason IS NULL",
+          "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind=? AND state='ACTIVE' AND content_hash=? AND quarantine_reason IS NULL",
         )
-        .get(ownerKeyFor(a.ownerId), node.content_ref!, node.content_hash)?.gen;
+        .get(ownerKeyFor(a.ownerId), ref, kind, node.content_hash)?.gen;
       if (typeof gen !== 'number') throw Error('UNAVAILABLE');
-      const text = (
-        await store.readVerified(BlobStore.genRefFor(node.content_ref!, gen), node.content_hash)
-      ).toString('utf8');
+      const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+        await store.readVerified(BlobStore.genRefFor(ref, gen), node.content_hash),
+      );
       records.push({ node, text });
     }
     for (const r of records)
@@ -343,7 +350,9 @@ export class SqliteStorageProvider implements StorageTx {
         }
       }
     }
-    return seal(a.ownerId, project, records, authority.key, edges);
+    const packet = seal(a.ownerId, project, records, authority.key, edges);
+    unpack(packet, authority.key, a.ownerId, project);
+    return packet;
   }
   async importLuoshu(
     project: string,
@@ -355,9 +364,22 @@ export class SqliteStorageProvider implements StorageTx {
     if (mode !== 'restore' && mode !== 'merge') throw Error('INVALID_MODE');
     const { authContext: a, jti } = resolve();
     const { records, edges } = unpack(packet, authority.key, a.ownerId, project);
+    const sizes = new Map<NodeId, number>();
+    for (const { node: n } of records) sizes.set(n.node_id, (sizes.get(n.node_id) ?? 0) + 1);
+    const history = records.some(
+      ({ node: n }) =>
+        n.revision_sequence !== 1 || n.content_state !== 'FULL' || n.provenance.source_refs.length,
+    );
+    if (history && !authority.includeHistory) throw Error('HISTORY_DENIED');
     const check = (n: MemoryNode) => {
+      const actor = verify(this.db, resolve, n);
       if (
-        verify(this.db, resolve, n).jti !== jti ||
+        (n.version_state === 'SUPERSEDED' && !hasCap(actor.authContext, 'memory:supersede')) ||
+        (n.content_state === 'MINIMIZED' && !hasCap(actor.authContext, 'memory:minimize'))
+      )
+        throw Error('HISTORY_DENIED');
+      if (
+        actor.jti !== jti ||
         !authority.allow(mode, structuredClone(n)) ||
         this.db
           .prepare('SELECT 1 FROM purge_ledger WHERE node_id=? OR content_hash=?')
@@ -375,7 +397,7 @@ export class SqliteStorageProvider implements StorageTx {
       if (!old.length) return 'new';
       const r = this.loadRow({ kind: 'revision', revisionId: n.revision_id });
       if (
-        old.length === 1 &&
+        old.length === sizes.get(n.node_id) &&
         r &&
         !this.hidden(n.revision_id) &&
         JSON.stringify(this.rowToNode(r)) === JSON.stringify(n)
@@ -404,49 +426,120 @@ export class SqliteStorageProvider implements StorageTx {
     if (edges.length && plan.some((s) => s === 'blocked' || s === 'conflict'))
       throw Error('EDGE_ENDPOINT_UNAVAILABLE');
     if (mode === 'restore' && plan.includes('conflict')) throw Error('RESTORE_CONFLICT');
-    const result: ImportResult[] = [];
-    for (const { node, text } of records) {
-      const status = check(node);
-      if (status !== 'new') {
-        result.push({ revision: node.revision_id, status });
-        continue;
+    if (history && plan.some((x) => x === 'blocked' || x === 'conflict'))
+      throw Error('HISTORY_CONFLICT');
+    const fresh = records.filter((_, i) => plan[i] === 'new');
+    const store = this.blobs;
+    if (!store && fresh.length) throw Error('UNAVAILABLE');
+    const owner = ownerKeyFor(a.ownerId);
+    const objects = new Map(
+      fresh.map(({ node, text }) => {
+        const { ref, kind } = objectOf(node);
+        return [
+          ref,
+          {
+            text,
+            identity: { owner_key: owner, blob_ref: ref, kind, content_hash: node.content_hash },
+          },
+        ];
+      }),
+    );
+    const handles = await this.withTx(() =>
+      Array.from(objects.values(), ({ text, identity }) => {
+        const r = reserveGeneration(this.db, { ...identity, size_bytes: Buffer.byteLength(text) });
+        if (!r.ok) throw Error(r.error);
+        if (identity.kind === 'archive' && r.gen !== 0) throw Error('ARCHIVE_GENERATION_CONFLICT');
+        return { text, identity, r };
+      }),
+    );
+    try {
+      for (const { text, identity, r } of handles) {
+        const path = BlobStore.genRefFor(identity.blob_ref, r.gen);
+        if (!r.reused) await store!.writeAtomic(path, text);
+        await store!.readVerified(path, identity.content_hash);
       }
-      const cmd = sessionCommand(a.ownerId, project, text);
-      cmd.scope = node.scope;
-      cmd.sensitivity = node.sensitivity;
-      await this.publish(cmd, resolve, undefined, {
-        node,
-        guard: () => {
-          if (check(node) !== 'new') throw Error('IMPORT_CHANGED');
-        },
-      });
-      result.push({ revision: node.revision_id, status: 'imported' });
-    }
-    if (edges.length)
-      await this.withTx(() => {
-        // A retry after partial node publication can safely complete the edge transaction.
-        for (const { node } of records)
-          if (check(node) !== 'duplicate') throw Error('IMPORT_CHANGED');
+      return await this.withTx(() => {
+        if (records.some(({ node }, i) => check(node) !== plan[i])) throw Error('IMPORT_CHANGED');
+        for (const { identity, r } of handles) {
+          if (
+            'reserveToken' in r &&
+            !commitReservation(this.db, { ...identity, ...r, contentHash: identity.content_hash })
+              .ok
+          )
+            throw Error('STATE_CONFLICT');
+          if (
+            !this.db
+              .prepare(
+                "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind=? AND gen=? AND state='ACTIVE' AND content_hash=? AND quarantine_reason IS NULL",
+              )
+              .get(owner, identity.blob_ref, identity.kind, r.gen, identity.content_hash)
+          )
+            throw Error('STATE_CONFLICT');
+        }
+        for (const { node, text } of fresh.sort(
+          (a, b) => b.node.revision_sequence - a.node.revision_sequence,
+        )) {
+          this.insertNode(node);
+          const { ref, kind } = objectOf(node);
+          if (
+            !registerBlobRef(this.db, {
+              ownerKey: owner,
+              blobRef: ref,
+              kind,
+              nodeId: node.node_id,
+              revisionId: node.revision_id,
+              contentHash: node.content_hash,
+            }).ok
+          )
+            throw Error('BLOB_BUSY');
+          if (node.version_state === 'CURRENT') {
+            indexText(this.db, node.revision_id, kind === 'archive' ? node.stub_summary! : text);
+            this.insertOutbox(
+              { kind: 'index', seq: 0, entity_id: node.node_id },
+              node.node_id,
+              node.scope,
+              a,
+            );
+          }
+        }
+        for (const { node } of fresh) {
+          for (const source of new Set(node.provenance.source_refs))
+            this.db.prepare('INSERT INTO derivations VALUES(?,?)').run(source, node.revision_id);
+          if (node.superseded_by)
+            this.insertEdge(
+              {
+                type: 'supersedes',
+                from: node.superseded_by,
+                to: node.revision_id,
+                weight: 1,
+                created_at: node.ingested_at,
+              },
+              a,
+            );
+        }
         for (const edge of edges) if (!checkEdge(edge)) this.insertEdge(edge, a);
+        return records.map(({ node }, i): ImportResult => ({
+          revision: node.revision_id,
+          status: plan[i] === 'new' ? 'imported' : plan[i],
+        }));
       });
-    return result;
+    } catch (error) {
+      await this.withTx(() => {
+        for (const { identity, r } of handles)
+          if ('reserveToken' in r) abortReservation(this.db, { ...identity, ...r });
+      });
+      throw error;
+    }
   }
   private async publish(
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
     event?: DigestBatch,
-    transfer?: { node: MemoryNode; guard: () => void },
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
     const first = resolve();
     const { node, ref, text, edges, outbox, owner } = materialize(input, first.authContext.agentId);
-    if (transfer) {
-      if (node.content_hash !== transfer.node.content_hash || ref !== transfer.node.content_ref)
-        throw Error('HASH_MISMATCH');
-      Object.assign(node, transfer.node);
-      for (const entry of outbox) entry.entity_id = node.node_id;
-    }
     const identity = {
       owner_key: owner,
       blob_ref: ref,
@@ -522,7 +615,6 @@ export class SqliteStorageProvider implements StorageTx {
           node.provenance.origin = 'session-digest';
           node.provenance.source_refs = event.items.map((s) => s.id);
         }
-        transfer?.guard();
         this.insertNode(node);
         if (event) completeBatch(this.db, event, node.revision_id);
         if (!event)
@@ -1859,4 +1951,10 @@ DELETE FROM sensitivity_overlay WHERE NOT EXISTS (SELECT 1 FROM nodes WHERE node
     if (/UNIQUE/.test(msg)) return { ok: false, error: 'CAS_CONFLICT' };
     throw e;
   }
+}
+
+function objectOf(node: MemoryNode) {
+  return node.content_state === 'MINIMIZED'
+    ? { ref: node.minimized_blob_ref!, kind: 'archive' as const }
+    : { ref: node.content_ref!, kind: 'main' as const };
 }

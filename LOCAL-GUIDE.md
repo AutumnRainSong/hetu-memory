@@ -61,7 +61,7 @@ node --experimental-transform-types scripts/prepare-host-test.mjs ../hetu-qa-pro
 在受控环境中使用同一密钥、所有者和项目。两个设备必须从同一个完整包接收，使用不同设备标识，分别完成交付冻结。保留基包、两个分支包和各自的独立可信回执。
 
 - 设置 HETU_BASE_PACKAGE、HETU_BASE_HASH、HETU_LEFT_PACKAGE、HETU_LEFT_HASH、HETU_RIGHT_PACKAGE、HETU_RIGHT_HASH，以及 HETU_ORIGIN 和新的 HETU_DEVICE。执行 npm run portable -- merge merged.pm。成功后保留返回的两份来源摘要。接收时使用新包摘要，HETU_PARENT 为共同基包的 id。
-- 当一端仅追加独立文本时，可保留另一端的历史并合入新增记忆。仅一端更新源码时采用该端的 ZIP。两端源码变更不同、两端均有复杂历史变更或身份冲突时拒绝生成结果。保留原包，另行人工核对。当前不执行文件级三方编辑或合并两组并发投票。
+- 当一端仅追加独立文本时，可保留另一端的历史并合入新增记忆。仅一端更新源码时采用该端的 ZIP。两端仅作相互兼容的遗忘时保留双方标记。两端源码变更不同而没有裁决、两端均有复杂历史变更或身份冲突时拒绝生成结果。保留原包，另行人工核对。当前不执行文件级三方编辑或合并两组并发投票。
 - 导入旧包或合并前，将 HETU_FLOOR_PACKAGE 和 HETU_FLOOR_HASH 指向管理员独立确认的最新完整包及其摘要。缺少其清除、封禁、隐藏或来源抑制记录时会拒绝导入。若存在多个未经汇总的删除来源，请隔离副本，等待汇总后再导入。恢复已取消遗忘的记录需重新核对最新状态。
 - 两项均不配置时没有外部删除记录核对。不得以此方式导入来源不明或可能过期的副本。已交付到外部的包不会被自动销毁。测试使用合成数据，详见 [测试伙伴任务书](PARTNER-QA.md)。
 
@@ -71,7 +71,7 @@ node --experimental-transform-types scripts/prepare-host-test.mjs ../hetu-qa-pro
 
 ### 存量库演练
 
-在隔离环境执行 `node --experimental-transform-types scripts/rehearse-migration.mjs old.db`。程序以只读连接获取 SQLite 快照，在临时副本执行迁移，并核对逻辑节点、修订号、内容哈希、外键、完整性和重复执行结果。退出时移除临时副本。外部附件需另行核对。版本 001 的旧数据应配置 HETU_LEGACY_OWNER，并在命令末尾追加映射 JSON 文件路径。映射以实际 revision_id 为键，例如：
+在隔离环境执行 `node --experimental-transform-types scripts/rehearse-migration.mjs old.db`。程序以只读连接获取 SQLite 快照，在临时副本执行迁移，并核对逻辑节点、修订号、内容哈希、外键、完整性和重复执行结果。退出时移除临时副本。在 PowerShell 先设置 `$env:HETU_AUDIT_BLOBS="D:\qa\files"` 指向该库的现有附件根目录，然后执行同一命令。请暂停写入或使用同一时点的快照。输出 attachments 为核对的不同物理文件数，null 表示未查附件。缺少引用、代际不一致、隔离对象或哈希异常都会中止。版本 001 的旧数据应配置 HETU_LEGACY_OWNER，并在命令末尾追加映射 JSON 文件路径。映射以实际 revision_id 为键，例如：
 
 ```json
 {"rev_example":{"layer":"project","project_id":"project-a","visibility":"project_agents"}}
@@ -101,3 +101,11 @@ node --experimental-transform-types scripts/prepare-host-test.mjs ../hetu-qa-pro
 - `node --experimental-transform-types scripts/verify-digest.mjs 65` 使用同一临时库重复写入、摘要、检索并在最后重开校验。参数为运行秒数，24 小时专项可用 86400。定期输出窗口耗时、内存与数据库体积。长消息采用抽取式摘录，独立验收应核对否定、条件、结论和待办是否保真。
 - 洛书的 TransferAuthority 默认仅交换选定文本。需携带内部关系时，导出与接收端均显式提供 allowEdge。只处理所选节点之间的普通关系，冲突时停止，已写入的文本可幂等重试。
 - 调度器优先匹配稀缺技能，在总成本和 Token 限制内回溯。搜索触及上限会返回 SCHEDULE_SEARCH_LIMIT。受信任宿主通过 dispatchBatch 派发已分配的任务，单批最多 256 项，并发度为 1 至 32。按输入顺序核对每个结果，空返回值表示没有新命令。结果未知时通过原绑定查询 status，防止重复启动。
+
+
+### 验收时怎样处理离线冲突
+
+- 从第一次交付起在两端配置 `HETU_FLOOR_DIR`，指向管理员为同一项目、同一来源预建的可信目录。目录所在文件系统须支持硬链接。各端用相同的移交密钥。handoff、recover 和 merge 写出加密的 .df 文件。由管理员或可信同步服务将全部文件同步到接收端，再运行 receive。程序在恢复前和发布目录前检查全部标记。空目录、文件摘要错误、来源不符或遗漏已知删除时中止。交付已提交却发布失败时，用原路径执行 recover。
+- 此目录采用所有已知约束的并集。撤销遗忘后旧标记仍可能拦截导入，需要管理员核实后重新设定可信基准。目录无法发现尚未同步或被移走的文件，请独立核对清单，并用 HETU_FLOOR_PACKAGE 与 HETU_FLOOR_HASH 固定关键记录。未配置目录时延续单包流程。
+- 遇到 SOURCE_CONFLICT 时先分别核对左右源码 ZIP，人工合并并审查。设置 HETU_LEFT_SOURCE_HASH、HETU_RIGHT_SOURCE_HASH 为两份原始源码 ZIP 的摘要，再设置 HETU_RESOLVED_ZIP 和 HETU_RESOLVED_HASH 为批准的 ZIP 路径和摘要。全部摘要用 sha256: 加 64 位小写十六进制。重跑 merge，任一原始摘要改变都应拒绝。HISTORY_CONFLICT 代表记忆或任务历史无法安全合并，保留原包，不要覆盖任一设备。
+- 洛书交换由可信宿主调用 exportLuoshu 和 importLuoshu。两端显式开启 TransferAuthority.includeHistory，并提供同一项目、同一作者的全链文本修订和所有来源。导出归档需 memory:revive，导入需 memory:minimize，历史版本需 memory:supersede。普通关系另需 allowEdge。签名包含明文，使用加密通道。原始会话与摘要请走加密项目移交。拒绝截断链、循环来源和覆盖不同历史。事务失败后数据库不会出现半套可见节点，清理任务由维护进程处理。

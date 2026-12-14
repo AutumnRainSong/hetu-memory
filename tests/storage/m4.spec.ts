@@ -533,3 +533,119 @@ it('dispatches approved tasks concurrently, reports a denied task and never rese
     server.close();
   }
 }, 30000);
+it('requires closed provenance and restores archived and derived records atomically', async () => {
+  const x = await sp.persistMemory(cmd(), principal);
+  const c = cmd('p', 'derived');
+  c.provenance.source_refs = [x.revisionId];
+  const y = await sp.persistMemory(c, principal);
+  const z = await sp.persistMemory(cmd('p', 'archived'), principal);
+  const cas = { expectedRevision: z.revisionId };
+  expect((await sp.minimize(z.nodeId, a, cas)).ok).toBe(true);
+  const auth = { key: randomBytes(32), allow: () => true, includeHistory: true };
+  await expect(sp.exportLuoshu('p', [y.revisionId], principal, auth)).rejects.toThrow(
+    'UNKNOWN_LINEAGE',
+  );
+  const packet = await sp.exportLuoshu(
+    'p',
+    [y.revisionId, x.revisionId, z.revisionId],
+    principal,
+    auth,
+  );
+  const target = new SqliteStorageProvider({ blobRoot: join(root, 'target') });
+  try {
+    runMigrations(target.raw);
+    target.raw.exec(
+      "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p')",
+    );
+    await expect(
+      target.importLuoshu('p', packet, 'restore', principal, { ...auth, includeHistory: false }),
+    ).rejects.toThrow('HISTORY_DENIED');
+    await expect(
+      target.importLuoshu('p', packet, 'merge', principal, {
+        ...auth,
+        allow: (_m, n) => n.node_id !== x.nodeId,
+      }),
+    ).rejects.toThrow('HISTORY_CONFLICT');
+    expect(target.raw.prepare('SELECT * FROM nodes').all()).toHaveLength(0);
+    for (const status of ['imported', 'duplicate'])
+      expect(
+        (await target.importLuoshu('p', packet, 'restore', principal, auth)).map((x) => x.status),
+      ).toEqual(Array(3).fill(status));
+    expect(target.raw.prepare('SELECT * FROM derivations').all()).toEqual([
+      { source: x.revisionId, target: y.revisionId },
+    ]);
+    expect((await target.revive(z.revisionId, a, cas)).ok).toBe(true);
+  } finally {
+    target.close();
+  }
+});
+import { seal } from '../../src/storage/luoshu.ts';
+it('restores complete revision chains and rejects missing predecessors', async () => {
+  const get = async (text: string) => {
+    const x = await sp.persistMemory(cmd('p', text), principal);
+    return (await sp.get({ kind: 'revision', revisionId: x.revisionId }, a))!;
+  };
+  const first = await get('first'),
+    second = await get('second');
+  second.node_id = first.node_id;
+  second.revision_sequence = 2;
+  first.version_state = 'SUPERSEDED';
+  first.superseded_by = second.revision_id;
+  const auth = { key: randomBytes(32), allow: () => true, includeHistory: true };
+  const target = new SqliteStorageProvider({ blobRoot: join(root, 'restored') });
+  const actor = () => ({
+    ...principal(),
+    authContext: { ...a, capabilities: [...a.capabilities, 'memory:supersede' as const] },
+  });
+  try {
+    runMigrations(target.raw);
+    target.raw.exec(
+      "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p')",
+    );
+    const records = [
+      { node: first, text: 'first' },
+      { node: second, text: 'second' },
+    ];
+    const packet = seal('o', 'p', records, auth.key);
+    await expect(
+      target.importLuoshu('p', seal('o', 'p', records.slice(1), auth.key), 'restore', actor, auth),
+    ).rejects.toThrow('INVALID_VERSION_CHAIN');
+    await expect(target.importLuoshu('p', packet, 'restore', principal, auth)).rejects.toThrow(
+      'HISTORY_DENIED',
+    );
+    await target.importLuoshu('p', packet, 'restore', actor, auth);
+    expect(target.raw.prepare('SELECT "from","to" FROM edges').all()).toEqual([
+      { from: second.revision_id, to: first.revision_id },
+    ]);
+    const restored = await target.exportLuoshu(
+      'p',
+      [first.revision_id, second.revision_id],
+      actor,
+      auth,
+    );
+    expect(JSON.parse(restored.payload).doc.nodes).toEqual(JSON.parse(packet.payload).doc.nodes);
+  } finally {
+    target.close();
+  }
+});
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+it('audits only the backup and detects corruption of an archived attachment', async () => {
+  const z = await sp.persistMemory(cmd('p', 'archive audit'), principal);
+  expect((await sp.minimize(z.nodeId, a, { expectedRevision: z.revisionId })).ok).toBe(true);
+  const file = String(
+    sp.raw.prepare('SELECT minimized_blob_ref FROM nodes').get()?.minimized_blob_ref,
+  );
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      ['--experimental-transform-types', 'scripts/rehearse-migration.mjs', join(root, 'db')],
+      { encoding: 'utf8', env: { ...process.env, HETU_AUDIT_BLOBS: root } },
+    );
+  const good = run();
+  expect(good.status, good.stderr).toBe(0);
+  expect(JSON.parse(good.stdout).attachments).toBeGreaterThan(0);
+  writeFileSync(join(root, file), 'corrupt');
+  expect(run().status).not.toBe(0);
+  expect(count('nodes')).toBe(1);
+}, 30000);
