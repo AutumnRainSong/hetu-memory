@@ -152,7 +152,11 @@ it('RAW 事件去重、背压、摘要水位、故障回滚和 GC', async () => 
   sp.raw.exec(
     "CREATE TRIGGER nope BEFORE INSERT ON search_terms BEGIN SELECT RAISE(ABORT,'broken'); END",
   );
+  const started = Number(sp.raw.prepare("SELECT unixepoch('subsec') AS t").get()?.t);
   await expect(sp.digestNext('p', principal)).rejects.toThrow('broken');
+  expect(Number(sp.raw.prepare('SELECT due FROM digest_jobs').get()?.due)).toBeGreaterThanOrEqual(
+    started + 1,
+  );
   expect(count('digest_watermarks')).toBe(0);
   expect(count('digest_sources')).toBe(0);
   sp.raw.exec('DROP TRIGGER nope');

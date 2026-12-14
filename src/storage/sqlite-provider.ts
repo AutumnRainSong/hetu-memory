@@ -843,7 +843,9 @@ export class SqliteStorageProvider implements StorageTx {
       await this.withTx(() => {
         this.db
           .prepare(
-            `UPDATE digest_jobs SET token=NULL,expires=NULL,due=unixepoch()+min(60,1<<min(attempts-1,6)),
+            // Round up the failure time. Truncating it can exhaust a one-second
+            // retry delay in milliseconds, before the aborted blob is reconciled.
+            `UPDATE digest_jobs SET token=NULL,expires=NULL,due=ceil(unixepoch('subsec'))+min(60,1<<min(attempts-1,6)),
           last_error='DIGEST_FAILED' WHERE token=?`,
           )
           .run(token);
