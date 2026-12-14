@@ -1,3 +1,4 @@
+import { digestHealth } from '../storage/session.ts';
 import { reapExpired } from '../storage/reap-expired.ts';
 import { localModel } from './embedding.ts';
 /** Run as an independent process. The digest role never receives workspace cleanup operations. */
@@ -23,9 +24,12 @@ async function loop(tick: () => Promise<Record<string, number>>) {
   if (interval < 100 || interval > 3600000) throw Error('INVALID_INTERVAL');
   let last = '';
   while (!stop.signal.aborted) {
-    const report = JSON.stringify(await tick());
+    const current = await tick();
+    const report = JSON.stringify(current);
     if (report !== last) {
       console.log(report);
+      if (current.alert === 1 && (!last || JSON.parse(last).alert !== 1))
+        console.error('DIGEST_BACKLOG_ALERT');
       last = report;
     }
     if (arg === '--once' || stop.signal.aborted) break;
@@ -52,6 +56,8 @@ async function main() {
     return;
   }
   if (role === 'digest') {
+    const backlog = positive(process.env.HETU_DIGEST_BACKLOG, 200);
+    const age = positive(process.env.HETU_DIGEST_MAX_AGE, 300);
     const { sp, principal, project } = openHost('hetu-digest');
     try {
       await loop(async () => {
@@ -73,15 +79,8 @@ async function main() {
             break;
           }
         }
-        const stuck = Number(
-          sp.raw
-            .prepare(
-              `SELECT count(*) n FROM digest_jobs j JOIN session_sources s ON j.source_id=s.id
- WHERE s.owner=? AND s.project=? AND j.attempts>=5`,
-            )
-            .get(p.authContext.ownerId, project)?.n,
-        );
-        return { processed, failed, stuck };
+        const health = digestHealth(sp.raw, p.authContext.ownerId, project, backlog, age);
+        return { processed, failed, ...health };
       });
     } finally {
       sp.close();

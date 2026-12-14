@@ -284,25 +284,35 @@ function expand(w: Wire, key: Buffer, base?: Base): Manifest {
   }
   return { ...w, source: w.source ?? prev.source, data, blobs };
 }
-function encrypt(m: Wire, key: Buffer) {
+const floorMagic = Buffer.from('HETUDF01');
+type Floor = Scope & {
+  origin: string;
+  data: Pick<
+    Data,
+    'purge_ledger' | 'forgotten_nodes' | 'blocked_content' | 'invalidated' | 'session_sources'
+  >;
+};
+function encrypt(m: Wire | Floor, key: Buffer, header = magic) {
   const iv = randomBytes(12),
     c = createCipheriv('aes-256-gcm', key, iv);
-  c.setAAD(magic);
+  c.setAAD(header);
   const ciphertext = Buffer.concat([c.update(JSON.stringify(m), 'utf8'), c.final()]);
-  return Buffer.concat([magic, iv, c.getAuthTag(), ciphertext]);
+  return Buffer.concat([header, iv, c.getAuthTag(), ciphertext]);
+}
+function readPacket(file: string, expected: string) {
+  const bytes = readFileSync(file);
+  if (sha256(bytes) !== expected || bytes.length < 36) throw Error('PACKAGE_MISMATCH');
+  return bytes;
+}
+function openPacket(bytes: Buffer, key: Buffer, header: Buffer): unknown {
+  if (!bytes.subarray(0, 8).equals(header)) throw Error('PACKAGE_MISMATCH');
+  const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(8, 20));
+  c.setAAD(header);
+  c.setAuthTag(bytes.subarray(20, 36));
+  return JSON.parse(Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8'));
 }
 function decrypt(file: string, key: Buffer, expected: string, base?: Base): Manifest {
-  const bytes = readFileSync(file);
-  if (sha256(bytes) !== expected || !bytes.subarray(0, 8).equals(magic))
-    throw Error('PACKAGE_MISMATCH');
-  const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(8, 20));
-  c.setAAD(magic);
-  c.setAuthTag(bytes.subarray(20, 36));
-  const m = expand(
-    JSON.parse(Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8')) as Wire,
-    key,
-    base,
-  );
+  const m = expand(openPacket(readPacket(file, expected), key, magic) as Wire, key, base);
   if (
     m.schema !== schema ||
     !m.id ||
@@ -443,7 +453,7 @@ export async function receive(o: Receive) {
     m.parent !== o.parent
   )
     throw Error('LINEAGE_MISMATCH');
-  if (o.floor) checkFloor(m, decrypt(o.floor.file, o.key, o.floor.digest));
+  if (o.floor) checkFloor(m, readFloor(o.floor, o.key));
   const dir = mkdtempSync(join(dirname(o.destination), '.hetu-stage-'));
   try {
     const root = join(dir, 'blobs');
@@ -520,9 +530,39 @@ export function recoverHandoff(dbPath: string, output: string, key: Buffer, base
     db.close();
   }
 }
-// A trusted, separately pinned complete snapshot is a minimum deletion floor.
-// This does not discover later offline copies or prove deletion outside this store.
-function checkFloor(m: Manifest, floor: Manifest) {
+// The administrator pins the digest separately. Distinct authenticated headers
+// prevent a deletion-only packet from being restored as a project.
+export function exportFloor(
+  o: Scope & { file: string; digest: string; key: Buffer; output: string; base?: Base },
+) {
+  const m = decrypt(o.file, o.key, o.digest, o.base);
+  if (m.owner !== o.owner || m.project !== o.project) throw Error('LINEAGE_MISMATCH');
+  const data = m.data;
+  const floor: Floor = {
+    owner: m.owner,
+    project: m.project,
+    origin: m.origin,
+    data: {
+      purge_ledger: data.purge_ledger.map(({ node_id }) => ({ node_id })),
+      forgotten_nodes: data.forgotten_nodes.map(({ node_id }) => ({ node_id })),
+      blocked_content: data.blocked_content.map(({ hash }) => ({ hash })),
+      invalidated: data.invalidated.map(({ revision_id }) => ({ revision_id })),
+      session_sources: data.session_sources
+        .filter((r) => r.suppressed === 1)
+        .map(({ id }) => ({ id, suppressed: 1 })),
+    },
+  };
+  const packet = encrypt(floor, o.key, floorMagic);
+  durable(o.output, packet);
+  syncDirectory(o.output);
+  return { origin: m.origin, source: m.id, digest: sha256(packet), bytes: packet.length };
+}
+function readFloor(ref: Base, key: Buffer): Floor {
+  const bytes = readPacket(ref.file, ref.digest);
+  if (bytes.subarray(0, 8).equals(floorMagic)) return openPacket(bytes, key, floorMagic) as Floor;
+  return decrypt(ref.file, key, ref.digest);
+}
+function checkFloor(m: Manifest, floor: Floor) {
   if (m.owner !== floor.owner || m.origin !== floor.origin || m.project !== floor.project)
     throw Error('LINEAGE_MISMATCH');
   const purged = new Set(m.data.purge_ledger.map((r) => r.node_id));
@@ -658,7 +698,7 @@ export function mergeBranches(o: Merge) {
     blobs,
   };
   checkFloor(m, base);
-  if (o.floor) checkFloor(m, decrypt(o.floor.file, o.key, o.floor.digest));
+  if (o.floor) checkFloor(m, readFloor(o.floor, o.key));
   const db = new DatabaseSync(':memory:');
   try {
     runMigrations(db);

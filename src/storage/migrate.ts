@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 /** Migration 运行器：按版本号顺序回放（幂等），支持 up/down 函数形式与目标版本。
  *
  * up/down 可以是 SQL 字符串，也可以是函数（用于旧数据校验与回填 —— 迁移必须能
@@ -237,11 +239,18 @@ export function rollbackTo(db: Db, targetVersion: number): { rolledBack: number[
   }
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const db = new DatabaseSync(process.env.HETU_DB ?? 'hetu.db');
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const dryRun = process.argv.includes('--dry-run');
+  const mapping = process.env.HETU_LEGACY_MANIFEST;
+  const legacyScopeManifest = mapping
+    ? JSON.parse(readFileSync(mapping, 'utf8').replace(/^\uFEFF/, ''))
+    : undefined;
+  const path = process.env.HETU_DB ?? 'hetu.db';
+  const fresh = dryRun && !existsSync(path);
+  const db = new DatabaseSync(fresh ? ':memory:' : path, { readOnly: dryRun && !fresh });
   const result = runMigrations(db, {
     legacyOwnerId: process.env.HETU_LEGACY_OWNER,
+    legacyScopeManifest,
     dryRun,
   });
   if ('kind' in result && result.kind === 'DRY_RUN_REPORT') {

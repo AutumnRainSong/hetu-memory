@@ -1,12 +1,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import type { MemoryNode, RevisionId } from './types.ts';
+import type { MemoryNode, RevisionId, Edge } from './types.ts';
 import { sha256 } from './blob-store.ts';
 import { mainPath } from './persist.ts';
 
 // The key and deletion authority belong to the trusted host, never to the imported package.
+export type TransferEdge = Exclude<Edge, { type: 'supersedes' }>;
 export type TransferAuthority = {
+  allowEdge?: (mode: 'export' | 'restore' | 'merge', edge: Readonly<TransferEdge>) => boolean;
   key: Uint8Array;
   allow: (mode: 'export' | 'restore' | 'merge', node: Readonly<MemoryNode>) => boolean;
 };
@@ -28,6 +30,7 @@ export function seal(
   project: string,
   records: { node: MemoryNode; text: string }[],
   key: Uint8Array,
+  edges: TransferEdge[] = [],
 ): Envelope {
   const doc = {
     format: 'luoshu',
@@ -36,7 +39,7 @@ export function seal(
     exported_at: new Date().toISOString(),
     exporter: { product: 'hetu', version: '0.1.0' },
     purge_ledger: [],
-    edges: [],
+    edges,
     nodes: records.map(({ node }) => ({
       ...node,
       version_state: 'current',
@@ -60,14 +63,13 @@ export function unpack(packet: Envelope, key: Uint8Array, owner: string, project
     !valid(doc) ||
     source !== project ||
     doc.owner_id !== owner ||
-    doc.edges.length ||
     doc.purge_ledger.length ||
     !Array.isArray(contents) ||
     contents.length !== doc.nodes.length
   )
     throw Error('INVALID_LUOSHU');
   const seen = new Set<string>();
-  return (
+  const records = (
     doc.nodes as (Omit<MemoryNode, 'version_state' | 'content_state'> & {
       version_state: string;
       content_state: string;
@@ -101,6 +103,22 @@ export function unpack(packet: Envelope, key: Uint8Array, owner: string, project
     };
     return { node, text };
   });
+  const ids = new Set(records.map((r) => r.node.node_id));
+  const seenEdges = new Set<string>();
+  const edges: TransferEdge[] = doc.edges.map((edge: Edge) => {
+    if (
+      edge.type === 'supersedes' ||
+      edge.from === edge.to ||
+      !ids.has(edge.from) ||
+      !ids.has(edge.to)
+    )
+      throw Error('INVALID_EDGE');
+    const identity = JSON.stringify([edge.type, edge.from, edge.to]);
+    if (seenEdges.has(identity)) throw Error('DUPLICATE_EDGE');
+    seenEdges.add(identity);
+    return edge;
+  });
+  return { records, edges };
 }
 export type ImportResult = {
   revision: RevisionId;

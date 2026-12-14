@@ -158,27 +158,50 @@ export function proposeSchedule(r: Request) {
   const quality = (x: Resource) => (x.accepted + 2) / (x.trials + 4) - x.load;
   const selected = new Set<string>(),
     spaces = new Set<string>();
-  let cost = 0,
-    tokens = 0;
-  const assignments = work.map((w) => {
-    const agent = available
-      .filter(
-        (c) =>
-          (!w.requested || w.requested === c.agent) &&
-          !selected.has(c.agent) &&
-          !spaces.has(c.workspace) &&
-          w.requires.every((k) => c.verified.includes(k)) &&
-          cost + c.cost <= r.budget &&
-          tokens + c.tokens <= r.tokenLimit,
+  if (work.length > 256 || work.length > p.maxTasks) throw Error('INVALID_SIZE');
+  const choices = work
+    .map((w, index) => ({
+      index,
+      candidates: available
+        .filter(
+          (c) =>
+            (!w.requested || w.requested === c.agent) &&
+            w.requires.every((k) => c.verified.includes(k)),
+        )
+        .sort(
+          (a, b) => quality(b) - quality(a) || a.cost - b.cost || a.agent.localeCompare(b.agent),
+        ),
+    }))
+    .sort((a, b) => a.candidates.length - b.candidates.length || a.index - b.index);
+  const assigned: Resource[] = [];
+  let attempts = 0;
+  // Resolve scarce skills first, then backtrack when an earlier choice exhausts a budget.
+  function allocate(pos: number, cost: number, tokens: number): boolean {
+    if (pos === choices.length) return true;
+    const { index, candidates } = choices[pos];
+    for (const c of candidates) {
+      if (++attempts > 100000) throw Error('SCHEDULE_SEARCH_LIMIT');
+      if (
+        selected.has(c.agent) ||
+        spaces.has(c.workspace) ||
+        cost + c.cost > r.budget ||
+        tokens + c.tokens > r.tokenLimit
       )
-      .sort(
-        (a, b) => quality(b) - quality(a) || a.cost - b.cost || a.agent.localeCompare(b.agent),
-      )[0];
-    if (!agent) throw Error('NO_VERIFIED_ASSIGNMENT');
-    cost += agent.cost;
-    tokens += agent.tokens;
-    selected.add(agent.agent);
-    spaces.add(agent.workspace);
+        continue;
+      selected.add(c.agent);
+      spaces.add(c.workspace);
+      assigned[index] = c;
+      if (allocate(pos + 1, cost + c.cost, tokens + c.tokens)) return true;
+      selected.delete(c.agent);
+      spaces.delete(c.workspace);
+    }
+    return false;
+  }
+  if (!allocate(0, 0, 0)) throw Error('NO_VERIFIED_ASSIGNMENT');
+  const cost = assigned.reduce((sum, c) => sum + c.cost, 0);
+  const tokens = assigned.reduce((sum, c) => sum + c.tokens, 0);
+  const assignments = work.map((w, index) => {
+    const agent = assigned[index];
     return {
       step: { slot: w.slot, goal: w.goal, agent: agent.agent, after: w.after } as Step,
       host: agent.host,

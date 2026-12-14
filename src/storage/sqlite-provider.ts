@@ -328,7 +328,22 @@ export class SqliteStorageProvider implements StorageTx {
     for (const r of records)
       if (JSON.stringify(inspect(r.node.revision_id)) !== JSON.stringify(r.node))
         throw Error('STALE');
-    return seal(a.ownerId, project, records, authority.key);
+    const edges: Exclude<Edge, { type: 'supersedes' }>[] = [];
+    if (authority.allowEdge) {
+      const selected = new Set(records.map((r) => r.node.node_id));
+      const outgoing = this.db.prepare(
+        `SELECT * FROM edges WHERE "from"=? AND type<>'supersedes' ORDER BY type,"to"`,
+      );
+      for (const id of selected) {
+        for (const row of outgoing.all(id)) {
+          if (!selected.has(row.to as NodeId)) continue;
+          if (row.link_class === null) delete row.link_class;
+          const edge = row as unknown as Exclude<Edge, { type: 'supersedes' }>;
+          if (authority.allowEdge('export', structuredClone(edge))) edges.push(edge);
+        }
+      }
+    }
+    return seal(a.ownerId, project, records, authority.key, edges);
   }
   async importLuoshu(
     project: string,
@@ -339,7 +354,7 @@ export class SqliteStorageProvider implements StorageTx {
   ) {
     if (mode !== 'restore' && mode !== 'merge') throw Error('INVALID_MODE');
     const { authContext: a, jti } = resolve();
-    const records = unpack(packet, authority.key, a.ownerId, project);
+    const { records, edges } = unpack(packet, authority.key, a.ownerId, project);
     const check = (n: MemoryNode) => {
       if (
         verify(this.db, resolve, n).jti !== jti ||
@@ -368,7 +383,26 @@ export class SqliteStorageProvider implements StorageTx {
         return 'duplicate';
       return 'conflict';
     };
+    const checkEdge = (edge: (typeof edges)[number]) => {
+      if (!authority.allowEdge?.(mode, structuredClone(edge))) throw Error('EDGE_DENIED');
+      const existing = this.db
+        .prepare(
+          'SELECT link_class,weight,created_at FROM edges WHERE type=? AND "from"=? AND "to"=?',
+        )
+        .get(edge.type, edge.from, edge.to);
+      if (
+        existing &&
+        (existing.weight !== edge.weight ||
+          existing.created_at !== edge.created_at ||
+          existing.link_class !== (edge.link_class ?? null))
+      )
+        throw Error('EDGE_CONFLICT');
+      return !!existing;
+    };
+    for (const edge of edges) checkEdge(edge);
     const plan = records.map(({ node }) => check(node));
+    if (edges.length && plan.some((s) => s === 'blocked' || s === 'conflict'))
+      throw Error('EDGE_ENDPOINT_UNAVAILABLE');
     if (mode === 'restore' && plan.includes('conflict')) throw Error('RESTORE_CONFLICT');
     const result: ImportResult[] = [];
     for (const { node, text } of records) {
@@ -388,6 +422,13 @@ export class SqliteStorageProvider implements StorageTx {
       });
       result.push({ revision: node.revision_id, status: 'imported' });
     }
+    if (edges.length)
+      await this.withTx(() => {
+        // A retry after partial node publication can safely complete the edge transaction.
+        for (const { node } of records)
+          if (check(node) !== 'duplicate') throw Error('IMPORT_CHANGED');
+        for (const edge of edges) if (!checkEdge(edge)) this.insertEdge(edge, a);
+      });
     return result;
   }
   private async publish(

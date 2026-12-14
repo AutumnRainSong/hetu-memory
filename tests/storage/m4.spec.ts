@@ -277,7 +277,7 @@ it('transactional planning, dependency checks, duplicate request and independent
   expect(() => board.dispatch(start.id)).toThrow('CONTENT_UNAVAILABLE');
   expect(() => board.snapshot(r.id)).toThrow('CONTENT_UNAVAILABLE');
 });
-import { deliver } from '../../src/coordination/adapter.ts';
+import { deliver, dispatchBatch } from '../../src/coordination/adapter.ts';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
@@ -415,3 +415,121 @@ it('private notes: isolated identities, restart, stale edits, forgotten source, 
     rmSync(installation, { recursive: true, force: true });
   }
 });
+it('restores only approved in-package links and retries idempotently', async () => {
+  const x = await sp.persistMemory(cmd(), principal);
+  const c = cmd('p', 'second');
+  c.relations = [{ type: 'link', to: x.nodeId, weight: 0.75, link_class: 'explicit' }];
+  const y = await sp.persistMemory(c, principal);
+  const plain = { key: randomBytes(32), allow: () => true };
+  const graph = { ...plain, allowEdge: () => true };
+  const packet = await sp.exportLuoshu('p', [y.revisionId, x.revisionId], principal, graph);
+  expect(JSON.parse(packet.payload).doc.edges).toHaveLength(1);
+  expect(
+    JSON.parse((await sp.exportLuoshu('p', [y.revisionId], principal, graph)).payload).doc.edges,
+  ).toHaveLength(0);
+  const target = new SqliteStorageProvider({ blobRoot: join(root, 'restored') });
+  try {
+    runMigrations(target.raw);
+    target.raw.exec(
+      "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p')",
+    );
+    await expect(target.importLuoshu('p', packet, 'restore', principal, plain)).rejects.toThrow(
+      'EDGE_DENIED',
+    );
+    expect(target.raw.prepare('SELECT count(*) n FROM nodes').get()?.n).toBe(0);
+    for (const mode of ['restore', 'merge'] as const)
+      await target.importLuoshu('p', packet, mode, principal, graph);
+    expect(target.raw.prepare('SELECT "from","to",weight FROM edges').all()).toEqual([
+      { from: y.nodeId, to: x.nodeId, weight: 0.75 },
+    ]);
+    target.raw.exec('UPDATE edges SET weight=0.2');
+    await expect(target.importLuoshu('p', packet, 'merge', principal, graph)).rejects.toThrow(
+      'EDGE_CONFLICT',
+    );
+  } finally {
+    target.close();
+  }
+}, 30000);
+
+it('dispatches approved tasks concurrently, reports a denied task and never resends a start', async () => {
+  const keys = generateKeyPairSync('ed25519'),
+    host = generateKeyPairSync('ed25519');
+  const board = new TaskBoard(sp.raw, 'o', 'p', () => ({
+    auth: a,
+    instance: 'one',
+    grants: ['read', 'create', 'assign', 'dispatch', 'host'],
+  }));
+  let active = 0,
+    peak = 0,
+    starts = 0;
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const part of req) body += part;
+    const request = JSON.parse(body);
+    if (
+      !verify(
+        null,
+        Buffer.from(request.payload),
+        keys.publicKey,
+        Buffer.from(request.signature, 'base64url'),
+      )
+    ) {
+      res.writeHead(401).end();
+      return;
+    }
+    const message = JSON.parse(request.payload);
+    active++;
+    starts++;
+    peak = Math.max(peak, active);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    active--;
+    const payload = JSON.stringify({
+      ...message,
+      state: 'RUNNING',
+      event: 'event-' + message.command,
+      run: 'run-' + message.command,
+    });
+    res.end(
+      JSON.stringify({
+        payload,
+        signature: sign(null, Buffer.from(payload), host.privateKey).toString('base64url'),
+      }),
+    );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const jobs = [];
+    for (let i = 0; i < 4; i++) {
+      const goal = await sp.persistMemory(cmd('p', 'batch' + i), principal);
+      const t = board.create('batch-' + i, goal.revisionId);
+      board.assign(t.id, 1, 'a');
+      jobs.push({
+        task: t.id,
+        recipient: board,
+        host: {
+          adapter: 'test',
+          instance: 'one',
+          agent: 'a',
+          port: (server.address() as { port: number }).port,
+          hostKey: host.publicKey,
+          coordinatorKey: keys.privateKey,
+          authorize: () => i !== 1,
+        },
+      });
+    }
+    const results = await dispatchBatch(board, jobs, 2);
+    expect(results.map((r) => r.status)).toEqual([
+      'fulfilled',
+      'rejected',
+      'fulfilled',
+      'fulfilled',
+    ]);
+    expect(peak).toBe(2);
+    await dispatchBatch(board, jobs, 2);
+    expect(starts).toBe(3);
+    expect(count('executions')).toBe(3);
+  } finally {
+    server.close();
+  }
+}, 30000);

@@ -76,3 +76,39 @@ it('local mode suggestions, conservative uncertainty and explicit priority', () 
   resources[2].expires = 0;
   expect(() => proposeSchedule(req)).toThrow();
 });
+it('reserves the only specialist and backtracks when the first assignment exhausts the budget', () => {
+  const resources = ['specialist', 'general', 'backup'].map((agent, i) => ({
+    agent,
+    host: 'h',
+    workspace: agent,
+    available: true,
+    verified: i === 0 ? ['review', 'read'] : ['read'],
+    expires: Date.now() + 60000,
+    load: i / 10,
+    trials: 2,
+    accepted: 2,
+    cost: i === 1 ? 10 : 1,
+    tokens: 10,
+    evidence: 'ok',
+  }));
+  const suggestion = proposeSchedule({
+    resources,
+    text: 'split',
+    revision: 1,
+    policy: {
+      manual: 'collaborative',
+      allowed: ['collaborative'],
+      eligible: resources.map((a) => a.agent),
+      automatic: false,
+      maxTasks: 2,
+    },
+    budget: 2,
+    tokenLimit: 20,
+    work: [
+      { slot: 'a', goal: asRevisionId('a'), after: [], requires: ['read'] },
+      { slot: 'b', goal: asRevisionId('b'), after: [], requires: ['review'] },
+    ],
+  });
+  expect(suggestion.assignments.map((a) => a.step.agent)).toEqual(['backup', 'specialist']);
+  expect(suggestion.cost).toBe(2);
+});

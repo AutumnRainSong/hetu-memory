@@ -70,7 +70,14 @@ it('standalone workers: distinct audiences, project isolation, revocation and de
     expect(launch('digest', '--once', 'hetu-stdio').status).toBe(1);
     const r = launch('digest', '--once');
     expect(r.status, r.stderr).toBe(0);
-    expect(JSON.parse(r.stdout)).toEqual({ processed: 1, failed: 0, stuck: 0 });
+    expect(JSON.parse(r.stdout)).toEqual({
+      processed: 1,
+      failed: 0,
+      stuck: 0,
+      pending: 0,
+      oldestSeconds: 0,
+      alert: 0,
+    });
     expect(JSON.parse(launch('digest', '--once').stdout).processed).toBe(0);
     expect(db.prepare('SELECT project_id FROM nodes').all()).toEqual([{ project_id: 'p' }]);
     const admin = () => 'admin';

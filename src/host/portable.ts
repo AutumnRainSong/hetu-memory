@@ -1,6 +1,12 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { mergeBranches, handoff, receive, recoverHandoff } from '../storage/portable.ts';
+import {
+  exportFloor,
+  mergeBranches,
+  handoff,
+  receive,
+  recoverHandoff,
+} from '../storage/portable.ts';
 import { env } from './runtime.ts';
 
 async function main() {
@@ -22,6 +28,13 @@ async function main() {
       ? { file: env('FLOOR_PACKAGE'), digest: env('FLOOR_HASH') }
       : undefined;
   const scope = { base, floor, owner: env('OWNER'), project: env('PROJECT'), key };
+  if (op === 'floor')
+    return exportFloor({
+      ...scope,
+      file: env('PACKAGE'),
+      digest: env('PACKAGE_HASH'),
+      output: path,
+    });
   if (op === 'merge') {
     if (!base) throw Error('BASE_REQUIRED');
     return mergeBranches({

@@ -1,3 +1,4 @@
+import { exportFloor } from '../../src/storage/portable.ts';
 import { expect, it, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { renameSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -347,4 +348,27 @@ it('isolates conflicting source snapshots, tampered inputs and competing lifecyc
   const other = await branch('charlie', 'purge');
   expect(() => mergeBranches({ ...merge, left, right: other })).toThrow('HISTORY_CONFLICT');
   expect(existsSync(merge.output)).toBe(false);
+}, 60000);
+it('propagates encrypted forget markers without carrying the source pack', async () => {
+  const { branch, packet } = await forkProject();
+  const current = await branch('alpha', 'hide');
+  const file = join(dir, 'deletions.df');
+  const floor = { file, ...exportFloor({ ...send, ...current, output: file }) };
+  expect(floor.bytes).toBeLessThan(readFileSync(current.file).length);
+  const destination = join(dir, 'import');
+  await expect(
+    receive({ ...send, ...packet, file: send.output, destination, floor }),
+  ).rejects.toThrow('STALE_DELETION_STATE');
+  await expect(receive({ ...send, ...packet, ...floor, destination })).rejects.toThrow(
+    'PACKAGE_MISMATCH',
+  );
+  expect(existsSync(destination)).toBe(false);
+  await receive({
+    ...send,
+    ...current,
+    destination,
+    parent: packet.id,
+    origin: packet.origin,
+    floor,
+  });
 }, 60000);

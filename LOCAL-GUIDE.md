@@ -64,3 +64,40 @@ node --experimental-transform-types scripts/prepare-host-test.mjs ../hetu-qa-pro
 - 当一端仅追加独立文本时，可保留另一端的历史并合入新增记忆。仅一端更新源码时采用该端的 ZIP。两端源码变更不同、两端均有复杂历史变更或身份冲突时拒绝生成结果。保留原包，另行人工核对。当前不执行文件级三方编辑或合并两组并发投票。
 - 导入旧包或合并前，将 HETU_FLOOR_PACKAGE 和 HETU_FLOOR_HASH 指向管理员独立确认的最新完整包及其摘要。缺少其清除、封禁、隐藏或来源抑制记录时会拒绝导入。若存在多个未经汇总的删除来源，请隔离副本，等待汇总后再导入。恢复已取消遗忘的记录需重新核对最新状态。
 - 两项均不配置时没有外部删除记录核对。不得以此方式导入来源不明或可能过期的副本。已交付到外部的包不会被自动销毁。测试使用合成数据，详见 [测试伙伴任务书](PARTNER-QA.md)。
+
+## 首版优化分支专项操作
+
+以下命令使用本分支源码。Windows 可将 npm 替换为 npm.cmd。每个命令只处理一个专项。
+
+### 存量库演练
+
+在隔离环境执行 `node --experimental-transform-types scripts/rehearse-migration.mjs old.db`。程序以只读连接获取 SQLite 快照，在临时副本执行迁移，并核对逻辑节点、修订号、内容哈希、外键、完整性和重复执行结果。退出时移除临时副本。外部附件需另行核对。版本 001 的旧数据应配置 HETU_LEGACY_OWNER，并在命令末尾追加映射 JSON 文件路径。映射以实际 revision_id 为键，例如：
+
+```json
+{"rev_example":{"layer":"project","project_id":"project-a","visibility":"project_agents"}}
+```
+
+现有迁移命令使用 HETU_DB、HETU_LEGACY_OWNER 和 HETU_LEGACY_MANIFEST（映射文件路径）。先执行 `npm run migrate -- --dry-run` 查看阻断项。
+
+### 传播删除记录
+
+按离线移交步骤设置密钥、项目和所有者。将 HETU_PACKAGE 和 HETU_PACKAGE_HASH 指向已确认的最新交付包及其摘要。增量输入还需对应的基包和摘要。执行 `npm run portable -- floor latest.df` 生成仅含范围和删除标记的加密文件。记录返回的 digest。接收端用 HETU_FLOOR_PACKAGE 和 HETU_FLOOR_HASH 指向该文件和独立确认的摘要，再执行 receive 或 merge。导入检查同时兼容原有完整基准包。删除文件不能作为项目包恢复。该机制依赖管理员分发最新基准，已存在的外部副本仍需单独处置。
+
+### 外部回执
+
+管理员维护独立可信的 inventory.json，逐项登记设备、备份、宿主或供应商。request 是本次删除请求的唯一编号，digest 为目标副本对应的项目包摘要。每次请求使用新的编号。以下为没有签名能力的离线备份示例。
+
+```json
+{"owner":"test","project":"qa","origin":"origin-a","request":"req-001","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","replicas":[{"id":"offline-copy","kind":"backup"}]}
+```
+
+支持签名的条目增加 publicKey 字段，值为独立核对的 Ed25519 公钥 PEM。kind 可选 device、backup、host、provider。receipts.json 为数组，空数组写作 `[]`。每项包含 payload 字符串与 signature，签名对象为 payload 原始 UTF-8 字节，签名以无填充 base64url 表示。payload 的 JSON 包含 protocol（hetu-deletion-v1）、owner、project、origin、request、digest、replica（清单中的 id）及 status（DELETED）。由完成处置的外部系统签发。
+
+运行 `node --experimental-transform-types scripts/check-coverage.mjs inventory.json receipts.json`。重复回执只计一次，无可信回执时保留 EXTERNAL_UNCONFIRMED。退出码 2 表示仍有未确认项或回执被拒绝。签名证明外部系统作出了声明，物理清除需结合其审计证据。
+
+### 摘要与调度
+
+- 使用 hetu-digest 授权启动 `npm run worker -- digest`。每轮最多处理 25 批，按项目报告 pending、oldestSeconds、stuck 和 alert。积压达到 200 条、最老事件等待达到 300 秒或存在至少尝试 5 次的待处理事件时，alert 变为 1 并输出 DIGEST_BACKLOG_ALERT。通过 HETU_DIGEST_BACKLOG、HETU_DIGEST_MAX_AGE 调整前两项。日志接收端负责外部通知。
+- `node --experimental-transform-types scripts/verify-digest.mjs 65` 使用同一临时库重复写入、摘要、检索并在最后重开校验。参数为运行秒数，24 小时专项可用 86400。定期输出窗口耗时、内存与数据库体积。长消息采用抽取式摘录，独立验收应核对否定、条件、结论和待办是否保真。
+- 洛书的 TransferAuthority 默认仅交换选定文本。需携带内部关系时，导出与接收端均显式提供 allowEdge。只处理所选节点之间的普通关系，冲突时停止，已写入的文本可幂等重试。
+- 调度器优先匹配稀缺技能，在总成本和 Token 限制内回溯。搜索触及上限会返回 SCHEDULE_SEARCH_LIMIT。受信任宿主通过 dispatchBatch 派发已分配的任务，单批最多 256 项，并发度为 1 至 32。按输入顺序核对每个结果，空返回值表示没有新命令。结果未知时通过原绑定查询 status，防止重复启动。

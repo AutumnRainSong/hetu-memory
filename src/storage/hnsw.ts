@@ -25,6 +25,18 @@ export function dot(x: Float32Array, y: Float32Array) {
   for (let i = 0; i < x.length; i++) sum += x[i] * y[i];
   return sum;
 }
+// Binary insertion preserves the same rank ordering without re-sorting the
+// entire frontier after every candidate.
+function insertRanked(points: Point[], point: Point) {
+  let low = 0,
+    high = points.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (rank(points[mid], point) <= 0) low = mid + 1;
+    else high = mid;
+  }
+  points.splice(low, 0, point);
+}
 // Best-first ef search at one layer. The allow-list is rebuilt from current authorization.
 function layer(
   db: Db,
@@ -46,11 +58,9 @@ function layer(
     if (!(bytes instanceof Uint8Array) || bytes.length !== q.byteLength) return;
     const p = { id, score: dot(q, new Float32Array(Uint8Array.from(bytes).buffer)) };
     if (best.length === ef && rank(p, best[ef - 1]) >= 0) return;
-    best.push(p);
-    best.sort(rank);
+    insertRanked(best, p);
     if (best.length > ef) best.pop();
-    queue.push(p);
-    queue.sort(rank);
+    insertRanked(queue, p);
   }
   visit(seed);
   while (queue.length) {

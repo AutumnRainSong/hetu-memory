@@ -124,3 +124,44 @@ export async function deliver(
     throw Error('HOST_OUTCOME_UNKNOWN');
   }
 }
+
+// Only previously assigned tasks are eligible. Each dispatch still checks the
+// current dependency graph, authorization, agent and durable command state.
+export async function dispatchBatch(
+  board: TaskBoard,
+  jobs: readonly {
+    task: string;
+    recipient: TaskBoard;
+    host: LocalHost;
+    operation?: 'start' | 'status';
+  }[],
+  concurrency: number,
+) {
+  if (
+    !Number.isSafeInteger(concurrency) ||
+    concurrency < 1 ||
+    concurrency > 32 ||
+    jobs.length > 256 ||
+    new Set(jobs.map((job) => job.task)).size !== jobs.length
+  )
+    throw Error('INVALID_DISPATCH_BATCH');
+  const pending = jobs.map((job) => ({ ...job }));
+  const results: PromiseSettledResult<Awaited<ReturnType<typeof deliver>>>[] = [];
+  let cursor = 0;
+  async function lane() {
+    while (cursor < pending.length) {
+      const index = cursor++;
+      const { task, recipient, host, operation } = pending[index];
+      try {
+        results[index] = {
+          status: 'fulfilled',
+          value: await deliver(board, recipient, task, host, operation),
+        };
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason };
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, jobs.length) }, lane));
+  return results;
+}

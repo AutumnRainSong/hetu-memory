@@ -114,11 +114,65 @@ export function claimBatch(
   }
   return items.length ? { token, stream, items } : null;
 }
+// Keep complete short messages. For long turns preserve the opening, the last
+// actionable sentence and the ending, in source order, within 240 code points.
+function extractTurn(input: string) {
+  const text = input.trim().replace(/\s+/gu, ' ');
+  const chars = Array.from(text);
+  if (chars.length <= 240) return text;
+  const cues =
+    /(决定|结论|风险|阻塞|待办|下一步|必须|禁止|决议|\b(?:decision|todo|blocked|risk|next step|must)\b)/giu;
+  let marker: RegExpMatchArray | undefined;
+  for (const match of text.matchAll(cues)) marker = match;
+  if (marker) {
+    const pivot = Array.from(text.slice(0, marker.index)).length;
+    if (pivot > 95 && pivot < chars.length - 96) {
+      const start = Math.max(64, Math.min(pivot - 24, chars.length - 166));
+      return (
+        chars.slice(0, 64).join('') +
+        ' … ' +
+        chars.slice(start, start + 110).join('') +
+        ' … ' +
+        chars.slice(-60).join('')
+      );
+    }
+  }
+  return chars.slice(0, 117).join('') + ' … ' + chars.slice(-120).join('');
+}
+
+export function digestHealth(
+  db: Db,
+  owner: string,
+  project: string,
+  limit: number,
+  maxAge: number,
+) {
+  const row = db
+    .prepare(
+      `SELECT count(*) pending,
+ coalesce(max(unixepoch()-unixepoch(o.created_at)),0) oldest,
+ coalesce(sum(CASE WHEN j.attempts>=5 THEN 1 ELSE 0 END),0) stuck
+ FROM session_sources s JOIN outbox o ON o.entity_id=s.stream AND o.seq=s.seq AND o.kind='digest'
+ LEFT JOIN digest_jobs j ON j.source_id=s.id
+ WHERE s.owner=? AND s.project=? AND s.suppressed=0 AND o.consumed_at IS NULL`,
+    )
+    .get(owner, project)!;
+  const pending = Number(row.pending),
+    oldestSeconds = Math.max(0, Number(row.oldest)),
+    stuck = Number(row.stuck);
+  return {
+    pending,
+    oldestSeconds,
+    stuck,
+    alert: Number(pending >= limit || oldestSeconds >= maxAge || stuck > 0),
+  };
+}
+
 export function summarize(batch: DigestBatch) {
   return batch.items
     .map(({ role, text, hash }) => {
       if (sha256(JSON.stringify([role, text])) !== hash) throw Error('SOURCE_HASH_MISMATCH');
-      return role + ' ' + Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, 240).join('');
+      return role + ' ' + extractTurn(text);
     })
     .join('\n');
 }
