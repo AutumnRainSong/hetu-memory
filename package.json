@@ -1,6 +1,6 @@
 {
   "name": "hetu-memory",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "河图 HeTu — 跨框架通用 Agent 记忆模块（本地优先，数据归用户）",
   "type": "module",
   "engines": {
@@ -21,7 +21,8 @@
     "demo": "node --experimental-transform-types scripts/demo.mjs",
     "dashboard": "node --experimental-transform-types src/host/dashboard.ts",
     "portable": "node --experimental-transform-types src/host/portable.ts",
-    "worker": "node --experimental-transform-types src/host/worker.ts"
+    "worker": "node --experimental-transform-types src/host/worker.ts",
+    "bundle": "node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

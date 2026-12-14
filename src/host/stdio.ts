@@ -1,14 +1,17 @@
-import { localModel } from './embedding.ts';
-import { hybridRecall } from '../storage/fusion.ts';
+import { recall } from './recall.ts';
+import { lifecycle, log, reason } from './log.ts';
+import { randomUUID } from 'node:crypto';
 /** Project-bound stdio adapter. The trusted launcher supplies a signed grant and pins its key.
  * Agent arguments cannot select the database, workspace, principal, or project.
  */
 import { createInterface } from 'node:readline';
-import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
+
 import { asNodeId, asRevisionId } from '../storage/types.ts';
-import { mainPath, sessionCommand } from '../storage/persist.ts';
+import { sessionCommand } from '../storage/persist.ts';
 import { openHost } from './runtime.ts';
-const { sp, store, principal, project } = openHost('hetu-stdio');
+lifecycle('mcp');
+const host = openHost('hetu-stdio');
+const { sp, principal, project } = host;
 const catalog = [
   ['remember', 'Store one project memory', ['text']],
   ['recall', 'Search current project memories', ['query']],
@@ -37,50 +40,7 @@ async function call(name: string, args: Record<string, string>) {
     return sp.persistMemory(c, principal);
   }
   if (name === 'recall') {
-    const model = localModel();
-    const vector = await model?.encode(args.query).catch(() => null);
-    const currentAuth = principal().authContext;
-    const hits =
-      vector && model
-        ? await hybridRecall(sp, currentAuth, args.query, vector, 8, { model: model.id, project })
-        : await sp.query(
-            { text: args.query, scope: { layer: 'project', project_id: project } },
-            currentAuth,
-          );
-    const result = [];
-    for (const hit of hits.slice(0, 8)) {
-      const ref = { kind: 'revision' as const, revisionId: hit.revision_id };
-      const n = await sp.get(ref, a);
-      if (
-        !n ||
-        n.content_state !== 'FULL' ||
-        !n.content_ref ||
-        n.content_ref !== mainPath(a.ownerId, project, n.content_hash)
-      )
-        continue;
-      const gen = sp.raw
-        .prepare(
-          "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL",
-        )
-        .get(ownerKeyFor(a.ownerId), n.content_ref, n.content_hash)?.gen;
-      if (typeof gen !== 'number') continue;
-      const text = await store.readVerified(
-        BlobStore.genRefFor(n.content_ref, gen),
-        n.content_hash,
-      );
-      result.push({
-        nodeId: n.node_id,
-        revisionId: n.revision_id,
-        text: text.toString('utf8').slice(0, 4096),
-        score: hit.score,
-      });
-    }
-    const current = principal().authContext;
-    for (const hit of result) {
-      const n = await sp.get({ kind: 'revision', revisionId: hit.revisionId }, current);
-      if (n?.version_state !== 'CURRENT' || n.content_state !== 'FULL') throw Error('stale');
-    }
-    return result;
+    return recall(host, args.query);
   }
   const id = asNodeId(args.nodeId),
     cas = { expectedRevision: asRevisionId(args.revisionId) };
@@ -117,11 +77,12 @@ try {
       const reply = (result: unknown) => send({ jsonrpc: '2.0', id, result });
       if (msg.method === 'initialize') {
         principal();
+        log('mcp.initialize', 'ok', { actor: principal().authContext.agentId });
         ready = true;
         reply({
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'hetu-memory', version: '0.1.0' },
+          serverInfo: { name: 'hetu-memory', version: '1.0.0' },
         });
       } else if (msg.method === 'ping') reply({});
       else if (!ready) throw Error('initialize first');
@@ -140,20 +101,33 @@ try {
           })),
         });
       } else if (msg.method === 'tools/call') {
+        const trace = randomUUID(),
+          start = Date.now(),
+          event = 'mcp.' + (catalog.find((t) => t[0] === msg.params?.name)?.[0] ?? 'unknown');
+        log(event, 'start', { trace });
         try {
           const data = await call(msg.params.name, msg.params.arguments ?? {});
+          log(event, data && 'ok' in data && !data.ok ? 'rejected' : 'ok', {
+            trace,
+            ms: Date.now() - start,
+            actor: principal().authContext.agentId,
+            count: Array.isArray(data) ? data.length : undefined,
+            ref: data && 'revisionId' in data ? String(data.revisionId) : undefined,
+          });
           reply({
             content: [{ type: 'text', text: JSON.stringify(data) }],
             isError: (data && 'ok' in data && !data.ok) || false,
           });
-        } catch {
+        } catch (e) {
+          log(event, 'error', { trace, ms: Date.now() - start, code: reason(e) });
           reply({
             isError: true,
-            content: [{ type: 'text', text: 'Request rejected or unavailable' }],
+            content: [{ type: 'text', text: 'Request rejected or unavailable #' + trace }],
           });
         }
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
-    } catch {
+    } catch (e) {
+      log('mcp.request', 'error', { code: reason(e) });
       send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid request' } });
     }
   }

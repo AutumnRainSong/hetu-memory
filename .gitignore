@@ -30,3 +30,8 @@ AgentMemory/
 .env.*
 *.pem
 *.key
+
+/HeTu/
+*.mcp.json
+dashboard.env.json
+logs/hetu-*.jsonl

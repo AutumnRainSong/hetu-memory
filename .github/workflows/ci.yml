@@ -38,3 +38,55 @@ jobs:
         run: npm test
         env:
           R4_QA_STRICT: "1"
+  bundle:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run bundle
+      - if: runner.os == 'Windows'
+        run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
+      - if: runner.os == 'Linux'
+        run: tar -czf HeTu-linux-x64.tar.gz HeTu
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HeTu-${{ runner.os }}
+          path: HeTu-*.*
+
+  publish:
+    needs: [build-test, bundle]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: HeTu-*
+          merge-multiple: true
+      - name: Publish verified archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum HeTu-* > SHA256SUMS
+          gh release create v1.0.0 --target "$GITHUB_SHA" --title "河图记忆 v1.0.0" --notes "Windows x64 解压后双击 Start.cmd，Linux x64 解压后运行 sh start.sh。首次按回车使用本地工作台。选择 4 可为指定工作目录配置自动接续。详见 README 和 docs/SETUP.md。" HeTu-* SHA256SUMS
+      - name: Retire only the merged integration branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          branch=feat/m1c-m5-integration
+          head=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha) || exit 0
+          merged=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.parents[1].sha')
+          if [ "$head" = "$merged" ]; then
+            gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$branch"
+          fi

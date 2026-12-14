@@ -1,3 +1,5 @@
+import { lifecycle, log, reason } from './log.ts';
+lifecycle('worker');
 import { digestHealth } from '../storage/session.ts';
 import { reapExpired } from '../storage/reap-expired.ts';
 import { localModel } from './embedding.ts';
@@ -27,6 +29,10 @@ async function loop(tick: () => Promise<Record<string, number>>) {
     const current = await tick();
     const report = JSON.stringify(current);
     if (report !== last) {
+      log('worker.' + role, current.failed || current.alert ? 'warning' : 'ok', {
+        count: current.processed ?? current.attempted,
+        code: String(current.failed ?? 0),
+      });
       console.log(report);
       if (current.alert === 1 && (!last || JSON.parse(last).alert !== 1))
         console.error('DIGEST_BACKLOG_ALERT');
@@ -121,7 +127,8 @@ async function main() {
     db.close();
   }
 }
-main().catch(() => {
+main().catch((e) => {
+  log('worker.run', 'error', { code: reason(e) });
   console.error('WORKER_STOPPED: check command, grant, storage and schema');
   process.exitCode = 1;
 });

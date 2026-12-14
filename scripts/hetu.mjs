@@ -1,3 +1,6 @@
+import { connect } from './connect.mjs';
+import { lifecycle, log, reason } from '../src/host/log.ts';
+lifecycle('launcher');
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -82,11 +85,30 @@ async function chooseProject() {
     console.log('1. 使用默认项目（保存记录）');
     console.log('2. 自定义新项目或打开已有项目');
     console.log('3. 打开临时演示');
+    console.log('4. 连接或断开 Claude Code / Codex 自动接续');
     const choice = await ask('请选择', '1');
     if (choice === null) return null;
     if (choice === '1') return openDefault();
     if (choice === '3') return 'demo';
-    if (choice !== '2') throw Error('请输入 1、2 或 3。');
+    if (choice === '4') {
+      const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      if (!root) return null;
+      const folder = await ask('助手工作的文件夹，例如 D:\\work\\shop（请输入已有目录）');
+      if (!folder) return null;
+      const client = await ask('选择助手，填 codex 或 claude', 'codex');
+      if (!client) return null;
+      console.log(
+        '连接会修改该文件夹的助手设置。河图会保存每轮助手回复的前 1800 个字符到项目共享记忆，并把相关记录发给此项目接入的助手。请勿用于含敏感资料的对话。',
+      );
+      const action = await ask('输入 1 连接，2 断开，直接回车取消', '取消');
+      if (action === '1' || action === '2') {
+        if (action === '1' && resolve(root) === defaultDirectory && !hasLocalProject(root))
+          openDefault();
+        connect(resolve(root), folder, client, action === '2');
+      }
+      return null;
+    }
+    if (choice !== '2') throw Error('请输入 1 到 4。');
     const directory = await ask(
       '项目目录，保存数据库和附件，例如 D:\\hetu-data\\notes',
       defaultDirectory,
@@ -110,7 +132,7 @@ async function chooseProject() {
     if (agent === null) return null;
     const canCreate = await askPermission('是否允许从看板创建待办');
     if (canCreate === null) return null;
-    const canWrite = await askPermission('是否允许助手写入记忆，选 n 仍可查找');
+    const canWrite = await askPermission('是否允许工作台和助手写入记忆，选 n 仍可查找');
     if (canWrite === null) return null;
     return openLocalProject(root, { workspace, project, agent, canCreate, canWrite });
   } finally {
@@ -144,6 +166,7 @@ async function main(args) {
   if (project === 'demo') {
     await import('./demo.mjs');
   } else if (project) {
+    console.log('运行日志 ' + join(project.root, 'logs'));
     console.log('项目目录 ' + project.root);
     console.log('助手连接配置 ' + project.agentConfig);
     await startDashboard(project.dashboardEnv);
@@ -153,6 +176,7 @@ async function main(args) {
 try {
   await main(process.argv.slice(2));
 } catch (error) {
+  log('launcher.open', 'error', { code: reason(error) });
   console.error(error.message);
   process.exitCode = 1;
 }

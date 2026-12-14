@@ -3,11 +3,14 @@ import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { TaskBoard, type TaskGrant } from '../coordination/tasks.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
-import { mainPath } from '../storage/persist.ts';
+import { mainPath, sessionCommand } from '../storage/persist.ts';
 import { asRevisionId } from '../storage/types.ts';
 import { openHost } from './runtime.ts';
 import { view } from './view.ts';
 
+import { log, reason, lifecycle } from './log.ts';
+import { randomUUID } from 'node:crypto';
+lifecycle('dashboard');
 const { principal, sp, store, project } = openHost('hetu-dashboard');
 const owner = principal().authContext.ownerId;
 const token = randomBytes(32).toString('hex');
@@ -81,11 +84,31 @@ async function dashboard(query: string) {
     agent: auth.agentId,
     project,
     locked,
+    write: !locked && auth.capabilities.includes('memory:write'),
     create: !locked && grants().includes('create'),
   };
 }
 let endpoint = '';
 const server = createServer(async (req, res) => {
+  const trace = randomUUID(),
+    start = Date.now();
+  const event =
+    'dashboard.' +
+    (['/', '/snapshot', '/remember', '/create'].includes(req.url ?? '')
+      ? req.url === '/'
+        ? 'page'
+        : req.url!.slice(1)
+      : 'unknown');
+  res.setHeader('X-Hetu-Trace', trace);
+  let code: string | undefined, ref: string | undefined;
+  res.on('finish', () =>
+    log(event, res.statusCode >= 400 ? 'error' : 'ok', {
+      trace,
+      ref,
+      ms: Date.now() - start,
+      code: code ?? String(res.statusCode),
+    }),
+  );
   const nonce = randomBytes(18).toString('hex');
   res.setHeader(
     'Content-Security-Policy',
@@ -119,12 +142,25 @@ const server = createServer(async (req, res) => {
     req.setEncoding('utf8');
     for await (const part of req) {
       body += part;
-      if (body.length > 2048) return deny(413);
+      if (body.length > 32768) return deny(413);
     }
     const input = JSON.parse(body);
     principal();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    if (req.url === '/snapshot' && typeof input.query === 'string')
+    if (
+      req.url === '/remember' &&
+      typeof input.text === 'string' &&
+      input.text.trim() &&
+      input.text.length <= 4000 &&
+      grants().includes('read') &&
+      principal().authContext.capabilities.includes('memory:write')
+    ) {
+      const cmd = sessionCommand(owner, project, input.text.trim());
+      cmd.sensitivity = 'normal';
+      const result = await sp.persistMemory(cmd, principal);
+      ref = result.revisionId;
+      res.end(JSON.stringify({ id: ref }));
+    } else if (req.url === '/snapshot' && typeof input.query === 'string')
       res.end(JSON.stringify(await dashboard(input.query)));
     else if (
       req.url === '/create' &&
@@ -137,9 +173,11 @@ const server = createServer(async (req, res) => {
         'dashboard:' + principal().authContext.agentId + ':' + input.request,
         asRevisionId(input.goal),
       );
+      ref = t.id;
       res.end(JSON.stringify({ id: t.id }));
     } else deny(400);
-  } catch {
+  } catch (e) {
+    code = reason(e);
     deny(403);
   }
 });
@@ -147,6 +185,8 @@ server.listen(0, '127.0.0.1', () => {
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
+  log('dashboard.ready');
+  console.error('在浏览器打开以下完整地址。保持窗口开启，按 Ctrl+C 退出。');
   console.log('http://' + endpoint + '/#' + token);
 });
 for (const sig of ['SIGTERM', 'SIGINT'] as const)

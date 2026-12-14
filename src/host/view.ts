@@ -7,7 +7,7 @@ header{background:#153e36;color:#fff}header>div,main{max-width:1320px;margin:aut
 header>div{min-height:76px}svg{width:38px}header b{font-size:21px;letter-spacing:2px}
 header small{color:#b7d5ca;letter-spacing:2px}.push{margin-left:auto}#who{overflow-wrap:anywhere}
 main{padding-top:36px;padding-bottom:80px}h1,h2,p{margin:0}h1{font-size:32px;font-weight:640;overflow-wrap:anywhere}small,.sub{color:#60756f;font-size:13px}
-button,input{font:inherit;border-radius:8px;padding:9px 16px;border:1px solid #d1dad3;background:#fff;color:inherit}button{cursor:pointer}
+textarea{font:inherit;padding:12px;border:1px solid #cad6ca;border-radius:8px;flex:1;min-width:220px;resize:vertical}#write{align-items:end;margin-bottom:22px}button,input{font:inherit;border-radius:8px;padding:9px 16px;border:1px solid #d1dad3;background:#fff;color:inherit}button{cursor:pointer}
 button:hover{border-color:#48816a}button:disabled{opacity:.6}button:focus-visible,input:focus-visible{outline:3px solid #d99e49}
 nav{border-bottom:1px solid #d7ded9;margin:25px 0;gap:24px}nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:12px 0}
 nav button[aria-pressed=true]{color:#0e715a;border-bottom-color:#0e715a;font-weight:700}
@@ -32,7 +32,7 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 <p role="status" id="notice"></p>
 <div id="work"><div class="line"><span class="sub" id="info"></span><label class="push"><input type="checkbox" id="mine"> 只看分配给我的任务</label></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
-<div id="library" hidden><form><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
+<div id="library" hidden><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存记忆</button></form><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
 <div id="cards"></div></div></main>
 <script nonce="__NONCE__">
 const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
@@ -43,7 +43,7 @@ const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'混
 function add(root,tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;root.append(el);return el}
 async function api(path,args){
  const res=await fetch('/'+path,{method:'POST',body:JSON.stringify(args),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
- if(!res.ok)throw Error();return res.json();
+ if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
 }
 function showLibrary(on){
  lib=on;$('library').hidden=!on;$('work').hidden=on;
@@ -62,6 +62,7 @@ function task(root,t){
 function draw(){
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
  if(!data)return;
+ $('write').hidden=!data.write;
  $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
  const list=data.tasks.filter(t=>!$('mine').checked||t.assigned===data.agent);
  $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 最多显示最近 100 项';
@@ -79,7 +80,7 @@ function draw(){
  if(data.create&&m.card.state==='FULL'){
  const button=add(el,'button','以此创建任务');
  const request=crypto.randomUUID();
- button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);$('mine').checked=false;await load();}catch{$('notice').textContent='未确认创建结果，请刷新核对。';}};
+ button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);$('mine').checked=false;await load();}catch(err){$('notice').textContent='未确认创建结果，请刷新核对。追踪号 '+err.message;}};
  }
  }
 }
@@ -89,14 +90,21 @@ async function load(){
  const d=await api('snapshot',{query:$('query').value});
  if(seq!==id)return;
  data=d;$('notice').textContent='';
- }catch{
- if(seq!==id)return;data=null;$('project').textContent='未连接';$('who').textContent='';$('info').textContent='';$('notice').textContent='无法读取项目。请检查授权或从终端重新打开工作台链接。';
+ }catch(err){
+ if(seq!==id)return;data=null;$('project').textContent='未连接';$('who').textContent='';$('info').textContent='';$('notice').textContent='无法读取项目。请检查授权或从终端重新打开工作台链接。追踪号 '+err.message;
  }
  draw();
 }
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
 $('mine').onchange=draw;$('refresh').onclick=load;$('reset').onclick=()=>{$('query').value='';load()};
-document.querySelector('form').onsubmit=e=>{e.preventDefault();load()};
+$('write').onsubmit=async e=>{
+ e.preventDefault();const text=$('note').value.trim();if(!text)return;
+ $('save').disabled=true;$('note').disabled=true;
+ try{await api('remember',{text});$('note').value='';$('query').value='';await load();}
+ catch(err){$('notice').textContent='保存结果未确认，请先刷新查看。追踪号 '+err.message;}
+ finally{$('save').disabled=false;$('note').disabled=false;}
+};
+$('search').onsubmit=e=>{e.preventDefault();load()};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
-load();setInterval(()=>{if(!document.hidden)load()},30000);
+showLibrary(true);load();setInterval(()=>{if(!document.hidden)load()},30000);
 </script></body></html>`;

@@ -1,3 +1,5 @@
+import { lifecycle, log, reason } from './log.ts';
+lifecycle('portable');
 import { readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import {
@@ -11,6 +13,8 @@ import { env } from './runtime.ts';
 
 async function main() {
   const [op, path, extra] = process.argv.slice(2);
+  if (['keygen', 'recover', 'floor', 'merge', 'handoff', 'receive'].includes(op))
+    log('portable.' + op, 'start');
   if (!path || extra) throw Error('EXPECTED_OPERATION_AND_PATH');
   if (op === 'keygen') {
     writeFileSync(path, randomBytes(32), { mode: 0o600, flag: 'wx' });
@@ -84,6 +88,7 @@ async function main() {
 main()
   .then((data) => console.log(JSON.stringify(data)))
   .catch((e) => {
+    log('portable.run', 'error', { code: reason(e) });
     console.error(
       e instanceof Error && /^[A-Z_]+$/.test(e.message) ? e.message : 'TRANSFER_FAILED',
     );
