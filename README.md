@@ -4,21 +4,44 @@
 
 河图是一个本地优先、面向多种 Agent 框架的项目记忆与任务协调系统。它把项目事实、决策、任务进度和原始证据关联起来，让获授权的 Agent 共享工作进展，同时保留各自的私人经验与判断。
 
-> **开发测试版可下载，首版正在验收。** 首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
+> **专项验收候选版，首版尚未发布。** 开发分支已提供独立看板、离线检索、任务交接与加密移交。首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
 >
-> [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
+> [验收提交](https://github.com/AutumnRainSong/hetu-memory/tree/aed7f655f18e53040c319e61363f05af9a0776b4) · [测试任务书](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/PARTNER-QA.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
 
-## 下载与上手
+## 从 GitHub 下载并运行
 
-上轮体验版为 `e6313df`。本轮[优化分支](https://github.com/AutumnRainSong/hetu-memory/tree/a42238c74c5855c0e91cc37b8a0b3d520757bfa2)正在进行专项验证，全项目统一验收版本待定。仓库公开，下载 ZIP 无需安装 Git。
+[查看 Windows 和 Ubuntu 自动化检查](https://github.com/AutumnRainSong/hetu-memory/actions/runs/49195194113) · [验收版完整说明](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/README.md)
 
-1. [下载固定提交 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/e6313df9a7735378c1b586c8f72c48ccdfea5dc9.zip)，解压整个压缩包。
-2. 安装 Node.js 22.24 或 24.24，在包含 `package.json` 的目录打开终端。Windows 执行 `npm.cmd ci` 和 `npm.cmd run demo`，Linux 执行 `npm ci` 和 `npm run demo`。首次安装依赖需要连接 npm 源。
-3. 打开终端打印的完整本机网址。初始看板有 6 个任务。在项目记忆中搜索“跨会话”，选择一条记忆创建任务。按 **Ctrl+C** 结束演示。
+1. [下载固定验收版 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/aed7f655f18e53040c319e61363f05af9a0776b4.zip)。本轮统一使用提交 `aed7f65`。请从此链接下载，首页 Code 菜单默认打包的是 main，缺少验收版的演示与测试工具。
+2. 解压整个 ZIP。安装 Node.js，本版验证过 Node.js 22.24 和 24.24。首次安装依赖需要连接 npm 源，解压试用无需安装 Git。
+3. 在包含 `package.json` 的解压目录打开终端。Windows PowerShell 或 CMD 运行：
 
-- 下载、演示和常见问题见[测试版 README](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/README.md)。
-- MCP 客户端配置和设备移交见[本地使用说明](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/LOCAL-GUIDE.md)。
-- 测试步骤、通过条件和回传模板见[测试伙伴任务书](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/PARTNER-QA.md)。
+   ```powershell
+   node --version
+   npm.cmd ci
+   npm.cmd run demo
+   ```
+
+   Linux 终端运行：
+
+   ```sh
+   node --version
+   npm ci
+   npm run demo
+   ```
+
+4. 等终端输出本机网址，用浏览器打开完整链接，包括 `#` 后的部分。保持终端运行。初始看板显示 6 个示例任务。切到记忆页搜索“跨会话”，对匹配记录点击“以此创建任务”，返回看板确认新增任务。按 **Ctrl+C** 退出。
+
+正式验收先按[测试任务书](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/PARTNER-QA.md)核对版本。维护人员可运行 `npm.cmd run verify` 完成编译、类型、Lint、洛书格式和严格回归。两个设备同时改写任务或投票历史时会停止合并，须人工核对。删除记录只能阻止受管导入，外部副本仍需处置回执。
+
+演示使用独立的临时数据库，无需模型、API 密钥或 DSH。请使用示例数据，并将终端生成的访问链接留在本机。
+
+| 目标 | 下一步 |
+| --- | --- |
+| 先试用看板和检索 | 按上方步骤启动演示 |
+| 在实际 MCP 客户端试用记忆工具 | 阅读[本地使用说明](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/LOCAL-GUIDE.md)，生成读写两个测试配置 |
+| 测试跨设备移交、断电或长期运行 | 按[测试伙伴任务书](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/PARTNER-QA.md)执行并记录结果 |
+| 了解开发范围与限制 | 查看下方开发进度与设计文档 |
 
 ## 框架设计
 
@@ -63,10 +86,6 @@ flowchart TD
 
 虚线表示私有笔记可引用获准访问的项目记忆。离线包的导出范围包括项目记忆和任务历史，私有记忆与授权凭据留在原设备。删除受记忆生命周期规则约束。导入旧副本时，可配置可信删除记录以拒绝过期包。
 
-## 项目设计与协作方式
-
-[查看当前优化进度与待验收项](#开发进度)
-
 ## 一次交接应该是什么样的
 
 假设 Agent A 修复了一处缺陷，已通过本地测试，但还没验证 Windows 兼容性。你关掉会话，第二天改用 Agent B。按照河图的设计，B 接手时应该能直接回答三个问题。
@@ -106,27 +125,25 @@ flowchart TD
 - **精简与恢复**（Minimize / Revive）将原文移入受控归档，默认永久保留，不自动删除。获授权后可以恢复。
 - **遗忘与取消遗忘**（Forget / Unforget）隐藏记忆并阻止继续使用，经独立授权可恢复到遗忘前的状态。
 - **彻底清除**（Purge）要求有管理权限的用户明确批准影响范围。涉及多条来源的摘要先整体失效，再用剩余合法来源重建。无法核实的外部副本标为未确认。
-- **跨设备移交**计划支持导出不含记忆的干净项目，或携带正式项目记忆、任务历史与证据的完整项目。完整项目包排除 Agent 私有记忆和凭据。
+- **跨设备移交**支持导出不含记忆的干净项目，或携带正式项目记忆、任务历史与证据的完整项目。完整项目包排除 Agent 私有记忆和凭据。
 
 ## 开发进度
 
-下表记录[首版优化分支 a42238c](https://github.com/AutumnRainSong/hetu-memory/tree/a42238c74c5855c0e91cc37b8a0b3d520757bfa2)的能力范围。统一验收前，示例命中率、模拟宿主回执和进程中断结果仅用于定位问题。
+下表记录首版优化分支的能力范围。统一验收前，示例命中率、模拟宿主回执和进程中断结果仅用于定位问题。
 
 | 阶段 | 当前能力 | 待验证或补齐 |
 | --- | --- | --- |
-| M1-C 写入与召回 | MCP 签名授权、成员复核、原子写入、BM25、存量库副本迁移演练 | 实际宿主授权、历史库与附件一致性、Windows 新增路径及真实断电恢复 |
-| M2 记忆治理 | 版本与删除治理、加密删除记录、受管导入检查、副本清单和签名回执核验 | 各设备接收最新删除记录、外部系统实际处置及未确认副本跟踪 |
+| M1-C 写入与召回 | MCP 签名授权、成员复核、原子写入、BM25、存量库副本迁移与附件哈希演练 | 实际宿主授权、历史库与附件一致性、Windows 新增路径及真实断电恢复 |
+| M2 记忆治理 | 版本与删除治理、加密删除记录及目录校验、受管导入检查、副本清单和签名回执核验 | 各设备接收最新删除记录、外部系统实际处置及未确认副本跟踪 |
 | M3 会话摘要 | 连续事件批处理、可追溯摘录、按项目告警、来源删除后重建 | 独立摘要质量评测、同库长时间运行与告警响应 |
-| M4 检索与决策 | 本地向量、HNSW、RRF、提案裁决、洛书选定文本和内部关系恢复与合并 | 洛书多版本链、归档和派生关系的完整交换，独立语义盲测及规模化性能 |
-| M5 任务接续与协作 | 检查点、调度建议、限并发派发、选举与验收、任务看板、私有笔记、离线移交 | 实际宿主调度和接管、复杂分叉冲突处理及跨设备验收 |
-
-[查看优化分支专项操作说明](https://github.com/AutumnRainSong/hetu-memory/blob/a42238c74c5855c0e91cc37b8a0b3d520757bfa2/LOCAL-GUIDE.md#首版优化分支专项操作)
+| M4 检索与决策 | 本地向量、HNSW、RRF、提案裁决、洛书同一作者文本、连续版本链、归档及来源关系的事务恢复与合并 | 跨库真实样本、独立语义盲测及规模化性能 |
+| M5 任务接续与协作 | 检查点、调度建议、限并发派发、选举与验收、任务看板、私有笔记、离线移交、双方遗忘合并与源码冲突裁决 | 实际宿主调度和接管、并发历史冲突隔离及跨设备验收 |
 
 ## 设计与开发文档
 
-- [架构总览与设计基线](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DESIGN-BASELINE.md) · [已确认的产品决策](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DECISIONS.md)
-- [任务交接](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/TASK-HANDOFF-CONTRACT.md) · [宿主与调度](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/HOST-ADAPTER-SCHEDULER-CONTRACT.md) · [方案选举](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/SOLUTION-ELECTION-CONTRACT.md)
-- [删除传播](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md) · [项目记忆迁移](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md) · [洛书记忆交换格式](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/hetu-luoshu-format.md)
+- [架构总览与设计基线](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/DESIGN-BASELINE.md) · [已确认的产品决策](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/DECISIONS.md)
+- [任务交接](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/TASK-HANDOFF-CONTRACT.md) · [宿主与调度](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/HOST-ADAPTER-SCHEDULER-CONTRACT.md) · [方案选举](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/SOLUTION-ELECTION-CONTRACT.md)
+- [删除传播](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md) · [项目记忆迁移](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md) · [洛书记忆交换格式](https://github.com/AutumnRainSong/hetu-memory/blob/aed7f655f18e53040c319e61363f05af9a0776b4/hetu-luoshu-format.md)
 
 ## 十条设计纪律（实现时必须遵守）
 
