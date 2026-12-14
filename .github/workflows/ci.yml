@@ -39,7 +39,8 @@ jobs:
         env:
           R4_QA_STRICT: "1"
   bundle:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+    if: >-
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -63,7 +64,8 @@ jobs:
 
   publish:
     needs: [build-test, bundle]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
     runs-on: ubuntu-latest
     permissions:
       contents: write
