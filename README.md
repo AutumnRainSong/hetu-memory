@@ -6,7 +6,19 @@
 
 安装 Node.js 22.24 或 24.24。[下载河图源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/9d676390d26087864f458c53bece3105636ce66b.zip)，解压后打开包含 `package.json` 的文件夹。
 
-在终端运行：
+请使用上方 ZIP 链接。绿色 **Code** 按钮默认下载 `main`，该分支暂缺 `hetu` 命令。
+
+<details>
+<summary>使用 Git 克隆启动版</summary>
+
+```sh
+git clone --branch feat/m1c-m5-integration --single-branch https://github.com/AutumnRainSong/hetu-memory.git
+cd hetu-memory
+```
+
+</details>
+
+在包含 `package.json` 的目录打开终端，依次运行以下两条命令。
 
 ```sh
 npm install
