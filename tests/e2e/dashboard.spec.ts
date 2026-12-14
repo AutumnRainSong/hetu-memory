@@ -3,9 +3,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 it('demo dashboard binds loopback, protects snapshots and deduplicates task creation', async () => {
-  const child = spawn(process.execPath, ['--experimental-transform-types', 'scripts/demo.mjs'], {
-    timeout: 20000,
-  });
+  const child = spawn(
+    process.execPath,
+    ['--experimental-transform-types', 'scripts/hetu.mjs', '--demo'],
+    {
+      timeout: 20000,
+    },
+  );
   const done = once(child, 'close');
   try {
     const [line] = await Promise.race([

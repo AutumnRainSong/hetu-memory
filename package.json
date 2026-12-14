@@ -7,6 +7,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "hetu": "node --experimental-transform-types scripts/hetu.mjs",
     "verify": "node scripts/verify.mjs",
     "build": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",

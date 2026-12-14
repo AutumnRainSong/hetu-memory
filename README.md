@@ -4,25 +4,22 @@
 
 ## 快速开始
 
-安装 Node.js 22.24 或 24.24。[下载河图源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/feat/m1c-m5-integration.zip)，解压后在有 `package.json` 的目录打开终端。
+安装 Node.js 22.24 或 24.24。[下载河图源码 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/feat/m1c-m5-integration.zip)，解压后打开包含 `package.json` 的文件夹。
 
-**Windows PowerShell**
-
-```powershell
-npm.cmd ci
-npm.cmd run demo
-```
-
-**Linux**
+在终端运行：
 
 ```sh
-npm ci
-npm run demo
+npm install
+npm run hetu
 ```
 
-打开终端给出的完整网址。进入 **项目记忆**，搜索「跨会话」，选一条记录并点击 **以此创建任务**。回到 **任务看板** 就能看到这项任务。按 **Ctrl+C** 结束演示。
+Windows PowerShell 如果拦截 `npm.ps1`，使用 `npm.cmd install` 和 `npm.cmd run hetu`。第一次安装依赖需要联网。
 
-演示使用自带的示例资料。要保存自己的工作记录，请[在电脑上创建项目](docs/SETUP.md)。手上已有项目配置，可以直接[打开看板、连接 AI 助手](LOCAL-GUIDE.md)。
+菜单出现后按回车，河图会在你的用户目录里创建一个项目。打开终端打印的完整网址，就能看到看板。默认项目刚建好时是空的。按提示把生成的连接文件导入 AI 客户端，就可以[存下第一条记录](LOCAL-GUIDE.md)。
+
+菜单里也可以自定义项目目录、名称和操作权限。想先看已有记录和待办的样子，选 **3. 打开临时演示**。
+
+设置项的含义和连接步骤见[创建和配置项目](docs/SETUP.md)。
 
 ## 河图怎样工作
 
