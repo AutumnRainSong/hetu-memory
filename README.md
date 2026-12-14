@@ -4,7 +4,7 @@
 
 河图是一个本地优先、面向多种 Agent 框架的项目记忆与任务协调系统。它把项目事实、决策、任务进度和原始证据关联起来，让获授权的 Agent 共享工作进展，同时保留各自的私人经验与判断。
 
-> **开发测试版可下载，首版正在验收。**首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
+> **开发测试版可下载，首版正在验收。** 首版须完成 M1-C 至 M5 的全部验收，包括完整的多 Agent 协作和至少一个真实宿主的端到端接入。
 >
 > [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/93466fa2a1364b66e2dec6f5cedcaf6cd6a5e06f/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
 
@@ -19,6 +19,49 @@
 - 下载、演示和常见问题见[测试版 README](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/README.md)。
 - MCP 客户端配置和设备移交见[本地使用说明](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/LOCAL-GUIDE.md)。
 - 测试步骤、通过条件和回传模板见[测试伙伴任务书](https://github.com/AutumnRainSong/hetu-memory/blob/e6313df9a7735378c1b586c8f72c48ccdfea5dc9/PARTNER-QA.md)。
+
+## 框架设计
+
+### 河图与宿主如何协作
+
+```mermaid
+flowchart TD
+    User["用户、Agent 与本地看板"]
+    Entry["访问入口 · MCP stdio / 本地看板"]
+    Auth["权限检查 · 签名授权、项目成员与可见性"]
+    subgraph Hetu["河图核心"]
+        direction TB
+        Memory["M1-C 至 M4 · 记忆读写、治理、摘要、检索与决策"]
+        Tasks["M5 · 计划、依赖、选优、检查点与接管"]
+    end
+    Adapter["宿主适配器 · 任务请求与状态回执"]
+    Host["宿主框架 · 启动并运行 Agent"]
+    User --> Entry --> Auth
+    Auth --> Memory
+    Auth --> Tasks
+    Tasks -->|"召回上下文、引用已验收成果"| Memory
+    Tasks <-->|"授权命令与执行状态"| Adapter
+    Adapter <-->|"请求与回执"| Host
+```
+
+M3 会话摘要使用记忆事件流，M5 任务状态和宿主回执使用独立日志。MCP 记忆工具和本地看板可按下载说明试用。真实宿主的自动调度与接管仍在专项验收中。
+
+### 共享、私有和移交的数据边界
+
+```mermaid
+flowchart TD
+    Accepted["获授权的写入与已验收成果"]
+    Shared["项目共享记忆 · SQLite、正文与归档附件"]
+    Search["检索与交接 · 摘要、索引、来源证据"]
+    Portable["离线加密移交 · 全量包或增量包"]
+    Private["Agent 私有记忆 · 本地独立保存"]
+    Accepted --> Shared
+    Shared -->|"按权限召回"| Search
+    Shared -->|"经管理员确认移交"| Portable
+    Private -.->|"引用可见项目记忆"| Shared
+```
+
+虚线表示私有笔记可引用获准访问的项目记忆。离线包的导出范围包括项目记忆和任务历史，私有记忆与授权凭据留在原设备。删除受记忆生命周期规则约束。导入旧副本时，可配置可信删除记录以拒绝过期包。
 
 ## 主分支中的历史设计与进展
 
