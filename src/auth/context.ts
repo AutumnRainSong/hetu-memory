@@ -24,6 +24,7 @@ export type WriteCapability =
   | 'memory:supersede' // 产生新 revision
   | 'memory:minimize' // 精简
   | 'memory:revive' // 恢复
+  | 'memory:forget'
   | 'memory:purge'; // 硬擦除（不可逆，最高权限）
 
 export interface AuthContext {

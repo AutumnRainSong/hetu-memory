@@ -1,0 +1,174 @@
+# 使用河图
+
+第一次用，启动后按回车。河图会在你的用户目录下创建 `.hetu/projects/my-project`，以后打开默认项目会继续使用这里的数据。Windows 可以在文件资源管理器地址栏输入 `%USERPROFILE%\.hetu\projects\my-project`。
+
+## 启动菜单
+
+| 选项 | 适合什么时候用 |
+| --- | --- |
+| 1 默认项目 | 直接保存和查找记录。工作台运行时保持窗口开启，按 Ctrl+C 退出。 |
+| 2 新建或打开项目 | 想把不同工作的记忆分开。新建时填一个尚不存在的目录，打开时填上次的目录。 |
+| 3 临时演示 | 看示例数据。退出后不保留本次修改。 |
+| 4 连接或断开助手 | 让本机 Claude Code 或 Codex 在指定工作目录自动读写记录。 |
+| 5 后台工作台 | 复制完整网址后可关闭终端。退出时在页面点「停止后台」。单次后台最多运行 24 小时，电脑重启后需重新打开。 |
+
+工作台链接仅供这台电脑使用。授权到期或丢失链接时重新启动，用新地址访问。自动接续不依赖工作台是否打开。
+
+## 单独建一个项目
+
+假设你在开发网店。代码放在 `D:\work\shop`，河图数据另存到 `D:\hetu-data\shop`。启动选 **2**，按下表填写。方括号里的值直接按回车就能采用。
+
+| 设置 | 默认值 | 网店示例与含义 |
+| --- | --- | --- |
+| 项目目录 | 默认项目目录 | `D:\hetu-data\shop` 存放数据库、附件、密钥和日志。不要放进代码仓库。 |
+| 工作空间标识 | `personal` | `shop-team` 标记数据归属。填团队名不会自动邀请同事。 |
+| 项目标识 | `my-project` | `shop` 是工作台上显示的项目名称。 |
+| 助手标识 | `my-agent` | `dev` 用于标明记录来自谁。自动连接会分别显示 `dev-claude` 和 `dev-codex`。工作台手写的记录显示 `dashboard-operator`。 |
+| 允许创建待办 | `y` | 填 `n` 隐藏「以此创建任务」。 |
+| 允许写入记忆 | `y` | 填 `n` 时工作台和助手仍可查找，不能保存新记忆。待办权限单独控制。 |
+
+三个标识都用小写英文字母开头，之后可用小写字母、数字和短横线。已有目录会沿用原设置。请勿通过修改标识来切换项目。
+
+## 自动接续
+
+1. 先关闭助手。启动河图选 **4**。使用默认项目就按回车，网店项目填 `D:\hetu-data\shop`。
+2. 工作目录填助手实际打开的文件夹，例如 `D:\work\shop`。填 `claude` 或 `codex`，再输入 **1** 确认连接。
+3. 从这个工作目录重新启动助手。若客户端要求信任项目或批准命令，先核对路径。只对自己信任的项目启用。切换助手时重复上述步骤，选择另一个助手。
+4. 像平常一样工作。比如今天请 Claude Code 整理退款接口的进度，明天新开 Codex 会话询问「退款接口还有什么没做？」。工作台里可以查到回复摘录和写入者。
+
+连接会修改工作目录下的 `.claude/settings.local.json` 或 `.codex/hooks.json`，已有设置会先备份到用户目录的 `.hetu/backups`。这些文件可能包含本机路径或私人设置，请勿提交到 Git。移动河图程序前先用菜单 **4** 输入原来的目录和助手名，选择 **2** 断开，重启助手。断开会保留已有记忆。移到新位置后再连接。
+
+### 会保存什么
+
+每轮回复结束后，河图最多保存助手最后一条回复的前 1800 个字符。助手没有返回正文，或检测到部分常见凭据特征时会跳过。过滤可能漏掉敏感内容，也可能跳过普通技术讨论。含机密的项目建议只手动记录。
+
+新会话取最近的记录，提问时用问题开头的最多 512 个字符在本机检索。每次最多给助手 3 条，每条最多 600 个字符。助手可能将这些内容发送给它所使用的模型服务。河图不直接保存你的提问，但助手可能在回复中复述。记录可能过时，重要决定请核对原文。
+
+### 其他支持 MCP 的客户端
+
+在启动窗口找到助手配置文件，例如 `my-agent.mcp.json`。在客户端添加本地工具，选择 **stdio**。把文件里的 `command` 作为程序路径，`args` 逐项填入参数。支持 JSON 的客户端可把 `mcpServers` 下的 `hetu` 合并到原有配置中。重新连接后，让助手用 `remember` 保存决定、用 `recall` 检索。仅配置 MCP 时，助手需要主动调用工具。连接过期时重连即可。
+
+## 找不到记录时
+
+- 工作台打不开时，重新启动，复制完整网址。重启后旧地址会失效。
+- 看到空项目时，先核对窗口中的数据目录。工作台默认列出最近 100 条，较早的记录用关键词搜索。卡片显示前 320 个字符。
+- 助手没有接续时，检查是否从绑定目录启动。子目录、其他项目或不支持这些事件的客户端不会自动接续。检查客户端是否允许项目里的 hooks 运行。
+- 备份前先关闭工作台并暂停助手，复制整个河图数据目录。请妥善保管其中的签名密钥和 `dashboard.env.json`，不要把整个目录发给他人。
+
+### 用日志反馈问题
+
+打开数据目录下的 `logs`，例如 `D:\hetu-data\shop\logs`。启动阶段尚未选项目时，日志在用户目录的 `.hetu/logs`。文件按 UTC 日期命名，例如 `hetu-2026-12-14.jsonl`。北京时间减 8 小时就是 UTC。每个文件达到约 5 MB 后分卷，运行时清理超过 14 个自然日的旧日志。
+
+按出错时刻或页面提示的追踪号 `trace` 查找。相同 `run` 属于同一个进程。`event` 表示操作，例如 `dashboard.remember` 是手动保存，`hook.claude.Stop` 是回复结束，`hook.codex.SessionStart` 是新会话。`status` 表示结果，`skipped` 表示跳过，`error` 表示失败。出现 `HETU_LOG_UNAVAILABLE` 时检查磁盘空间和目录写入权限。
+
+反馈时请说明系统、发生时间、刚才做了什么、实际看到什么，附上核对过的几行相关日志即可。运行日志默认不收集对话正文、搜索词或访问令牌。不要附完整网址、数据库、密钥、客户端配置或项目原文。
+
+## 换电脑（进阶）
+
+以下命令需要在已安装依赖的河图源码目录执行。只在本机使用可以跳过。
+
+<details>
+<summary>换电脑时移交项目</summary>
+
+移交面向一份单项目库，适合旧电脑交给新电脑接着用。两台电脑各有本地数据库，日常写入不会自动同步。下面的路径是示例。发送端先关闭看板、Agent 和后台写入程序，并备份数据库与附件。
+
+1. **准备包内容和传输密钥**。准备已检查的项目源码 ZIP，例如 `D:\handoff\source.zip`。如果要导出当前河图源码，可在 Git 工作目录执行 `node scripts/export-source.mjs D:\handoff\source.zip`。用 `npm.cmd run portable -- keygen D:\handoff\transfer.key` 生成传输密钥。包与密钥分开交给接收方。
+2. **从旧电脑交付**。从项目目录的 `dashboard.env.json` 取出 `HETU_DB`、`HETU_BLOBS`、`HETU_OWNER` 和 `HETU_PROJECT`，在发送终端用 `$env:HETU_DB = '完整数据库路径'` 的写法逐一设置。将 `HETU_TRANSFER_KEY` 指向密钥文件，`HETU_DEVICE` 填旧电脑标识，例如 `laptop-a`，`HETU_SOURCE_ZIP` 指向 ZIP，`HETU_SOURCE_HASH` 填 `sha256:` 加该 ZIP 的小写 SHA-256。PowerShell 可用 `'sha256:' + (Get-FileHash -LiteralPath $env:HETU_SOURCE_ZIP -Algorithm SHA256).Hash.ToLowerInvariant()` 得出。准备好停止旧库写入时，设置 `$env:HETU_HANDOFF = 'HANDOFF_READ_ONLY'` 并执行 `npm.cmd run portable -- handoff D:\handoff\project.pm`。这会将旧库设为只读。若提示 `HANDOFF_COMMITTED_USE_RECOVER`，保留原路径和临时文件，用 `npm.cmd run portable -- recover D:\handoff\project.pm` 完成输出。
+3. **在新电脑接收**。设置 `$env:HETU_OWNER = 'team-iqc'` 和 `$env:HETU_PROJECT = 'inspection-notes'`，两处换成旧项目的原值，`HETU_TRANSFER_KEY` 指向新电脑收到的密钥，`HETU_PACKAGE` 指向收到的 `project.pm`。用可信渠道取得发送回执，将其中的 `digest` 和 `origin` 填到 `HETU_PACKAGE_HASH` 和 `HETU_ORIGIN`。首次发送如无 `parent`，运行 `$env:HETU_PARENT = 'initial'`。之后按上次确认接收的包 ID 核对。执行 `npm.cmd run portable -- receive D:\hetu-data\inspection-copy`，目标目录须尚未存在。打开下方「为移交收到的数据库生成本机配置」，用新目录和原来的工作空间、项目标识生成连接文件。
+
+共享项目包不含助手私有笔记和旧连接授权。旧包可能仍含后来删除的资料。换设备前应核对已知副本并处置旧包，河图无法自动删除别处的文件。如果项目曾删除过记录，导入前将 `HETU_FLOOR_PACKAGE` 指向已确认的最新完整包，例如 `D:\handoff\latest.pm`，并将 `HETU_FLOOR_HASH` 设为那份包回执中的 `digest`。河图会拒绝缺少该包已知删除记录的导入。仍有其他设备的删除记录没汇总时，先不要导入。
+
+如果两台电脑都曾离线修改，先保留完整基包和两端交付包。支持的合并范围、增量包限制和删除记录规则见[项目移交设计](https://github.com/AutumnRainSong/hetu-memory/blob/main/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md)和[删除传播设计](https://github.com/AutumnRainSong/hetu-memory/blob/main/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md)。合并命令接受 `HETU_BASE_PACKAGE`、`HETU_LEFT_PACKAGE`、`HETU_RIGHT_PACKAGE` 以及各自匹配的 `_HASH`。发生任务历史冲突时保留原包并人工处理。
+
+</details>
+
+
+<details>
+<summary>为移交收到的数据库生成本机配置</summary>
+
+接收工具会在新目录生成 `memory.sqlite` 和 `blobs`。在河图源码目录打开 PowerShell，把以下四个值换成新设备上的目录、原项目的两个标识以及新助手的标识。
+
+```powershell
+$env:HETU_SETUP_DIR = 'D:\hetu-data\inspection-copy'
+$env:HETU_SETUP_OWNER = 'team-iqc'
+$env:HETU_SETUP_PROJECT = 'inspection-notes'
+$env:HETU_SETUP_AGENT = 'agent-review'
+```
+
+运行下面一整段命令，生成看板与助手的授权。两份授权有效期均为一天。示例给看板开通查看和创建待办的权限，给助手开通查找和记录权限。只读时分别改成 `['read']` 和 `[]`。
+
+```powershell
+@'
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { DatabaseSync } = require('node:sqlite');
+
+const dir = process.env.HETU_SETUP_DIR;
+const owner = process.env.HETU_SETUP_OWNER;
+const project = process.env.HETU_SETUP_PROJECT;
+const agent = process.env.HETU_SETUP_AGENT;
+if (![owner, project, agent].every(value => /^[a-z][a-z0-9-]*$/.test(value ?? ''))
+    || agent === 'dashboard-operator') {
+  throw Error('Choose lowercase IDs. dashboard-operator is reserved for the dashboard.');
+}
+const dbPath = path.join(dir, 'memory.sqlite');
+const privatePath = path.join(dir, 'project-signing-key.pem');
+const publicPath = path.join(dir, 'public.pem');
+
+if (!fs.existsSync(privatePath)) {
+  const { privateKey } = crypto.generateKeyPairSync('ed25519');
+  fs.writeFileSync(privatePath, privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    { flag: 'wx', mode: 0o600 });
+}
+const key = crypto.createPrivateKey(fs.readFileSync(privatePath));
+const publicPem = crypto.createPublicKey(key).export({ type: 'spki', format: 'pem' });
+if (!fs.existsSync(publicPath)) fs.writeFileSync(publicPath, publicPem, { flag: 'wx' });
+if (fs.readFileSync(publicPath, 'utf8') !== publicPem) throw Error('Public key mismatch');
+
+const db = new DatabaseSync(dbPath);
+const identities = ['dashboard-operator', agent];
+try {
+  db.exec('BEGIN');
+  for (const id of identities) {
+    db.prepare('INSERT INTO agent_state (agent_id, owner_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, owner);
+    const row = db.prepare('SELECT owner_id, disabled FROM agent_state WHERE agent_id = ?').get(id);
+    if (row.owner_id !== owner || row.disabled) throw Error('Identity unavailable: ' + id);
+    db.prepare('INSERT INTO agent_membership (agent_id, project_id) VALUES (?, ?) ON CONFLICT DO NOTHING').run(id, project);
+  }
+  db.exec('COMMIT');
+} finally { db.close(); }
+
+fs.mkdirSync(path.join(dir, 'blobs'), { recursive: true });
+const shared = {
+  HETU_DB: dbPath,
+  HETU_BLOBS: path.join(dir, 'blobs'),
+  HETU_PROJECT: project,
+  HETU_OWNER: owner,
+  HETU_PUBLIC_KEY: publicPath
+};
+function grant(aud, id, capabilities, extra = {}) {
+  const payload = Buffer.from(JSON.stringify({
+    aud, exp: Math.floor(Date.now() / 1000) + 86400, jti: crypto.randomUUID(),
+    authContext: { ownerId: owner, agentId: id, projectIds: [project],
+      capabilities, maxSensitivity: 'normal', canReadGlobal: false },
+    ...extra
+  })).toString('base64url');
+  return payload + '.' + crypto.sign(null, Buffer.from(payload), key).toString('base64url');
+}
+const dashboard = { ...shared, HETU_GRANT: grant('hetu-dashboard',
+  'dashboard-operator', [], { tasks: ['read', 'create'] }) };
+const mcp = { mcpServers: { hetu: {
+  command: process.execPath,
+  args: ['--experimental-transform-types', path.resolve('src/host/stdio.ts')],
+  env: { ...shared, HETU_GRANT: grant('hetu-stdio', agent, ['memory:write']) }
+} } };
+for (const [name, data] of [['dashboard.env.json', dashboard], [agent + '.mcp.json', mcp]]) {
+  fs.writeFileSync(path.join(dir, name), JSON.stringify(data, null, 2), { mode: 0o600 });
+}
+'@ | node --input-type=commonjs
+```
+
+启动看板时传入生成的文件路径，例如 `npm.cmd run hetu -- "D:\hetu-data\inspection-copy\dashboard.env.json"`。按上面的连接步骤导入生成的助手配置。
+
+</details>

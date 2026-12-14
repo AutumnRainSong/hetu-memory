@@ -101,3 +101,30 @@ import type { ErrorCode } from '../errors/registry.ts';
 export type TxResult =
   | { ok: true; revision_id: RevisionId }
   | { ok: false; error: ErrorCode; currentRevision?: RevisionId };
+
+/** R4 契约 §5：Purge 返回语义 —— 逻辑删除与物理清理状态必须分离上报 */
+export interface PurgeCleanupStatus {
+  /** scheduled=仅入队未执行 / completed=全部删成功 / partial=部分成功 */
+  status: 'scheduled' | 'completed' | 'partial';
+  /** 本次入队的 blob 数 */
+  scheduled: number;
+  /** 因仍有其他 revision 引用而保留（未入队，绝不删除） */
+  retained: { ref: string; refCount: number }[];
+  /** 本次立即删除成功数 */
+  completedNow: number;
+  /** 本次删除失败明细（保留任务，由 reconcile 重试） */
+  failed: { ref: string; error: string }[];
+  /** 待重试任务数 */
+  pendingRetry: number;
+}
+
+export type PurgeResult =
+  | { ok: false; error: ErrorCode; currentRevision?: RevisionId }
+  | {
+      ok: true;
+      revision_id: RevisionId;
+      /** 逻辑删除已提交：此后该记忆不可访问、不可写、不可 Revive */
+      logicalDeleted: true;
+      /** 物理清理状态：绝不代表"已全部物理删除" */
+      cleanup: PurgeCleanupStatus;
+    };

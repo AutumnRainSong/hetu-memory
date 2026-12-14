@@ -1,0 +1,225 @@
+import { fork } from 'node:child_process';
+import { connect } from './connect.mjs';
+import { lifecycle, log, reason } from '../src/host/log.ts';
+lifecycle('launcher');
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import {
+  defaultProjectSettings,
+  hasLocalProject,
+  openLocalProject,
+} from '../src/host/local-project.ts';
+
+const defaultDirectory = join(homedir(), '.hetu', 'projects', 'my-project');
+
+const usage = [
+  'npm run hetu                         打开启动菜单',
+  'npm run hetu -- --default            打开默认项目',
+  'npm run hetu -- --project <目录>      打开通过启动菜单创建的项目',
+  'npm run hetu -- <dashboard.env.json> 打开已经手动配置的项目',
+  'npm run hetu -- --demo               打开临时演示',
+].join('\n');
+const dashboardKeys = [
+  'HETU_DB',
+  'HETU_BLOBS',
+  'HETU_PROJECT',
+  'HETU_OWNER',
+  'HETU_PUBLIC_KEY',
+  'HETU_GRANT',
+];
+
+function readDashboardConfig(file) {
+  let config;
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    throw Error('Cannot read the dashboard JSON file. Check the path and file format.');
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw Error('Dashboard configuration must be a JSON object.');
+  }
+  const missing = dashboardKeys.filter(
+    (key) => typeof config[key] !== 'string' || !config[key].trim(),
+  );
+  if (missing.length) {
+    throw Error('Missing dashboard settings: ' + missing.join(', '));
+  }
+  return Object.fromEntries(dashboardKeys.map((key) => [key, config[key]]));
+}
+
+async function startDashboard(env) {
+  Object.assign(process.env, env);
+  await import('../src/host/dashboard.ts');
+}
+
+async function background(project) {
+  const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { ...process.env, ...project.dashboardEnv, HETU_BACKGROUND: '1' },
+  });
+  const url = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      child.kill();
+      reject(Error('后台启动超时，请查看项目日志。'));
+    }, 20000);
+    child.once('message', (msg) => {
+      clearTimeout(timeout);
+      resolve(msg);
+    });
+    child.once('exit', () => {
+      clearTimeout(timeout);
+      reject(Error('后台启动失败，请查看项目日志。'));
+    });
+    child.once('error', (e) => {
+      clearTimeout(timeout);
+      reject(e);
+    });
+  });
+  child.disconnect();
+  child.unref();
+  console.log(
+    '工作台已在后台运行。请复制完整链接，在页面点“停止后台”退出。此链接最多有效 24 小时。',
+  );
+  console.log(url);
+}
+
+function openDefault() {
+  return openLocalProject(
+    defaultDirectory,
+    hasLocalProject(defaultDirectory) ? undefined : defaultProjectSettings,
+  );
+}
+
+async function chooseProject() {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  terminal.on('SIGINT', () => {
+    process.exitCode = 130;
+    terminal.close();
+  });
+  const lines = terminal[Symbol.asyncIterator]();
+  async function ask(label, fallback) {
+    process.stdout.write(label + (fallback ? ' [' + fallback + ']' : '') + ' > ');
+    const answer = await lines.next();
+    if (answer.done) return null;
+    return answer.value.trim() || fallback;
+  }
+  async function askPermission(label) {
+    for (;;) {
+      const answer = await ask(label + '（y/n）', 'y');
+      if (answer === null) return null;
+      if (answer.toLowerCase() === 'y') return true;
+      if (answer.toLowerCase() === 'n') return false;
+    }
+  }
+  try {
+    console.log('1. 使用默认项目（保存记录）');
+    console.log('2. 自定义新项目或打开已有项目');
+    console.log('3. 打开临时演示');
+    console.log('4. 连接或断开 Claude Code / Codex 自动接续');
+    console.log('5. 在后台打开工作台（可关闭终端）');
+    const choice = await ask('请选择', '1');
+    if (choice === null) return null;
+    if (choice === '1') return openDefault();
+    if (choice === '3') return 'demo';
+    if (choice === '5') {
+      const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      if (root)
+        await background(
+          resolve(root) === defaultDirectory ? openDefault() : openLocalProject(root),
+        );
+      return null;
+    }
+    if (choice === '4') {
+      const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      if (!root) return null;
+      const folder = await ask('助手工作的文件夹，例如 D:\\work\\shop（请输入已有目录）');
+      if (!folder) return null;
+      const client = await ask('选择助手，填 codex 或 claude', 'codex');
+      if (!client) return null;
+      console.log(
+        '连接会修改该文件夹的助手设置。河图会保存每轮助手回复的前 1800 个字符到项目共享记忆，并把相关记录发给此项目接入的助手。请勿用于含敏感资料的对话。',
+      );
+      const action = await ask('输入 1 连接，2 断开，直接回车取消', '取消');
+      if (action === '1' || action === '2') {
+        if (action === '1' && resolve(root) === defaultDirectory && !hasLocalProject(root))
+          openDefault();
+        connect(resolve(root), folder, client, action === '2');
+      }
+      return null;
+    }
+    if (choice !== '2') throw Error('请输入 1 到 5。');
+    const directory = await ask(
+      '项目目录，保存数据库和附件，例如 D:\\hetu-data\\notes',
+      defaultDirectory,
+    );
+    if (directory === null) return null;
+    const root = resolve(directory);
+    if (hasLocalProject(root)) return openLocalProject(root);
+
+    const defaults = defaultProjectSettings;
+    const workspace = await ask(
+      '工作空间标识，用来标记这份数据属于谁，例如 team-iqc',
+      defaults.workspace,
+    );
+    if (workspace === null) return null;
+    const project = await ask(
+      '项目标识，用来把记录归到同一项工作，例如 inspection-notes',
+      defaults.project,
+    );
+    if (project === null) return null;
+    const agent = await ask('助手标识，用来记录写入者，例如 agent-review', defaults.agent);
+    if (agent === null) return null;
+    const canCreate = await askPermission('是否允许从看板创建待办');
+    if (canCreate === null) return null;
+    const canWrite = await askPermission('是否允许工作台和助手写入记忆，选 n 仍可查找');
+    if (canWrite === null) return null;
+    return openLocalProject(root, { workspace, project, agent, canCreate, canWrite });
+  } finally {
+    terminal.close();
+  }
+}
+
+async function main(args) {
+  if (args.length === 1 && ['-h', '--help'].includes(args[0])) {
+    console.log(usage);
+    return;
+  }
+  if (args.length === 1 && args[0] === '--demo') {
+    await import('./demo.mjs');
+    return;
+  }
+  if (args.length === 1 && args[0] && !args[0].startsWith('-')) {
+    await startDashboard(readDashboardConfig(args[0]));
+    return;
+  }
+  let project;
+  if (!args.length) {
+    project = await chooseProject();
+  } else if (args.length === 1 && args[0] === '--default') {
+    project = openDefault();
+  } else if (args.length === 2 && args[0] === '--project' && args[1]) {
+    project = openLocalProject(args[1]);
+  } else {
+    throw Error(usage);
+  }
+  if (project === 'demo') {
+    await import('./demo.mjs');
+  } else if (project) {
+    console.log('运行日志 ' + join(project.root, 'logs'));
+    console.log('项目目录 ' + project.root);
+    console.log('助手连接配置 ' + project.agentConfig);
+    await startDashboard(project.dashboardEnv);
+  }
+}
+
+try {
+  await main(process.argv.slice(2));
+} catch (error) {
+  log('launcher.open', 'error', { code: reason(error) });
+  console.error(error.message);
+  process.exitCode = 1;
+}
