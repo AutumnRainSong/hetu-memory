@@ -8,18 +8,36 @@
 >
 > [开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration) · [集成验证记录](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/development/INTEGRATION-STATUS.md) · [首版范围](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/RELEASE-SCOPE.md) · [验收场景](https://github.com/AutumnRainSong/hetu-memory/blob/feat/m1c-m5-integration/docs/architecture/multi-agent/ACCEPTANCE-TESTS.md)
 
-## 本地试用
+## 从 GitHub 下载并运行
 
-在开发分支或源码包根目录使用 Node.js 22.24 或 24.24。
+1. 点击 [下载开发测试版 ZIP](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/feat/m1c-m5-integration.zip)。也可以在[开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration)点击 **Code → Download ZIP**。专项验收时，请使用负责人指定的固定提交 ZIP。
+2. 解压整个 ZIP。安装 Node.js，本版验证过 Node.js 22.24 和 24.24。首次安装依赖需要连接 npm 源，解压试用无需安装 Git。
+3. 在包含 `package.json` 的解压目录打开终端。Windows PowerShell 或 CMD 运行：
 
-```sh
-npm ci
-npm run demo
-```
+   ```powershell
+   node --version
+   npm.cmd ci
+   npm.cmd run demo
+   ```
 
-在本机浏览器打开终端打印的完整链接，即可检索示例记忆、筛选任务并创建任务。无需外部模型。请勿分享链接。按 Ctrl+C 退出会清理演示数据。
+   Linux 终端运行：
 
-[本地使用与离线移交说明](LOCAL-GUIDE.md)
+   ```sh
+   node --version
+   npm ci
+   npm run demo
+   ```
+
+4. 等终端输出本机网址，用浏览器打开完整链接，包括 `#` 后的部分。保持终端运行。初始看板显示 6 个示例任务。切到记忆页搜索“跨会话”，对匹配记录点击“以此创建任务”，返回看板确认新增任务。按 **Ctrl+C** 退出。
+
+演示使用独立的临时数据库，无需模型、API 密钥或 DSH。请使用示例数据，并将终端生成的访问链接留在本机。
+
+| 目标 | 下一步 |
+| --- | --- |
+| 先试用看板和检索 | 按上方步骤启动演示 |
+| 在实际 MCP 客户端试用记忆工具 | 阅读[本地使用说明](LOCAL-GUIDE.md)，生成读写两个测试配置 |
+| 测试跨设备移交、断电或长期运行 | 按[测试伙伴任务书](PARTNER-QA.md)执行并记录结果 |
+| 了解开发范围与限制 | 查看下方开发进度与设计文档 |
 
 ## 一次交接应该是什么样的
 
@@ -64,7 +82,7 @@ npm run demo
 
 ## 开发进度
 
-下表记录开发分支进展。Linux 上的 Node.js 22.24 和 24.24 各通过 83 个文件、492 项测试。自动化测试与首版场景验收分别记录。
+下表记录开发分支进展。基线 `4c5451e` 的 GitHub CI 在 Ubuntu 通过 497 项，Windows 通过 496 项并按平台跳过 1 项。自动化测试与首版场景验收分别记录。
 
 | 阶段 | 开发分支已验证 | 首版仍需完成的重点 |
 |---|---|---|

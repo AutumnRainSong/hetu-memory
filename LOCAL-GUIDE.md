@@ -1,15 +1,40 @@
 # 河图本地开发版使用说明
 
-## 启动独立演示
+## 下载与首次启动
 
-在解压后的 package.json 所在目录，用 Node.js 22.24 或 24.24 运行以下命令。首次安装需要连接 npm 源。若 PowerShell 阻止 npm.ps1，可使用 npm.cmd。
+按 [README 的 GitHub 下载步骤](README.md#从-github-下载并运行)获取测试版。解压后，确认终端所在目录能看到 `package.json`、`scripts` 和 `src`。首次运行先安装锁定依赖，再启动演示。
+
+| 操作 | Windows | Linux |
+| --- | --- | --- |
+| 检查 Node.js 版本 | `node --version` | `node --version` |
+| 安装依赖 | `npm.cmd ci` | `npm ci` |
+| 启动看板演示 | `npm.cmd run demo` | `npm run demo` |
+| 验证基础测试 | `npm.cmd test` | `npm test` |
+
+浏览器打开终端显示的完整本机网址。初始有 6 项示例任务，可勾选“只看分配给我的任务”，再切到记忆页搜索“跨会话”，从匹配记录建任务。演示授权有效两小时，退出后重新运行即可获得新地址。按 Ctrl+C 正常退出会清理临时库，强制结束后可能留下临时目录。请使用合成数据。
+
+## 常见问题
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 找不到 `node` 或 `npm` | 安装 Node.js 后重新打开终端，再检查版本 |
+| npm 找不到 `package.json` | 确认已解压 ZIP 并进入含 `package.json` 的内层目录 |
+| Windows 提示 `npm.ps1` 无法运行 | 改用表格中的 `npm.cmd` |
+| 安装失败 | 检查 npm 源的网络访问并重试 `npm ci`，记录第一条错误 |
+| 浏览器无法连接或提示无授权 | 保持演示进程运行，在同一台机器打开完整链接，包含 `#` 后的凭据 |
+
+## 在 MCP 客户端体验双身份
+
+从源码根目录生成两个临时配置。目标目录须尚未存在。
 
 ```sh
-npm ci
-npm run demo
+node --experimental-transform-types scripts/prepare-host-test.mjs ../hetu-qa-profiles
 ```
 
-只在本机浏览器打开终端打印的完整链接。地址含临时访问凭据，请勿分享。初始有 6 个示例任务。试试“我的任务”，再检索“跨会话”，从可用的项目记忆创建任务并查看计数变化。演示使用临时数据库和临时密钥，授权两小时。按 Ctrl+C 正常退出会清理数据，强制结束进程可能留下临时目录。请勿输入真实敏感资料。
+1. 将 `writer.json` 和 `reader.json` 内的 `command`、`args`、`env` 分别配置到支持 MCP stdio 的两个独立会话。具体配置入口因客户端而异。
+2. 分别调用 `introspect` 确认身份。用 writer 的 `remember` 写入合成文本，再用 reader 的 `recall` 搜索。reader 调用 `remember` 应被拒绝。
+3. 重启 reader 并再次召回。随后 writer 用写入返回的节点和修订 ID 执行 `forget`，reader 应无法再召回该条内容。
+4. 测试配置有效两小时，含临时授权。测试结束关闭会话并清理生成目录。完整验收见 [PARTNER-QA.md](PARTNER-QA.md)。
 
 ## 已配置的本地项目
 

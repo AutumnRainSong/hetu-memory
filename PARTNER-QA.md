@@ -2,6 +2,8 @@
 
 使用同一开发提交或对应 ZIP，记录提交号、ZIP 的 SHA-256、操作系统、文件系统、Node.js 版本、时间和负责人。建议 Node.js 22.24 或 24.24。所有操作限隔离测试机、全新目录和合成数据。不要传回密钥、授权配置、原始数据库、完整包或业务原文。以下轮数是本轮建议，不能替代正式验收合同。
 
+从 [GitHub 开发分支](https://github.com/AutumnRainSong/hetu-memory/tree/feat/m1c-m5-integration)进入负责人指定的提交，优先用带完整提交号的 ZIP，统一两位伙伴的测试基线。解压后先按 [README](README.md#从-github-下载并运行)启动一次演示，确认环境可用，再分头验收。
+
 在源码根目录安装依赖并做基础检查。Windows PowerShell 可把 npm 换为 npm.cmd。
 
 ```sh
