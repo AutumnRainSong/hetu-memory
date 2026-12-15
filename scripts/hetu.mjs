@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   defaultProjectSettings,
+  writeJson,
   hasLocalProject,
   openLocalProject,
 } from '../src/host/local-project.ts';
@@ -107,9 +108,9 @@ async function chooseProject() {
     if (answer.done) return null;
     return answer.value.trim() || fallback;
   }
-  async function askPermission(label) {
+  async function askPermission(label, enabled = true) {
     for (;;) {
-      const answer = await ask(label + '（y/n）', 'y');
+      const answer = await ask(label + '（y/n）', enabled ? 'y' : 'n');
       if (answer === null) return null;
       if (answer.toLowerCase() === 'y') return true;
       if (answer.toLowerCase() === 'n') return false;
@@ -121,10 +122,31 @@ async function chooseProject() {
     console.log('3. 打开临时演示');
     console.log('4. 连接或断开 Claude Code / Codex 自动接续');
     console.log('5. 在后台打开工作台（可关闭终端）');
+    console.log('6. 设置本地决策建议和自动保存');
     const choice = await ask('请选择', '1');
     if (choice === null) return null;
     if (choice === '1') return openDefault();
     if (choice === '3') return 'demo';
+    if (choice === '6') {
+      const folder = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      if (!folder) return null;
+      const { root, settings } =
+        resolve(folder) === defaultDirectory ? openDefault() : openLocalProject(folder);
+      const advice = await askPermission(
+        '让本地小模型为任务建议协作方式（不会自行派发）',
+        settings.advice !== false,
+      );
+      if (advice === null) return null;
+      const autoSave = await askPermission(
+        '保存助手回复摘录和任务进度。选 n 关闭自动保存和接手，仍会把已有记忆发给已连接的助手',
+        settings.autoSave !== false,
+      );
+      if (autoSave === null) return null;
+      writeJson(join(root, 'project.json'), { ...settings, advice, autoSave });
+      log('project.settings', 'ok', {}, join(root, 'memory.sqlite'));
+      console.log('已保存。请重启工作台并重新连接 MCP 工具。助手的下一次事件会使用新设置。');
+      return null;
+    }
     if (choice === '5') {
       const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
       if (root)
@@ -151,7 +173,7 @@ async function chooseProject() {
       }
       return null;
     }
-    if (choice !== '2') throw Error('请输入 1 到 5。');
+    if (choice !== '2') throw Error('请输入 1 到 6。');
     const directory = await ask(
       '项目目录，保存数据库和附件，例如 D:\\hetu-data\\notes',
       defaultDirectory,

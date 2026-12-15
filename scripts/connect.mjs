@@ -1,5 +1,6 @@
 import {
   existsSync,
+  rmSync,
   readFileSync,
   realpathSync,
   mkdirSync,
@@ -7,6 +8,7 @@ import {
   copyFileSync,
   constants,
 } from 'node:fs';
+import { connectionFile } from '../src/host/guard.ts';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,7 +67,9 @@ export function connect(root, folder, client, remove = false) {
     if (entries.length) config.hooks[event] = entries;
     else delete config.hooks[event];
   }
+  const binding = connectionFile(root, cwd, client);
   if (!remove) openLocalProject(root, undefined, client, true);
+  else rmSync(binding, { force: true });
   if (changed) {
     mkdirSync(dirname(file), { recursive: true });
     if (existsSync(file)) {
@@ -79,6 +83,7 @@ export function connect(root, folder, client, remove = false) {
     }
     writeJson(file, config);
   }
+  if (!remove) writeJson(binding, { client });
   log(
     'hook.' + client + (remove ? '.disconnect' : '.connect'),
     'ok',

@@ -30,7 +30,7 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 <main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
 <nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button></nav>
 <p role="status" id="notice"></p>
-<div id="work"><div class="line"><span class="sub" id="info"></span><label class="push"><input type="checkbox" id="mine"> 只看分配给我的任务</label></div><div id="board"></div>
+<div id="work"><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
 <div id="library" hidden><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存记忆</button></form><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
 <div id="cards"></div></div></main>
@@ -38,8 +38,8 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
 if(token)sessionStorage.setItem('access',token);
 history.replaceState(null,'','/');
-let data,seq=0,lib=false;
-const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'混合实施',single:'单独执行'};
+let data,offset=0,seq=0,lib=false;
+const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'先选优再分工',single:'单独执行'};
 function add(root,tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;root.append(el);return el}
 async function api(path,args){
  const res=await fetch('/'+path,{method:'POST',body:JSON.stringify(args),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
@@ -51,21 +51,52 @@ function showLibrary(on){
 }
 function task(root,t){
  const el=add(root,'article','');
- add(el,'span',t.blocked?'等待依赖':modes[t.mode]||'顺序接续','badge');
+ add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
  add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
  const d=add(el,'details','');add(d,'summary','查看交接信息');
- if(t.recommendation)add(d,'div','本地建议 · '+modes[t.recommendation.mode]+'（未派发）','sub');
+ if(t.recommendation){
+  const r=t.recommendation;
+  add(el,'div',(r.source==='user'?'指定方式':r.uncertain?'保守建议':'本地模型建议')+' · '+modes[r.mode],'sub');
+  add(el,'div',r.reason,'sub');
+ }
+ if(t.progress){
+  add(el,'small','最近进度 · '+t.progress.agent);
+  add(el,'p',t.progress.text);
+ }
+ if(t.local&&!data.locked){
+  const row=add(el,'div','','row');
+  function action(label,op,agent){
+   const btn=add(row,'button',label);
+   btn.onclick=async()=>{
+    if(!confirm('确定'+label+'？'))return;
+    btn.disabled=true;
+    try{await api('task',{action:op,id:t.id,revision:t.revision,agent});await load();}
+    catch(err){$('notice').textContent='任务可能已更新，请刷新核对。追踪号 '+err.message;btn.disabled=false;}
+   };
+  }
+  if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
+   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+a,'assign',a);
+   if(!data.agents.length)add(el,'small',data.autoSave?'在启动菜单选 4 连接助手后即可分配。':'自动保存已关，无法接手任务。');
+   if(t.assigned){
+    add(el,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
+    add(el,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
+   }
+  }
+  if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING')action('验收通过','accept');
+  if(!['CANCELLED','COMPLETED'].includes(t.state))action('取消任务','cancel');
+ }
+ if(t.recommendation)add(d,'div','分类器 '+t.recommendation.model+' · 建议不会启动助手','sub');
  add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
 function draw(){
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
- if(!data)return;
+ if(!data){$('write').hidden=true;return;}
  $('write').hidden=!data.write;$('stop').hidden=!data.background;
  $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
- const list=data.tasks.filter(t=>!$('mine').checked||t.assigned===data.agent);
- $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 最多显示最近 100 项';
+ const list=data.tasks;$('prev').disabled=!data.offset;$('next').disabled=!data.more;
+ $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 第 '+(data.offset/100+1)+' 页 · 本地决策建议'+(data.advice?'已开启':'已关闭');
  for(const [state,label] of [['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']]){
  const col=add($('board'),'section',''),items=list.filter(t=>t.state===state);
  add(add(col,'h2',label),'span',items.length);
@@ -77,17 +108,17 @@ function draw(){
  for(const m of data.memories){
  const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
  add(el,'small',m.id);
- if(data.create&&m.card.state==='FULL'){
+ if(data.create&&!m.card.damaged&&m.card.state==='FULL'){
  const button=add(el,'button','以此创建任务');
  const request=crypto.randomUUID();
- button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);$('mine').checked=false;await load();}catch(err){$('notice').textContent='未确认创建结果，请刷新核对。追踪号 '+err.message;}};
+ button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);offset=0;await load();}catch(err){$('notice').textContent='未确认创建结果，请刷新核对。追踪号 '+err.message;}};
  }
  }
 }
 async function load(){
  const id=++seq;
  try{
- const d=await api('snapshot',{query:$('query').value});
+ const d=await api('snapshot',{offset,query:$('query').value});
  if(seq!==id)return;
  data=d;$('notice').textContent='';
  }catch(err){
@@ -96,7 +127,7 @@ async function load(){
  draw();
 }
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
-$('mine').onchange=draw;$('refresh').onclick=load;$('reset').onclick=()=>{$('query').value='';load()};
+$('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=load;$('reset').onclick=()=>{$('query').value='';load()};
 $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;

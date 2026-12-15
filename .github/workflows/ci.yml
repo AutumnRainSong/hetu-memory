@@ -40,7 +40,7 @@ jobs:
           R4_QA_STRICT: "1"
   bundle:
     if: >-
-      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.1')
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -53,6 +53,11 @@ jobs:
         with:
           node-version: 24
       - run: npm run bundle
+      - name: Check packaged runtime and dependencies
+        shell: bash
+        run: |
+          cd HeTu
+          runtime/node --experimental-transform-types --input-type=module -e "import {decision} from './src/coordination/advisor.ts';import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';import {join} from 'node:path';if(decision('[分工] 开发').mode!=='collaborative')throw Error('model');openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings)"
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
       - if: runner.os == 'Linux'
@@ -65,7 +70,7 @@ jobs:
   publish:
     needs: [build-test, bundle]
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.0')
+      github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.1')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -80,15 +85,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum HeTu-* > SHA256SUMS
-          gh release create v1.0.0 --target "$GITHUB_SHA" --title "河图记忆 v1.0.0" --notes "Windows x64 解压后双击 Start.cmd，Linux x64 解压后运行 sh start.sh。首次按回车使用本地工作台。选择 4 可为指定工作目录配置自动接续。详见 README 和 docs/SETUP.md。" HeTu-* SHA256SUMS
-      - name: Retire only the merged integration branch
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          branch=feat/m1c-m5-integration
-          head=$(gh api "repos/$GH_REPO/git/ref/heads/$branch" --jq .object.sha) || exit 0
-          merged=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.parents[1].sha')
-          if [ "$head" = "$merged" ]; then
-            gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$branch"
-          fi
+          gh release create v1.0.1 --target "$GITHUB_SHA" --title "河图记忆 v1.0.1" --notes "新增离线协作建议、任务改派与验收。修复旧连接继续访问和单条附件异常中断读取的问题。升级前请在旧版菜单 4 断开连接并备份数据。Windows 解压后双击 Start.cmd，Linux 运行 sh start.sh。选择 4 重新连接助手，选择 6 调整项目设置。" HeTu-* SHA256SUMS

@@ -8,7 +8,7 @@ import { isVisible, type AuthContext } from '../auth/context.ts';
 import type { RevisionId } from '../storage/types.ts';
 
 export type TaskGrant =
-  'create' | 'assign' | 'dispatch' | 'execute' | 'accept' | 'cancel' | 'read' | 'host';
+  'create' | 'assign' | 'dispatch' | 'execute' | 'accept' | 'cancel' | 'read' | 'host' | 'local';
 export type TaskActor = { auth: AuthContext; instance: string; grants: readonly TaskGrant[] };
 type Task = {
   id: string;
@@ -50,7 +50,7 @@ export class TaskBoard {
       .get(this.owner, this.project, id);
   }
   private tx<T>(grant: TaskGrant, action: (a: TaskActor) => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec(grant === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const a = this.resolve();
       if (
@@ -379,15 +379,74 @@ export class TaskBoard {
       this.visible(String(dep.checkpoint), a);
     }
   }
-  list(plan?: string) {
+  // Only local dashboard-created tasks may be pulled by an explicitly assigned
+  // hook. External host bindings and independent rounds retain their own protocol.
+  claimLocal(id: string, revision: number) {
+    return this.tx('local', (a) => {
+      const t = this.load(id, revision);
+      if (t.assigned !== a.auth.agentId || !a.grants.includes('execute') || !this.isLocal(id))
+        throw Error('TASK_FORBIDDEN');
+      this.visible(t.goal, a);
+      if (t.checkpoint) this.visible(t.checkpoint, a);
+      this.ready(id, a);
+      const active = this.runningLocal(a);
+      if (active?.task === id && active.fence === t.fence) return t;
+      if (active || t.state !== 'READY') throw Error('SESSION_BUSY');
+      const cmd = this.db
+        .prepare(
+          "UPDATE host_commands SET state='ACK' WHERE task=? AND revision=? AND agent=? AND state='PENDING' AND NOT EXISTS(SELECT 1 FROM host_bindings WHERE command=host_commands.id) RETURNING id",
+        )
+        .get(id, revision, t.assigned);
+      if (!cmd) throw Error('STALE_TASK_REVISION');
+      const execution = randomUUID();
+      this.db
+        .prepare("INSERT INTO executions VALUES(?,?,?,?,?,'RUNNING')")
+        .run(execution, id, t.assigned, a.instance, t.fence);
+      this.db.prepare('INSERT INTO host_inbox VALUES(?,?,?)').run(randomUUID(), cmd.id, execution);
+      this.db.prepare("UPDATE tasks SET state='RUNNING',revision=revision+1 WHERE id=?").run(id);
+      return this.log(id, a, 'STARTED');
+    });
+  }
+  isLocal(id: string) {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM tasks WHERE id=? AND owner=? AND project=? AND request_id LIKE 'dashboard:dashboard-operator:%' AND NOT EXISTS(SELECT 1 FROM work_items WHERE task=tasks.id)",
+      )
+      .get(id, this.owner, this.project);
+  }
+  private runningLocal(a: TaskActor) {
+    return this.db
+      .prepare(
+        `SELECT e.* FROM executions e JOIN tasks t ON t.id=e.task
+    WHERE e.instance=? AND e.agent=? AND e.state='RUNNING' AND t.owner=? AND t.project=? AND t.state='RUNNING' AND t.fence=e.fence AND t.assigned=e.agent AND t.request_id LIKE 'dashboard:dashboard-operator:%'
+    AND NOT EXISTS(SELECT 1 FROM work_items WHERE task=t.id)`,
+      )
+      .get(a.instance, a.auth.agentId, this.owner, this.project) as Execution | undefined;
+  }
+  localProgress() {
+    return this.tx('local', (a) => {
+      const e = this.runningLocal(a);
+      if (!e) return null;
+      const task = this.load(e.task);
+      this.visible(task.goal, a);
+      if (task.checkpoint) this.visible(task.checkpoint, a);
+      const last = this.db
+        .prepare('SELECT action FROM task_journal WHERE task=? AND revision=?')
+        .get(task.id, task.revision);
+      return { execution: e, task, canSubmit: last?.action === 'CHECKPOINT' };
+    });
+  }
+  list(plan?: string, recent = false, offset = 0) {
     return this.tx('read', (a) => {
       const rows = this.db
         .prepare(
           `SELECT t.id,i.slot,i.plan,p.mode,p.source FROM tasks t LEFT JOIN work_items i ON i.task=t.id LEFT JOIN work_plans p ON p.id=i.plan
-      WHERE t.owner=? AND t.project=? AND (? IS NULL OR i.plan=?) ORDER BY t.rowid`,
+      WHERE t.owner=? AND t.project=? AND (? IS NULL OR i.plan=?) ORDER BY t.rowid ${recent ? 'DESC' : 'ASC'}`,
         )
-        .all(this.owner, this.project, plan ?? null, plan ?? null);
-      return rows.flatMap((r) => {
+        .iterate(this.owner, this.project, plan ?? null, plan ?? null);
+      let skip = offset;
+      const visible = [];
+      for (const r of rows) {
         const t = this.load(String(r.id));
         if (
           r.mode === 'independent' &&
@@ -395,19 +454,25 @@ export class TaskBoard {
           !a.grants.includes('dispatch') &&
           !a.grants.includes('accept')
         )
-          return [];
+          continue;
         let blocked = false;
         try {
           this.visible(t.goal, a);
           if (t.checkpoint) this.visible(t.checkpoint, a);
           this.ready(t.id, a);
         } catch (e) {
-          if (e instanceof Error && e.message === 'CONTENT_UNAVAILABLE') return [];
+          if (e instanceof Error && e.message === 'CONTENT_UNAVAILABLE') continue;
           if (!(e instanceof Error) || e.message !== 'DEPENDENCY_PENDING') throw e;
           blocked = true;
         }
-        return [{ ...t, slot: r.slot, plan: r.plan, mode: r.mode, source: r.source, blocked }];
-      });
+        if (skip > 0) {
+          skip--;
+          continue;
+        }
+        visible.push({ ...t, slot: r.slot, plan: r.plan, mode: r.mode, source: r.source, blocked });
+        if (recent && visible.length === 101) break;
+      }
+      return visible;
     });
   }
   create(request: string, goal: RevisionId) {

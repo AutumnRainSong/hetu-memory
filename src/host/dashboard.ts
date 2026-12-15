@@ -1,11 +1,14 @@
-import { advise } from '../coordination/advisor.ts';
+import { readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { activeConnection, unavailable } from './guard.ts';
+import { decision } from '../coordination/advisor.ts';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { TaskBoard, type TaskGrant } from '../coordination/tasks.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
 import { mainPath, sessionCommand } from '../storage/persist.ts';
 import { asRevisionId } from '../storage/types.ts';
-import { openHost } from './runtime.ts';
+import { openHost, env } from './runtime.ts';
 import { view } from './view.ts';
 
 import { log, reason, lifecycle } from './log.ts';
@@ -24,7 +27,43 @@ const board = new TaskBoard(sp.raw, owner, project, () => ({
   instance: 'dashboard',
   grants: grants(),
 }));
-async function preview(id: string) {
+function localEnabled() {
+  return (
+    principal().authContext.agentId === 'dashboard-operator' &&
+    principal().tasks?.includes('local') &&
+    grants().includes('create') &&
+    grants().includes('read') &&
+    !!process.env.HETU_AGENT_BASE
+  );
+}
+const localBoard = new TaskBoard(sp.raw, owner, project, () => ({
+  auth: principal().authContext,
+  instance: 'dashboard',
+  grants: localEnabled() ? ['assign', 'accept', 'cancel'] : [],
+}));
+function connected() {
+  if (!localEnabled() || process.env.HETU_AUTO_SAVE === '0') return [];
+  const root = dirname(env('DB'));
+  const names = readdirSync(root);
+  return ['codex', 'claude']
+    .filter((client) =>
+      names.some(
+        (n) =>
+          n.startsWith('binding-' + client + '-') &&
+          /^[a-z-]+[a-f0-9]{64}\.json$/.test(n) &&
+          activeConnection(join(root, n)),
+      ),
+    )
+    .map((client) => process.env.HETU_AGENT_BASE + '-' + client)
+    .filter((agent) =>
+      sp.raw
+        .prepare(
+          'SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id) WHERE disabled=0 AND owner_id=? AND project_id=? AND agent_id=?',
+        )
+        .get(owner, project, agent),
+    );
+}
+async function preview(id: string, limit: number) {
   const revisionId = asRevisionId(id);
   const n = await sp.get({ kind: 'revision', revisionId }, principal().authContext);
   if (
@@ -43,29 +82,58 @@ async function preview(id: string) {
     )
     .get(ownerKeyFor(owner), n.content_ref, n.content_hash)?.gen;
   if (typeof gen !== 'number') throw Error('STALE');
-  const bytes = await store.readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash);
+  const bytes = await store
+    .readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash)
+    .catch((e) => unavailable(e, id));
+  if (!bytes)
+    return {
+      text: '原文丢失或校验失败，请从备份恢复。',
+      agent: n.provenance.agent_id,
+      state: n.content_state,
+      damaged: true,
+    };
   return {
-    text: bytes.toString('utf8').slice(0, 320),
+    text: bytes.toString('utf8').slice(0, limit),
     state: n.content_state,
     agent: n.provenance.agent_id,
   };
 }
-async function dashboard(query: string) {
+async function dashboard(query: string, offset: number) {
   const auth = principal().authContext;
-  const items = board.list().reverse().slice(0, 100);
+  const page = board.list(undefined, true, offset);
+  const items = page.slice(0, 100);
   const hits = await sp.query(
     { scope: { layer: 'project', project_id: project }, text: query },
     auth,
   );
-  const refs = [...new Set([...items.map((i) => i.goal), ...hits.map((h) => h.revision_id)])];
+  const refs = [
+    ...new Set([
+      ...items.flatMap((i) => (i.checkpoint ? [i.goal, i.checkpoint] : [i.goal])),
+      ...hits.map((h) => h.revision_id),
+    ]),
+  ];
   const cards = new Map<string, Awaited<ReturnType<typeof preview>>>();
-  for (const ref of refs) cards.set(ref, await preview(ref));
+  const checkpoints = new Set(items.map((t) => t.checkpoint));
+  // Keep filesystem pressure bounded even when the user has many attachments.
+  for (let offset = 0; offset < refs.length; offset += 4) {
+    await Promise.all(
+      refs.slice(offset, offset + 4).map(async (ref) => {
+        cards.set(ref, await preview(ref, checkpoints.has(ref) ? 1800 : 320));
+      }),
+    );
+  }
+  const enableLocal = localEnabled();
   const tasks = items.map((t) => ({
     ...t,
     card: cards.get(t.goal),
+    progress: t.checkpoint ? cards.get(t.checkpoint) : undefined,
+    local: enableLocal && board.isLocal(t.id),
     recommendation:
-      !t.mode && t.state === 'READY' && process.env.HETU_ADVICE === '1'
-        ? advise(cards.get(t.goal)!.text).suggestion
+      !cards.get(t.goal)?.damaged &&
+      !t.mode &&
+      t.state === 'READY' &&
+      process.env.HETU_ADVICE !== '0'
+        ? decision(cards.get(t.goal)!.text)
         : null,
   }));
   const memories = hits.map((h) => ({ id: h.revision_id, card: cards.get(h.revision_id) }));
@@ -76,11 +144,19 @@ async function dashboard(query: string) {
     );
     if (!n || n.version_state !== 'CURRENT' || n.content_state !== card.state) throw Error('STALE');
   }
-  const live = new Set(board.list().map((t) => t.id + ':' + t.revision));
-  if (items.some((t) => !live.has(t.id + ':' + t.revision))) throw Error('STALE');
+  // Recheck task visibility and revisions after the asynchronous attachment reads.
+  if (items.length) {
+    const live = new Set(board.list(undefined, true, offset).map((t) => t.id + ':' + t.revision));
+    if (items.some((t) => !live.has(t.id + ':' + t.revision))) throw Error('STALE');
+  }
   const locked = !!sp.raw.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
   return {
     tasks,
+    advice: process.env.HETU_ADVICE !== '0',
+    autoSave: process.env.HETU_AUTO_SAVE !== '0',
+    offset,
+    more: page.length > 100,
+    agents: locked ? [] : connected(),
     memories,
     agent: auth.agentId,
     project,
@@ -96,7 +172,7 @@ const server = createServer(async (req, res) => {
     start = Date.now();
   const event =
     'dashboard.' +
-    (['/', '/snapshot', '/remember', '/create', '/stop'].includes(req.url ?? '')
+    (['/', '/snapshot', '/remember', '/create', '/stop', '/task'].includes(req.url ?? '')
       ? req.url === '/'
         ? 'page'
         : req.url!.slice(1)
@@ -154,6 +230,33 @@ const server = createServer(async (req, res) => {
     const input = JSON.parse(body);
     principal();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (
+      req.url === '/task' &&
+      localEnabled() &&
+      typeof input.id === 'string' &&
+      board.isLocal(input.id) &&
+      Number.isSafeInteger(input.revision)
+    ) {
+      const t = board.snapshot(input.id);
+      if (t.revision !== input.revision) throw Error('STALE_TASK_REVISION');
+      if (input.action === 'assign' || input.action === 'accept') {
+        for (const id of [t.goal, t.checkpoint])
+          if (id && (await preview(id, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
+      }
+      if (input.action === 'assign' && connected().includes(input.agent)) {
+        localBoard.assign(input.id, t.revision, input.agent);
+      } else if (input.action === 'accept' || input.action === 'cancel') {
+        localBoard.finish(input.id, t.revision, input.action);
+      } else return deny(400);
+      ref = t.id;
+      log('task.' + input.action, 'ok', {
+        trace,
+        ref,
+        actor: input.action === 'assign' ? input.agent : undefined,
+      });
+      res.end('{}');
+      return;
+    }
     if (background && req.url === '/stop') {
       res.end('{}');
       shutdown();
@@ -172,8 +275,21 @@ const server = createServer(async (req, res) => {
       const result = await sp.persistMemory(cmd, principal);
       ref = result.revisionId;
       res.end(JSON.stringify({ id: ref }));
-    } else if (req.url === '/snapshot' && typeof input.query === 'string')
-      res.end(JSON.stringify(await dashboard(input.query)));
+    } else if (
+      req.url === '/snapshot' &&
+      typeof input.query === 'string' &&
+      input.query.length <= 256
+    )
+      res.end(
+        JSON.stringify(
+          await dashboard(
+            input.query,
+            Number.isSafeInteger(input.offset) && input.offset >= 0 && input.offset < 10000000
+              ? input.offset
+              : 0,
+          ),
+        ),
+      );
     else if (
       req.url === '/create' &&
       typeof input.goal === 'string' &&
@@ -181,6 +297,7 @@ const server = createServer(async (req, res) => {
       /^[a-f0-9-]{36}$/.test(input.request) &&
       grants().includes('read')
     ) {
+      if ((await preview(input.goal, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       const t = board.create(
         'dashboard:' + principal().authContext.agentId + ':' + input.request,
         asRevisionId(input.goal),
@@ -193,13 +310,22 @@ const server = createServer(async (req, res) => {
     deny(403);
   }
 });
+server.requestTimeout = 15000;
+server.headersTimeout = 10000;
+server.maxConnections = 32;
 server.listen(0, '127.0.0.1', () => {
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
   log('dashboard.ready');
+  const expires = principal().exp * 1000;
+  function expire() {
+    const left = expires - Date.now();
+    if (left <= 0) shutdown();
+    else setTimeout(expire, Math.min(left, 2147483647)).unref();
+  }
+  expire();
   if (background) {
-    setTimeout(shutdown, Math.max(1, principal().exp * 1000 - Date.now())).unref();
     process.send!('http://' + endpoint + '/#' + token);
     return;
   }

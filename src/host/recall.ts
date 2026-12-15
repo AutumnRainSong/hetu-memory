@@ -1,14 +1,18 @@
+import type { RevisionId } from '../storage/types.ts';
+import { safeContext, unavailable } from './guard.ts';
 import { localModel } from './embedding.ts';
 import { hybridRecall } from '../storage/fusion.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
 import { mainPath } from '../storage/persist.ts';
 import type { openHost } from './runtime.ts';
 export async function recall(
-  { sp, store, principal, project }: ReturnType<typeof openHost>,
+  host: ReturnType<typeof openHost>,
   query: string,
+  limit = 8,
+  automatic = false,
 ) {
-  const a = principal().authContext;
-  const model = query ? localModel() : null;
+  const { sp, principal, project } = host;
+  const model = query && !automatic ? localModel() : null;
   const vector = await model?.encode(query).catch(() => null);
   const currentAuth = principal().authContext;
   const hits =
@@ -20,30 +24,10 @@ export async function recall(
         );
   const result = [];
   for (const hit of hits.slice(0, 8)) {
-    const ref = { kind: 'revision' as const, revisionId: hit.revision_id };
-    const n = await sp.get(ref, a);
-    if (
-      !n ||
-      n.content_state !== 'FULL' ||
-      !n.content_ref ||
-      n.content_ref !== mainPath(a.ownerId, project, n.content_hash)
-    )
-      continue;
-    const gen = sp.raw
-      .prepare(
-        "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL",
-      )
-      .get(ownerKeyFor(a.ownerId), n.content_ref, n.content_hash)?.gen;
-    if (typeof gen !== 'number') continue;
-    const text = await store.readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash);
-    result.push({
-      nodeId: n.node_id,
-      revisionId: n.revision_id,
-      text: text.toString('utf8').slice(0, 4096),
-      score: hit.score,
-      agent: n.provenance.agent_id,
-      at: n.ingested_at,
-    });
+    const note = await readMemory(host, hit.revision_id, automatic);
+    if (!note) continue;
+    result.push({ ...note, score: hit.score });
+    if (result.length >= limit) break;
   }
   const current = principal().authContext;
   for (const hit of result) {
@@ -51,4 +35,43 @@ export async function recall(
     if (n?.version_state !== 'CURRENT' || n.content_state !== 'FULL') throw Error('stale');
   }
   return result;
+}
+
+export async function readMemory(
+  { sp, principal, project, store }: ReturnType<typeof openHost>,
+  revisionId: RevisionId,
+  automatic: boolean,
+) {
+  const a = principal().authContext;
+  const ref = { kind: 'revision' as const, revisionId: revisionId };
+  const n = await sp.get(ref, a);
+  if (
+    !n ||
+    n.version_state !== 'CURRENT' ||
+    n.scope.layer !== 'project' ||
+    n.scope.project_id !== project ||
+    n.content_state !== 'FULL' ||
+    !n.content_ref ||
+    n.content_ref !== mainPath(a.ownerId, project, n.content_hash)
+  )
+    return null;
+  const gen = sp.raw
+    .prepare(
+      "SELECT gen FROM blob_objects WHERE owner_key=? AND blob_ref=? AND state='ACTIVE' AND kind='main' AND content_hash=? AND quarantine_reason IS NULL",
+    )
+    .get(ownerKeyFor(a.ownerId), n.content_ref, n.content_hash)?.gen;
+  if (typeof gen !== 'number') return null;
+  const text = await store
+    .readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash)
+    .catch((e) => unavailable(e, revisionId));
+  if (!text) return null;
+  if (automatic && !safeContext(text.toString('utf8'))) return null;
+  return {
+    nodeId: n.node_id,
+    revisionId: n.revision_id,
+    text: text.toString('utf8').slice(0, 4096),
+
+    agent: n.provenance.agent_id,
+    at: n.ingested_at,
+  };
 }

@@ -140,8 +140,8 @@ export class SqliteStorageProvider implements StorageTx {
     this.db = new DatabaseSync(opts.dbPath ?? ':memory:');
     this.blobs = opts.blobRoot ? new BlobStore(opts.blobRoot) : undefined;
     if (opts.dbPath && opts.dbPath !== ':memory:') {
-      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`);
       this.db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs ?? 5000};`);
+      this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`);
     }
     this.db.exec('PRAGMA foreign_keys=ON;');
   }

@@ -14,6 +14,16 @@ function category(e: unknown) {
   if (
     [
       'invalid grant',
+      'NOT_CONNECTED',
+      'SESSION_BUSY',
+      'TASK_FORBIDDEN',
+      'STALE_TASK_REVISION',
+      'NO_CHECKPOINT',
+      'UNSAFE_CONTEXT',
+      'BLOB_BUSY',
+      'HANDOFF_READ_ONLY',
+      'CONTENT_UNAVAILABLE',
+      'STALE_EXECUTION_FENCE',
       'invalid binding',
       'denied',
       'invalid',
@@ -92,7 +102,7 @@ export function log(
       file,
       JSON.stringify({
         time: now.toISOString(),
-        version: '1.0.0',
+        version: '1.0.1',
         pid: process.pid,
         run,
         event,

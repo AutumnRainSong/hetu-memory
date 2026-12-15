@@ -1,10 +1,11 @@
+import { decision } from '../coordination/advisor.ts';
 import { recall } from './recall.ts';
 import { lifecycle, log, reason } from './log.ts';
 import { randomUUID } from 'node:crypto';
 /** Project-bound stdio adapter. The trusted launcher supplies a signed grant and pins its key.
  * Agent arguments cannot select the database, workspace, principal, or project.
  */
-import { createInterface } from 'node:readline';
+import type { WriteCapability } from '../auth/context.ts';
 
 import { asNodeId, asRevisionId } from '../storage/types.ts';
 import { sessionCommand } from '../storage/persist.ts';
@@ -14,6 +15,7 @@ const host = openHost('hetu-stdio');
 const { sp, principal, project } = host;
 const catalog = [
   ['remember', 'Store one project memory', ['text']],
+  ['advise', 'Suggest a local task strategy without launching agents', ['text']],
   ['recall', 'Search current project memories', ['query']],
   ['introspect', 'Show effective identity and permissions', []],
   ['minimize', 'Archive the current version', ['nodeId', 'revisionId']],
@@ -22,17 +24,36 @@ const catalog = [
   ['unforget', 'Restore a forgotten memory', ['nodeId', 'revisionId']],
   ['purge', 'Permanently remove this logical memory', ['nodeId', 'revisionId']],
 ] as const;
+const requiredCap: Record<string, WriteCapability> = {
+  remember: 'memory:write',
+  minimize: 'memory:minimize',
+  revive: 'memory:revive',
+  forget: 'memory:forget',
+  unforget: 'memory:revive',
+  purge: 'memory:purge',
+};
+function allowed(name: string, caps: readonly WriteCapability[]) {
+  return (
+    (!requiredCap[name] || caps.includes(requiredCap[name])) &&
+    (name !== 'advise' || process.env.HETU_ADVICE !== '0')
+  );
+}
 async function call(name: string, args: Record<string, string>) {
   const a = principal().authContext;
   const tool = catalog.find((t) => t[0] === name);
   if (
     !tool ||
+    !allowed(name, a.capabilities) ||
     Object.keys(args).length !== tool[2].length ||
     tool[2].some(
       (k) => typeof args[k] !== 'string' || !args[k].trim() || Buffer.byteLength(args[k]) > 65536,
     )
   )
     throw Error('invalid');
+  if (name === 'advise') {
+    if (process.env.HETU_ADVICE === '0') throw Error('denied');
+    return decision(args.text);
+  }
   if (name === 'introspect') return a;
   if (name === 'remember') {
     const c = sessionCommand(a.ownerId, project, args.text);
@@ -63,7 +84,30 @@ async function call(name: string, args: Record<string, string>) {
   if (name === 'minimize' || name === 'forget' || name === 'unforget') return sp[name](id, a, cas);
   throw Error('invalid');
 }
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+async function* frames() {
+  let pending = '',
+    discard = false;
+  process.stdin.setEncoding('utf8');
+  for await (const chunk of process.stdin) {
+    const parts = chunk.split('\n');
+    for (let i = 0; i < parts.length; i++) {
+      if (!discard) {
+        pending += parts[i];
+        if (pending.length > 512 * 1024) {
+          pending = '';
+          discard = true;
+        }
+      }
+      if (i < parts.length - 1) {
+        yield pending;
+        pending = '';
+        discard = false;
+      }
+    }
+  }
+  if (pending || discard) yield pending;
+}
+const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
 let ready = false;
 try {
@@ -82,23 +126,25 @@ try {
         reply({
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'hetu-memory', version: '1.0.0' },
+          serverInfo: { name: 'hetu-memory', version: '1.0.1' },
         });
       } else if (msg.method === 'ping') reply({});
       else if (!ready) throw Error('initialize first');
       else if (msg.method === 'tools/list') {
-        principal();
+        const caps = principal().authContext.capabilities;
         reply({
-          tools: catalog.map(([name, description, required]) => ({
-            name,
-            description,
-            inputSchema: {
-              type: 'object',
-              properties: Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
-              required,
-              additionalProperties: false,
-            },
-          })),
+          tools: catalog
+            .filter(([name]) => allowed(name, caps))
+            .map(([name, description, required]) => ({
+              name,
+              description,
+              inputSchema: {
+                type: 'object',
+                properties: Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                required,
+                additionalProperties: false,
+              },
+            })),
         });
       } else if (msg.method === 'tools/call') {
         const trace = randomUUID(),

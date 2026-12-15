@@ -10,8 +10,10 @@
 
 | 系统 | 下载文件 | 如何启动 |
 | --- | --- | --- |
-| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
+| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.1/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.1/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
+
+从 v1.0.0 升级时，请先[断开旧版助手连接并备份](docs/SETUP.md#从-v100-升级)。
 
 第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
 
@@ -28,13 +30,16 @@ flowchart TD
   A["Claude Code / Codex"] -->|回复摘录| H["河图"]
   H -->|最近进度和相关记录| A
   B["浏览器工作台"] <-->|保存、搜索、建待办| H
+  H <-->|任务描述与建议| M["本地决策小模型"]
   H --> C["本机项目库"]
   C --> D["项目记忆和附件"]
   C --> E["任务与交接记录"]
   H --> F["本机运行日志"]
 ```
 
-工作台可以创建和查看任务。任务交给谁执行仍由你和助手决定。换电脑需要手动移交项目，两台电脑不会自动同步。
+看板上的本地小模型会建议单独完成、分工、独立选优或先选优再分工。你决定交给谁，助手接手后会更新进度，最后由你验收。[查看一个完整的交接例子](docs/SETUP.md#让两个助手接着做同一件事)
+
+换电脑需要手动移交项目，两台电脑不会自动同步。
 
 ## 从源码启动
 

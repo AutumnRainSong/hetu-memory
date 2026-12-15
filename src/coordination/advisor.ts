@@ -14,6 +14,23 @@ const labels: Record<Mode, string[]> = {
     '单独修改一处说明',
     '回答一个问题',
     'review one file',
+    '解释这个函数',
+    '修正一行错别字',
+    '查阅现有记录',
+    '接着上次的进度继续',
+    '更新文档内容',
+    '运行一次检查',
+    'fix a typo',
+    'explain a function',
+    'continue the previous task',
+    'debug one error',
+    '排查并行处理的故障',
+    '修复并行算法错误',
+    '查看并行日志',
+    '解释并行代码',
+    '评估运行效率和性能',
+    '分析故障原因',
+    '独立完成修改',
   ],
   independent: [
     '独立设计多套方案并选优',
@@ -22,6 +39,20 @@ const labels: Record<Mode, string[]> = {
     '对比多个方案',
     '独立评估择优',
     'compare alternatives independently',
+    '各自设计独立方案并评分',
+    '各自独立提交不同候选',
+    '多种实现综合评估',
+    '比较三个备选设计',
+    '分别给出方案选出最佳',
+    '独立推导各自思路',
+    'evaluate competing solutions',
+    'independent proposals choose best',
+    'compare different designs',
+    'rank candidate plans',
+    '每个人各自完成解法选最好的',
+    '各自尝试多个思路然后投票',
+    '多个助手独立解答再互评',
+    '尝试几种做法选一个',
   ],
   collaborative: [
     '拆分前端与后端开发',
@@ -30,6 +61,20 @@ const labels: Record<Mode, string[]> = {
     '模块分工并行开发',
     '拆解任务分配实现',
     'split work across teams',
+    '同时分别实现接口和页面',
+    '多个助手一起分头完成',
+    '并行写测试和文档',
+    '拆成子任务同步推进',
+    '前端后端分别负责',
+    '分开实现两个独立模块',
+    'parallel implementation of backend and frontend',
+    'divide subtasks among agents',
+    'work in parallel',
+    '两人分工开发不同功能',
+    '拆分成几个小组',
+    '同时写代码和测试',
+    '将不同模块拆分给不同人',
+    'one team builds another tests',
   ],
   hybrid: [
     '先独立选优再拆分实施',
@@ -38,31 +83,112 @@ const labels: Record<Mode, string[]> = {
     '先选方案然后协作实现',
     '选优之后拆解任务',
     'compare then collaborate',
+    '先比较设计然后分工实现',
+    '先选最优方案再拆成子任务',
+    '先评审确定方案再并行开发',
+    '先独立设计再分工协作',
+    '先择优随后分头实现',
+    '先评估方案再分配',
+    'first compare designs then split work',
+    'choose best then implement in parallel',
+    'select a solution then divide tasks',
+    'first evaluate then collaborate',
+    '先挑出最佳实现再拆分工作',
+    '先选择路线然后分头开发',
   ],
 };
-const trained = Object.entries(labels).map(([mode, lines]) => {
-  const count = new Map<string, number>();
-  for (const line of lines)
-    for (const token of features(line)) count.set(token, (count.get(token) ?? 0) + 1);
-  return { mode: mode as Mode, count, n: lines.length };
-});
-const version = 'bernoulli-v1/' + sha256(JSON.stringify(labels)).slice(7, 19);
-// Positive evidence only. Ambiguous or out-of-vocabulary goals default to sequential work.
+const modes = Object.keys(labels) as Mode[];
+const descriptions: Record<Mode, string> = {
+  single: '由一个助手继续，避免重复工作。',
+  collaborative: '拆成互不覆盖的子任务，分别交给不同助手，最后合并。',
+  independent: '让不同助手独立提出候选方案，按同一标准比较后只采纳一份。',
+  hybrid: '先独立比较方案，确认胜出方案后再分工实施。',
+};
+function signals(text: string) {
+  const x = features(text);
+  if (/(?:先|选优|择优|比较|first|choose).{0,40}(?:再|然后|随后|之后|then)/i.test(text))
+    x.push('@phased', '@sequence');
+  if (/分工|分配|拆分|协作|分头|拆成|多人|并行开发|split|parallel/i.test(text)) x.push('@division');
+  if (/各自|候选|备选|几个方案|几种|投票|alternatives|independently/i.test(text))
+    x.push('@options');
+  return x;
+}
+const version = 'softmax-v2/' + sha256(JSON.stringify(labels)).slice(7, 19);
+
+// Four-class linear model trained only on bundled examples. Sparse features
+// make inference independent of project size. No project text enters training.
+function fit() {
+  const w = new Map<string, Float64Array>();
+  const rows = modes.flatMap((mode, y) =>
+    labels[mode].map((line) => {
+      const x = signals(line).map((f) => {
+        let v = w.get(f);
+        if (!v) {
+          v = new Float64Array(modes.length);
+          w.set(f, v);
+        }
+        return v;
+      });
+      return { x, y };
+    }),
+  );
+  for (let epoch = 0; epoch < 16; epoch++) {
+    for (const { x, y } of rows) {
+      const p = probabilities(x);
+      for (const weights of x)
+        for (let k = 0; k < modes.length; k++)
+          weights[k] += (0.55 * ((k === y ? 1 : 0) - p[k])) / Math.sqrt(x.length);
+    }
+  }
+  return w;
+}
+function probabilities(x: Float64Array[]) {
+  const scale = 1 / Math.sqrt(Math.max(1, x.length));
+  const values = modes.map((_, i) => x.reduce((s, v) => s + v[i], 0) * scale);
+  const peak = Math.max(...values);
+  const exp = values.map((v) => Math.exp(v - peak));
+  const total = exp.reduce((s, n) => s + n, 0);
+  return exp.map((v) => v / total);
+}
+let weights: ReturnType<typeof fit> | undefined;
 export function advise(text: string) {
-  const tokens = features(text.slice(0, 2048));
-  const scores = trained
-    .map(({ mode, count, n }) => {
-      const matched = tokens.filter((t) => count.has(t));
-      return { mode, score: matched.reduce((s, t) => s + Math.log(1 + count.get(t)! / n), 0) };
-    })
-    .sort((a, b) => b.score - a.score);
-  const confident = scores[0].score >= 0.25 && scores[0].score - scores[1].score >= 0.12;
+  const input = text.slice(0, 2048).normalize('NFKC').toLowerCase();
+  const dict = (weights ??= fit());
+  const x = signals(input).flatMap((f) => (dict.has(f) ? [dict.get(f)!] : []));
+  const p = probabilities(x);
+  const scores = modes.map((mode, i) => ({ mode, score: p[i] })).sort((a, b) => b.score - a.score);
+  const winner = scores[0];
+  // Literal prefixes are a user override, never an authorization to launch tools.
+  const prefix = /^\s*\[(单独|分工|独立|混合)\]/.exec(input);
+  const override = prefix
+    ? (
+        { 单独: 'single', 分工: 'collaborative', 独立: 'independent', 混合: 'hybrid' } as Record<
+          string,
+          Mode
+        >
+      )[prefix[1]]
+    : undefined;
+  const serial =
+    /(?:不(?:要|用|许|能|得|可|再)|不(?=并行|分工|协作|拆分)|禁止|无需|避免|(?<!分)别).{0,8}(?:并行|分工|拆分|协作|多助手|多代理)|只(?:用|需|让)?(?:一个|你)|独自完成|你自己完成|你独立完成|不要交给|按顺序|串行|\b(?:do not|don't|never|no) (?:use )?(?:parallel\w*|split|delegate)|\bwork alone\b/i.test(
+      input,
+    );
+  const uncertain =
+    !override &&
+    !serial &&
+    (x.length === 0 || winner.score < 0.47 || winner.score - scores[1].score < 0.14);
+  const mode = override ?? (serial || uncertain ? 'single' : winner.mode);
+  const source = override || serial ? 'user' : uncertain ? 'fallback' : 'model';
   const suggestion: Suggestion = {
-    mode: confident ? scores[0].mode : 'single',
+    mode,
     model: version,
-    reason: confident ? '本地分类器根据任务描述匹配执行方式' : '有效线索不足，默认顺序执行',
+    reason:
+      (source === 'user' ? '按指定方式。' : uncertain ? '判断依据不足。' : '') + descriptions[mode],
   };
-  return { suggestion, scores, uncertain: !confident };
+  return { suggestion, scores, uncertain, source };
+}
+export function decision(text: string) {
+  const { suggestion, source, uncertain } = advise(text);
+  return { ...suggestion, source, uncertain, dispatched: false };
 }
 export type Resource = {
   agent: string;

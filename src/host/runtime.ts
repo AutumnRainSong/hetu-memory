@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { assertValidAuth, type AuthContext } from '../auth/context.ts';
 import { SqliteStorageProvider } from '../storage/sqlite-provider.ts';
 import { runMigrations } from '../storage/migrate.ts';
@@ -33,9 +33,12 @@ export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed' |
     auth.ownerId !== env('OWNER') ||
     !auth.projectIds.includes(project) ||
     !grant.jti ||
+    grant.exp <= Date.now() / 1000 ||
     !Number.isSafeInteger(grant.exp)
   )
     throw Error('invalid binding');
+  if (!statSync(env('DB')).isFile() || !statSync(env('BLOBS')).isDirectory())
+    throw Error('INVALID_DB');
   const root = env('BLOBS'),
     store = new BlobStore(root),
     sp = new SqliteStorageProvider({ dbPath: env('DB'), blobRoot: root });

@@ -21,6 +21,8 @@ export interface LocalProjectSettings {
   agent: string;
   canWrite: boolean;
   canCreate: boolean;
+  advice?: boolean;
+  autoSave?: boolean;
 }
 
 export const defaultProjectSettings: Readonly<LocalProjectSettings> = Object.freeze({
@@ -48,6 +50,8 @@ function validateSettings(settings: LocalProjectSettings) {
       (id) => typeof id === 'string' && idPattern.test(id),
     ) ||
     settings.agent === dashboardIdentity ||
+    (settings.advice !== undefined && typeof settings.advice !== 'boolean') ||
+    (settings.autoSave !== undefined && typeof settings.autoSave !== 'boolean') ||
     typeof settings.canWrite !== 'boolean' ||
     typeof settings.canCreate !== 'boolean'
   ) {
@@ -108,11 +112,12 @@ export function openLocalProject(
 
   const blobRoot = join(root, 'blobs');
   mkdirSync(blobRoot, { recursive: true, mode: 0o700 });
+  const registering = !!initial || !!(enroll && client);
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('PRAGMA busy_timeout=5000');
     runMigrations(db);
-    db.exec('BEGIN IMMEDIATE');
+    db.exec(registering ? 'BEGIN IMMEDIATE' : 'BEGIN');
     try {
       for (const agent of [dashboardIdentity, settings.agent, ...(client ? [assistant] : [])]) {
         const register = initial || (enroll && client && agent === assistant);
@@ -152,6 +157,9 @@ export function openLocalProject(
     HETU_OWNER: settings.workspace,
     HETU_PROJECT: settings.project,
     HETU_PUBLIC_KEY: publicFile,
+    HETU_AGENT_BASE: settings.agent,
+    HETU_ADVICE: settings.advice === false || process.env.HETU_ADVICE === '0' ? '0' : '1',
+    HETU_AUTO_SAVE: settings.autoSave === false ? '0' : '1',
   };
   function grant(
     aud: 'hetu-dashboard' | 'hetu-stdio',
@@ -185,13 +193,20 @@ export function openLocalProject(
       'hetu-dashboard',
       dashboardIdentity,
       settings.canWrite ? ['memory:write'] : [],
-      settings.canCreate ? ['read', 'create'] : ['read'],
+      settings.canCreate ? ['read', 'create', ...(settings.canWrite ? ['local'] : [])] : ['read'],
     ),
   };
   const agentConfig = join(root, settings.agent + '.mcp.json');
   const agentEnv = {
     ...common,
-    HETU_GRANT: grant('hetu-stdio', assistant, settings.canWrite ? ['memory:write'] : []),
+    HETU_GRANT: grant(
+      'hetu-stdio',
+      assistant,
+      settings.canWrite ? ['memory:write'] : [],
+      client && settings.autoSave !== false && settings.canWrite && settings.canCreate
+        ? ['local']
+        : [],
+    ),
   };
   if (!client && !enroll) {
     writeJson(agentConfig, {
@@ -208,5 +223,5 @@ export function openLocalProject(
     });
     writeJson(join(root, 'dashboard.env.json'), dashboardEnv);
   }
-  return { dashboardEnv, agentConfig, agentEnv, root };
+  return { dashboardEnv, agentConfig, agentEnv, root, settings };
 }
