@@ -112,3 +112,29 @@ it('reserves the only specialist and backtracks when the first assignment exhaus
   expect(suggestion.assignments.map((a) => a.step.agent)).toEqual(['backup', 'specialist']);
   expect(suggestion.cost).toBe(2);
 });
+
+it('reviews ambiguous wording offline and respects direct instructions', () => {
+  for (const [text, mode] of [
+    ['为什么分工协作按钮是灰色的', 'single'],
+    ['先查看日志再给我结论', 'single'],
+    ['把这个函数拆成三段', 'single'],
+    ['你负责登录，另一个助手负责订单', 'collaborative'],
+    ['先统一接口契约，再分别实现前后端', 'collaborative'],
+    ['让几个助手针对同一任务各做一份并打分', 'independent'],
+    ['先选出数据库方案，再分工完成迁移', 'hybrid'],
+    ['Compare options then split implementation', 'hybrid'],
+  ]) {
+    const result = advise(text);
+    expect(result.reviewed, text).toBe(true);
+    expect(result.suggestion.model).toContain('mlp12/');
+    expect(result.suggestion.mode, text).toBe(mode);
+    expect(result.scores.reduce((sum, row) => sum + row.score, 0)).toBeCloseTo(1);
+  }
+  for (const text of ['[单独] 并行写代码', 'Do not work in parallel', '请单独完成并行任务']) {
+    expect(advise(text)).toMatchObject({
+      source: 'user',
+      reviewed: false,
+      suggestion: { mode: 'single' },
+    });
+  }
+});

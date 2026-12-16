@@ -52,7 +52,12 @@ async function call(name: string, args: Record<string, string>) {
     throw Error('invalid');
   if (name === 'advise') {
     if (process.env.HETU_ADVICE === '0') throw Error('denied');
-    return decision(args.text);
+    const result = decision(args.text);
+    log('advisor.predict', 'ok', {
+      actor: a.agentId,
+      code: result.model + '/' + result.source + '/' + result.mode,
+    });
+    return result;
   }
   if (name === 'introspect') return a;
   if (name === 'remember') {
@@ -126,7 +131,7 @@ try {
         reply({
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'hetu-memory', version: '1.0.1' },
+          serverInfo: { name: 'hetu-memory', version: '1.1.0' },
         });
       } else if (msg.method === 'ping') reply({});
       else if (!ready) throw Error('initialize first');

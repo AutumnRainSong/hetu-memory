@@ -24,6 +24,8 @@ for (const entry of [
   'package-lock.json',
   'README.md',
   'docs/SETUP.md',
+  'docs/ADVANCED.md',
+  'docs/ARCHITECTURE.md',
   'scripts/hetu.mjs',
   'scripts/demo.mjs',
   'scripts/connect.mjs',

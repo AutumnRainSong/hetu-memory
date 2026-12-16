@@ -86,7 +86,7 @@ function task(root,t){
   if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING')action('验收通过','accept');
   if(!['CANCELLED','COMPLETED'].includes(t.state))action('取消任务','cancel');
  }
- if(t.recommendation)add(d,'div','分类器 '+t.recommendation.model+' · 建议不会启动助手','sub');
+ if(t.recommendation)add(d,'div',(t.recommendation.reviewed?'已用神经网络复核 · ':t.recommendation.source==='user'?'按指定方式 · ':'本地初判 · ')+t.recommendation.model,'sub');
  add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }

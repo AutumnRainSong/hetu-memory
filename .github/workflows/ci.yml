@@ -40,7 +40,7 @@ jobs:
           R4_QA_STRICT: "1"
   bundle:
     if: >-
-      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.1')
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.1.0')
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -57,7 +57,9 @@ jobs:
         shell: bash
         run: |
           cd HeTu
-          runtime/node --experimental-transform-types --input-type=module -e "import {decision} from './src/coordination/advisor.ts';import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';import {join} from 'node:path';if(decision('[分工] 开发').mode!=='collaborative')throw Error('model');openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings)"
+          test -s docs/ADVANCED.md
+          test -s docs/ARCHITECTURE.md
+          runtime/node --experimental-transform-types --input-type=module -e "import {decision} from './src/coordination/advisor.ts';import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';import {join} from 'node:path';const result=decision('一人写单测，一人补文档');if(!result.reviewed||result.mode!=='collaborative')throw Error('model');openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings)"
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
       - if: runner.os == 'Linux'
@@ -70,7 +72,7 @@ jobs:
   publish:
     needs: [build-test, bundle]
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.0.1')
+      github.ref == 'refs/heads/main' && github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: v1.1.0')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,4 +87,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum HeTu-* > SHA256SUMS
-          gh release create v1.0.1 --target "$GITHUB_SHA" --title "河图记忆 v1.0.1" --notes "新增离线协作建议、任务改派与验收。修复旧连接继续访问和单条附件异常中断读取的问题。升级前请在旧版菜单 4 断开连接并备份数据。Windows 解压后双击 Start.cmd，Linux 运行 sh start.sh。选择 4 重新连接助手，选择 6 调整项目设置。" HeTu-* SHA256SUMS
+          gh release create v1.1.0 --target "$GITHUB_SHA" --title "河图记忆 v1.1.0" --notes "内置轻量神经网络，复核协作建议。修复长任务按卡片预览截断判断的问题。安装包新增进阶操作、架构与技术栈说明。升级前在旧版菜单 4 断开助手，退出并备份数据目录。解压后 Windows 双击 Start.cmd，Linux 运行 sh start.sh。打开原项目后用菜单 4 重新连接，菜单 6 可关闭建议。" HeTu-* SHA256SUMS

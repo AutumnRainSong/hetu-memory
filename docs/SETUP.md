@@ -2,6 +2,8 @@
 
 第一次用，启动后按回车。河图会在你的用户目录下创建 `.hetu/projects/my-project`，以后打开默认项目会继续使用这里的数据。Windows 可以在文件资源管理器地址栏输入 `%USERPROFILE%\.hetu\projects\my-project`。
 
+需要安排多人协作、恢复中断的会话或查询日志，参见[进阶操作](ADVANCED.md)。项目结构与运行依赖见[架构与技术栈](ARCHITECTURE.md)。
+
 ## 启动菜单
 
 | 选项 | 适合什么时候用 |
@@ -62,7 +64,11 @@
 
 ## 本地决策建议
 
-内置的是小型文本分类器。它按内置的中英文样例学习四种协作方式，无需下载模型，也不用项目内容训练。建议会出现在待开始的任务卡片上。对话中有明确判断时，也会给已连接的助手一条简短建议。仅使用 MCP 时，可让助手调用 `advise`。模型不掌握助手在线状态和实际算力。
+把「先定字段，再分别实现前后端」保存为记忆，点击「以此创建任务」。待开始的任务卡会显示「分工协作」。在「查看交接信息」里可以看到是否经过神经网络复核。
+
+河图先用本地分类器判断。出现分工、比较方案等线索，或初判明确建议多人处理时，再由随包提供的小型神经网络复核。例如「先备份再升级」只有先后顺序，通常一位助手即可。判断不明确时，河图建议先单独完成。
+
+模型无需联网、下载权重或安装 Python。对话中有明确结论时，河图也会把建议提供给已连接的助手。仅使用 MCP 时可让助手调用 `advise`。它只会返回协作建议，助手是否在线、实际交给谁由你确认。[查看模型的输入和限制](ARCHITECTURE.md#两级决策如何配合)
 
 | 想怎样做 | 在目标开头指定方式的例子 |
 | --- | --- |
@@ -71,11 +77,11 @@
 | 各自给方案再选 | `[独立] 分别提出退款设计，比较后选一个` |
 | 先选方案再分工 | `[混合] 先选缓存方案，再拆分实施` |
 
-不加前缀时由模型判断，线索不足时建议单独完成。前缀只指定建议方式，不会改变权限。打开菜单 **6**，选择数据目录，将第一项设为 `n` 可以关闭建议。第二项设为 `n` 可以停止自动保存回复和接手任务。手动保存和已有记忆的自动召回仍可用。完全停止共享请用 **4** 断开。修改后重启工作台和 MCP 客户端。
+不加前缀时由模型判断，线索不足时建议单独完成。前缀只指定建议方式，不会改变权限。打开菜单 **6**，选择数据目录，将第一项设为 `n` 可以关闭建议。第二项设为 `n` 可以停止自动保存回复和接手任务。手动保存和已有记忆的自动召回仍可用。停止自动共享请用 **4** 断开。另行导入的 MCP 也需在客户端移除。修改后重启工作台和 MCP 客户端。
 
-## 从 v1.0.0 升级
+## 升级河图
 
-先在旧版菜单 **4** 断开已连接的助手，退出旧工作台和助手，备份整个数据目录。将新版解压到固定位置，按原来的选项打开原数据目录。用 **4** 重新连接每个助手，重新导入 MCP 设置。新版需要本机连接记录，单独复制旧的客户端设置无法完成授权。请勿把河图数据目录放到共享代码目录内。已保存的旧记录不会因升级而清除。
+从 v1.0.0 或 v1.0.1 升级时，先在旧版菜单 **4** 断开已连接的助手，退出旧工作台和助手，备份整个数据目录。将新版解压到固定位置，按原来的选项打开原数据目录。用 **4** 重新连接每个助手，重新导入 MCP 设置。连接记录包含程序路径，移动程序后要重新连接。请勿把河图数据目录放到共享代码目录内。已保存的旧记录不会因升级而清除。
 
 ## 找不到记录时
 
@@ -103,7 +109,7 @@
 
 1. **准备包内容和传输密钥**。准备已检查的项目源码 ZIP，例如 `D:\handoff\source.zip`。如果要导出当前河图源码，可在 Git 工作目录执行 `node scripts/export-source.mjs D:\handoff\source.zip`。用 `npm.cmd run portable -- keygen D:\handoff\transfer.key` 生成传输密钥。包与密钥分开交给接收方。
 2. **从旧电脑交付**。从项目目录的 `dashboard.env.json` 取出 `HETU_DB`、`HETU_BLOBS`、`HETU_OWNER` 和 `HETU_PROJECT`，在发送终端用 `$env:HETU_DB = '完整数据库路径'` 的写法逐一设置。将 `HETU_TRANSFER_KEY` 指向密钥文件，`HETU_DEVICE` 填旧电脑标识，例如 `laptop-a`，`HETU_SOURCE_ZIP` 指向 ZIP，`HETU_SOURCE_HASH` 填 `sha256:` 加该 ZIP 的小写 SHA-256。PowerShell 可用 `'sha256:' + (Get-FileHash -LiteralPath $env:HETU_SOURCE_ZIP -Algorithm SHA256).Hash.ToLowerInvariant()` 得出。准备好停止旧库写入时，设置 `$env:HETU_HANDOFF = 'HANDOFF_READ_ONLY'` 并执行 `npm.cmd run portable -- handoff D:\handoff\project.pm`。这会将旧库设为只读。若提示 `HANDOFF_COMMITTED_USE_RECOVER`，保留原路径和临时文件，用 `npm.cmd run portable -- recover D:\handoff\project.pm` 完成输出。
-3. **在新电脑接收**。设置 `$env:HETU_OWNER = 'team-iqc'` 和 `$env:HETU_PROJECT = 'inspection-notes'`，两处换成旧项目的原值，`HETU_TRANSFER_KEY` 指向新电脑收到的密钥，`HETU_PACKAGE` 指向收到的 `project.pm`。用可信渠道取得发送回执，将其中的 `digest` 和 `origin` 填到 `HETU_PACKAGE_HASH` 和 `HETU_ORIGIN`。首次发送如无 `parent`，运行 `$env:HETU_PARENT = 'initial'`。之后按上次确认接收的包 ID 核对。执行 `npm.cmd run portable -- receive D:\hetu-data\inspection-copy`，目标目录须尚未存在。打开下方「为移交收到的数据库生成本机配置」，用新目录和原来的工作空间、项目标识生成连接文件。
+3. **在新电脑接收**。设置 `$env:HETU_OWNER = 'shop-team'` 和 `$env:HETU_PROJECT = 'shop'`，两处换成旧项目的原值，`HETU_TRANSFER_KEY` 指向新电脑收到的密钥，`HETU_PACKAGE` 指向收到的 `project.pm`。用可信渠道取得发送回执，将其中的 `digest` 和 `origin` 填到 `HETU_PACKAGE_HASH` 和 `HETU_ORIGIN`。首次发送如无 `parent`，运行 `$env:HETU_PARENT = 'initial'`。之后按上次确认接收的包 ID 核对。执行 `npm.cmd run portable -- receive D:\hetu-data\shop-copy`，目标目录须尚未存在。打开下方「为移交收到的数据库生成本机配置」，用新目录和原来的工作空间、项目标识生成连接文件。
 
 共享项目包不含助手私有笔记和旧连接授权。旧包可能仍含后来删除的资料。换设备前应核对已知副本并处置旧包，河图无法自动删除别处的文件。如果项目曾删除过记录，导入前将 `HETU_FLOOR_PACKAGE` 指向已确认的最新完整包，例如 `D:\handoff\latest.pm`，并将 `HETU_FLOOR_HASH` 设为那份包回执中的 `digest`。河图会拒绝缺少该包已知删除记录的导入。仍有其他设备的删除记录没汇总时，先不要导入。
 
@@ -118,9 +124,9 @@
 接收工具会在新目录生成 `memory.sqlite` 和 `blobs`。在河图源码目录打开 PowerShell，把以下四个值换成新设备上的目录、原项目的两个标识以及新助手的标识。
 
 ```powershell
-$env:HETU_SETUP_DIR = 'D:\hetu-data\inspection-copy'
-$env:HETU_SETUP_OWNER = 'team-iqc'
-$env:HETU_SETUP_PROJECT = 'inspection-notes'
+$env:HETU_SETUP_DIR = 'D:\hetu-data\shop-copy'
+$env:HETU_SETUP_OWNER = 'shop-team'
+$env:HETU_SETUP_PROJECT = 'shop'
 $env:HETU_SETUP_AGENT = 'agent-review'
 ```
 
@@ -198,6 +204,6 @@ for (const [name, data] of [['dashboard.env.json', dashboard], [agent + '.mcp.js
 '@ | node --input-type=commonjs
 ```
 
-启动看板时传入生成的文件路径，例如 `npm.cmd run hetu -- "D:\hetu-data\inspection-copy\dashboard.env.json"`。按上面的连接步骤导入生成的助手配置。
+启动看板时传入生成的文件路径，例如 `npm.cmd run hetu -- "D:\hetu-data\shop-copy\dashboard.env.json"`。按上面的连接步骤导入生成的助手配置。
 
 </details>

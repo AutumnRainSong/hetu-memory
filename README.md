@@ -4,16 +4,18 @@
 
 你也可以只用浏览器记笔记、查资料和建待办。打开工作台无需注册账号，也不用提供模型密钥。
 
+[安装与设置](docs/SETUP.md) · [进阶操作](docs/ADVANCED.md) · [架构与技术栈](docs/ARCHITECTURE.md)
+
 ## 快速开始
 
 从 [GitHub Releases](https://github.com/AutumnRainSong/hetu-memory/releases/latest) 下载与你的电脑对应的文件，完整解压到一个固定位置。
 
 | 系统 | 下载文件 | 如何启动 |
 | --- | --- | --- |
-| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.1/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.0.1/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
+| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
 
-从 v1.0.0 升级时，请先[断开旧版助手连接并备份](docs/SETUP.md#从-v100-升级)。
+从 v1.0.x 升级时，请先[断开旧版助手连接并备份](docs/SETUP.md#升级河图)。
 
 第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
 
@@ -25,21 +27,23 @@
 
 开启后，河图会摘录助手的回复。新会话会收到最近的项目记录，提问时还能按关键词补充相关内容。**同一数据目录下的记录会共享给接入的助手**。不同项目请分别建库，敏感对话请关闭自动接续。[设置、隐私与故障排查](docs/SETUP.md)
 
+## 河图如何工作
+
+例如「先确认字段，再分别实现前后端」，河图会建议分工。你可以把两项工作分别建卡，交给不同助手。改派时，新助手会收到原始目标和最近一次保存的进度。最终由你核对结果并验收。[查看交接实例](docs/ADVANCED.md)
+
 ```mermaid
 flowchart TD
   A["Claude Code / Codex"] -->|回复摘录| H["河图"]
   H -->|最近进度和相关记录| A
   B["浏览器工作台"] <-->|保存、搜索、建待办| H
-  H <-->|任务描述与建议| M["本地决策小模型"]
+  H <-->|任务描述与建议| M["本地初判与神经网络复核"]
   H --> C["本机项目库"]
   C --> D["项目记忆和附件"]
   C --> E["任务与交接记录"]
   H --> F["本机运行日志"]
 ```
 
-看板上的本地小模型会建议单独完成、分工、独立选优或先选优再分工。你决定交给谁，助手接手后会更新进度，最后由你验收。[查看一个完整的交接例子](docs/SETUP.md#让两个助手接着做同一件事)
-
-换电脑需要手动移交项目，两台电脑不会自动同步。
+河图用 TypeScript 编写，运行在 Node.js 上，项目记录保存在本机 SQLite 和正文文件中。内置分类器先读任务描述，遇到协作线索时由小型神经网络复核。两级判断都在本机完成。可在启动菜单选 **6** 关闭建议。换电脑时需要手动移交项目。[了解数据流与模型](docs/ARCHITECTURE.md)
 
 ## 从源码启动
 

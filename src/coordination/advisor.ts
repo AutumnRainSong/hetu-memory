@@ -1,3 +1,5 @@
+import { intentFeatures } from './intent.ts';
+import { review } from './reviewer.ts';
 import { randomUUID } from 'node:crypto';
 import { features } from '../host/offline.ts';
 import { sha256 } from '../storage/blob-store.ts';
@@ -153,11 +155,6 @@ function probabilities(x: Float64Array[]) {
 let weights: ReturnType<typeof fit> | undefined;
 export function advise(text: string) {
   const input = text.slice(0, 2048).normalize('NFKC').toLowerCase();
-  const dict = (weights ??= fit());
-  const x = signals(input).flatMap((f) => (dict.has(f) ? [dict.get(f)!] : []));
-  const p = probabilities(x);
-  const scores = modes.map((mode, i) => ({ mode, score: p[i] })).sort((a, b) => b.score - a.score);
-  const winner = scores[0];
   // Literal prefixes are a user override, never an authorization to launch tools.
   const prefix = /^\s*\[(单独|分工|独立|混合)\]/.exec(input);
   const override = prefix
@@ -169,26 +166,64 @@ export function advise(text: string) {
       )[prefix[1]]
     : undefined;
   const serial =
-    /(?:不(?:要|用|许|能|得|可|再)|不(?=并行|分工|协作|拆分)|禁止|无需|避免|(?<!分)别).{0,8}(?:并行|分工|拆分|协作|多助手|多代理)|只(?:用|需|让)?(?:一个|你)|独自完成|你自己完成|你独立完成|不要交给|按顺序|串行|\b(?:do not|don't|never|no) (?:use )?(?:parallel\w*|split|delegate)|\bwork alone\b/i.test(
+    /(?:不(?:要|用|许|能|得|可|再)|不(?=并行|分工|协作|拆分)|禁止|无需|避免|(?<!分)别).{0,8}(?:并行|分工|拆分|协作|多助手|多代理)|只(?:用|需|让|要)?(?:一个|你)|让一个人做|单独(?:完成|执行|处理|做|开发|检查|负责|排查|修改)|由你一人|独自完成|你自己完成|你独立完成|不要(?:交给|让其他|让别人)|独自处理|不要多人|别让其他|按顺序|串行|\b(?:do not|don't|never|no) (?:use |work in |run in )?(?:parallel\w*|split|delegate)|\bwork alone\b/i.test(
       input,
     );
-  const uncertain =
-    !override &&
-    !serial &&
-    (x.length === 0 || winner.score < 0.47 || winner.score - scores[1].score < 0.14);
-  const mode = override ?? (serial || uncertain ? 'single' : winner.mode);
-  const source = override || serial ? 'user' : uncertain ? 'fallback' : 'model';
-  const suggestion: Suggestion = {
-    mode,
-    model: version,
-    reason:
-      (source === 'user' ? '按指定方式。' : uncertain ? '判断依据不足。' : '') + descriptions[mode],
-  };
-  return { suggestion, scores, uncertain, source };
+  if (override || serial) {
+    const mode = override ?? 'single';
+    return {
+      suggestion: { mode, model: 'explicit', reason: '按指定方式。' + descriptions[mode] },
+      scores: modes
+        .map((m) => ({ mode: m, score: Number(m === mode) }))
+        .sort((a, b) => b.score - a.score),
+      source: 'user',
+      uncertain: false,
+      reviewed: false,
+    };
+  }
+  const dict = (weights ??= fit());
+  const x = signals(input).flatMap((f) => (dict.has(f) ? [dict.get(f)!] : []));
+  const p = probabilities(x);
+  const scores = modes.map((mode, i) => ({ mode, score: p[i] })).sort((a, b) => b.score - a.score);
+  const winner = scores[0];
+  const weak = !x.length || winner.score < 0.47 || winner.score - scores[1].score < 0.14;
+  const cues = intentFeatures(input);
+  const teamwork =
+    cues.divide ||
+    cues.concurrent ||
+    cues.teams ||
+    cues.roles ||
+    cues.separate ||
+    cues.parts ||
+    cues.propose ||
+    cues.alternatives ||
+    cues.compare ||
+    cues.assignment ||
+    cues.select ||
+    cues.vote ||
+    cues.competition ||
+    cues.afterChoice;
+  const needsReview = !!teamwork || (winner.mode !== 'single' && !weak);
+  const second = needsReview ? review(cues) : null;
+  const ranking = second?.scores ?? scores;
+  const best = ranking[0];
+  // Avoid using a narrow win to create extra work, especially on model disagreement.
+  const uncertain = second
+    ? best.score < (best.mode === winner.mode ? 0.55 : 0.65) ||
+      best.score - ranking[1].score < 0.2 ||
+      (!teamwork && best.mode !== 'single')
+    : weak || needsReview;
+  const mode = uncertain ? 'single' : best.mode;
+  const source = uncertain ? 'fallback' : 'model';
+  const model = needsReview ? version + '+' + (second?.id ?? 'unavailable') : version;
+  const explanation =
+    needsReview && !second ? '复核模型不可用。' : uncertain ? '判断依据不足。' : '';
+  const suggestion: Suggestion = { mode, model, reason: explanation + descriptions[mode] };
+  return { suggestion, scores: ranking, uncertain, source, reviewed: !!second };
 }
 export function decision(text: string) {
-  const { suggestion, source, uncertain } = advise(text);
-  return { ...suggestion, source, uncertain, dispatched: false };
+  const { suggestion, source, uncertain, reviewed } = advise(text);
+  return { ...suggestion, source, uncertain, reviewed, dispatched: false };
 }
 export type Resource = {
   agent: string;

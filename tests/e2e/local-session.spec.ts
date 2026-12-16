@@ -79,14 +79,18 @@ it('local user assigns, hands off, verifies the result and disconnects without l
       };
     connect('codex');
     connect('claude');
-    const note = (await (await call('remember', { text: '[分工] 订单导出和退款接口' })).json()) as {
+    const note = (await (
+      await call('remember', {
+        text: '订单导出和退款接口。' + '说明'.repeat(160) + '一人写前端，一人写后端',
+      })
+    ).json()) as {
       id: string;
     };
     expect((await call('create', { goal: note.id, request: randomUUID() })).ok).toBe(true);
     const start = await get();
     expect(start.agents).toHaveLength(2);
     const first = start.tasks[0];
-    expect(first.recommendation.mode).toBe('collaborative');
+    expect(first.recommendation).toMatchObject({ mode: 'collaborative', reviewed: true });
     const id = first.id;
     const assign = (revision: number, agent: string) =>
       call('task', { action: 'assign', id, revision, agent });

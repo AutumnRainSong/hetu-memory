@@ -63,7 +63,11 @@ function connected() {
         .get(owner, project, agent),
     );
 }
-async function preview(id: string, limit: number) {
+async function preview(
+  id: string,
+  limit: number,
+  recommendations?: Map<string, ReturnType<typeof decision>>,
+) {
   const revisionId = asRevisionId(id);
   const n = await sp.get({ kind: 'revision', revisionId }, principal().authContext);
   if (
@@ -92,8 +96,10 @@ async function preview(id: string, limit: number) {
       state: n.content_state,
       damaged: true,
     };
+  const text = bytes.toString('utf8');
+  recommendations?.set(id, decision(text));
   return {
-    text: bytes.toString('utf8').slice(0, limit),
+    text: text.slice(0, limit),
     state: n.content_state,
     agent: n.provenance.agent_id,
   };
@@ -113,12 +119,25 @@ async function dashboard(query: string, offset: number) {
     ]),
   ];
   const cards = new Map<string, Awaited<ReturnType<typeof preview>>>();
+  const recommendations = new Map<string, ReturnType<typeof decision>>();
+  const goals = new Set(
+    items
+      .filter((t) => !t.mode && t.state === 'READY' && process.env.HETU_ADVICE !== '0')
+      .map((t) => t.goal),
+  );
   const checkpoints = new Set(items.map((t) => t.checkpoint));
   // Keep filesystem pressure bounded even when the user has many attachments.
   for (let offset = 0; offset < refs.length; offset += 4) {
     await Promise.all(
       refs.slice(offset, offset + 4).map(async (ref) => {
-        cards.set(ref, await preview(ref, checkpoints.has(ref) ? 1800 : 320));
+        cards.set(
+          ref,
+          await preview(
+            ref,
+            checkpoints.has(ref) ? 1800 : 320,
+            goals.has(ref) ? recommendations : undefined,
+          ),
+        );
       }),
     );
   }
@@ -128,13 +147,7 @@ async function dashboard(query: string, offset: number) {
     card: cards.get(t.goal),
     progress: t.checkpoint ? cards.get(t.checkpoint) : undefined,
     local: enableLocal && board.isLocal(t.id),
-    recommendation:
-      !cards.get(t.goal)?.damaged &&
-      !t.mode &&
-      t.state === 'READY' &&
-      process.env.HETU_ADVICE !== '0'
-        ? decision(cards.get(t.goal)!.text)
-        : null,
+    recommendation: !t.mode && t.state === 'READY' ? (recommendations.get(t.goal) ?? null) : null,
   }));
   const memories = hits.map((h) => ({ id: h.revision_id, card: cards.get(h.revision_id) }));
   for (const [ref, card] of cards) {
