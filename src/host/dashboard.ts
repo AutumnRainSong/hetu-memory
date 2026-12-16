@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { activeConnection, unavailable } from './guard.ts';
-import { decision } from '../coordination/advisor.ts';
+import { localDecision } from '../coordination/semantic.ts';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { TaskBoard, type TaskGrant } from '../coordination/tasks.ts';
@@ -66,7 +66,7 @@ function connected() {
 async function preview(
   id: string,
   limit: number,
-  recommendations?: Map<string, ReturnType<typeof decision>>,
+  recommendations?: Map<string, Awaited<ReturnType<typeof localDecision>>>,
 ) {
   const revisionId = asRevisionId(id);
   const n = await sp.get({ kind: 'revision', revisionId }, principal().authContext);
@@ -97,7 +97,7 @@ async function preview(
       damaged: true,
     };
   const text = bytes.toString('utf8');
-  recommendations?.set(id, decision(text));
+  recommendations?.set(id, await localDecision(text));
   return {
     text: text.slice(0, limit),
     state: n.content_state,
@@ -119,7 +119,7 @@ async function dashboard(query: string, offset: number) {
     ]),
   ];
   const cards = new Map<string, Awaited<ReturnType<typeof preview>>>();
-  const recommendations = new Map<string, ReturnType<typeof decision>>();
+  const recommendations = new Map<string, Awaited<ReturnType<typeof localDecision>>>();
   const goals = new Set(
     items
       .filter((t) => !t.mode && t.state === 'READY' && process.env.HETU_ADVICE !== '0')

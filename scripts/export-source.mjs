@@ -11,6 +11,7 @@ function git(...args) {
 const ref = git('rev-parse', '--verify', 'HEAD^{commit}').toString().trim();
 const roots = new Set([
   '.gitignore',
+  '.gitattributes',
   '.prettierrc',
   'README.md',
   'docs/SETUP.md',
@@ -19,6 +20,13 @@ const roots = new Set([
   'Start.cmd',
   'start.sh',
   'scripts/train-advisor.py',
+  'scripts/train-bge.py',
+  'models/bge/assets.json',
+  'models/bge/head.json',
+  'models/bge/BGE-LICENSE.txt',
+  'models/bge/package.json',
+  'models/bge/package-lock.json',
+  'models/bge/inference.mjs',
   'package.json',
   'package-lock.json',
   'tsconfig.json',

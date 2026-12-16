@@ -52,6 +52,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - run: npm run model:install
+      - run: npm audit --prefix models/bge --audit-level=high --registry=https://registry.npmjs.org/
       - run: npm run bundle
       - name: Check packaged runtime and dependencies
         shell: bash
@@ -59,7 +61,20 @@ jobs:
           cd HeTu
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
-          runtime/node --experimental-transform-types --input-type=module -e "import {decision} from './src/coordination/advisor.ts';import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';import {join} from 'node:path';const result=decision('一人写单测，一人补文档');if(!result.reviewed||result.mode!=='collaborative')throw Error('model');openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings)"
+          runtime/node --experimental-transform-types --input-type=module <<'NODE'
+          import {localDecision} from './src/coordination/semantic.ts';
+          import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';
+          import {join} from 'node:path';
+          import assert from 'node:assert/strict';
+          const task = '实现文件分片并行上传';
+          const result = await localDecision(task);
+          assert.equal(result.semantic, 'adjusted');
+          assert.equal(result.mode, 'single');
+          assert.equal((await localDecision('[分工] ' + task)).mode, 'collaborative');
+          process.env.HETU_SEMANTIC = '0';
+          assert.equal((await localDecision(task)).semantic, undefined);
+          openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings);
+          NODE
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
       - if: runner.os == 'Linux'
@@ -87,4 +102,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum HeTu-* > SHA256SUMS
-          gh release create v1.1.0 --target "$GITHUB_SHA" --title "河图记忆 v1.1.0" --notes "内置轻量神经网络，复核协作建议。修复长任务按卡片预览截断判断的问题。安装包新增进阶操作、架构与技术栈说明。升级前在旧版菜单 4 断开助手，退出并备份数据目录。解压后 Windows 双击 Start.cmd，Linux 运行 sh start.sh。打开原项目后用菜单 4 重新连接，菜单 6 可关闭建议。" HeTu-* SHA256SUMS
+          gh release upload v1.1.0 HeTu-* SHA256SUMS --clobber
+          gh release edit v1.1.0 --notes "本次同版本更新在 Windows 和 Linux 安装包内置 BGE 中文语义复核。菜单 6 可切换轻量模式。请在旧版菜单 4 断开助手，退出并备份数据目录，再完整解压新版并重连。Windows 双击 Start.cmd，Linux 运行 sh start.sh。
+
+          本次构建源码 https://github.com/$GH_REPO/tree/$GITHUB_SHA
+          页面自动生成的 Source code 对应最初的 v1.1.0 标签。需要新版源码请使用上方构建链接。"

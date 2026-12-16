@@ -22,6 +22,7 @@
     "dashboard": "node --experimental-transform-types src/host/dashboard.ts",
     "portable": "node --experimental-transform-types src/host/portable.ts",
     "worker": "node --experimental-transform-types src/host/worker.ts",
+    "model:install": "node scripts/install-model.mjs",
     "bundle": "node scripts/package.mjs"
   },
   "devDependencies": {

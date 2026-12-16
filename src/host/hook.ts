@@ -1,4 +1,4 @@
-import { decision } from '../coordination/advisor.ts';
+import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
 import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -141,11 +141,12 @@ async function handle() {
     const query = prompt.slice(0, 512);
     const parts: string[] = [];
     if (asking && process.env.HETU_ADVICE !== '0') {
-      const result = decision(prompt);
+      const result = await localDecision(prompt);
+      if (!activeConnection(binding)) throw Error('NOT_CONNECTED');
       log('advisor.predict', 'ok', {
         trace,
         actor,
-        code: result.model + '/' + result.source + '/' + result.mode,
+        code: [result.model, result.source, result.mode, result.semantic].filter(Boolean).join('/'),
       });
       if (!result.uncertain)
         parts.push(

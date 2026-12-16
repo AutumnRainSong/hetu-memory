@@ -1,4 +1,4 @@
-import { decision } from '../coordination/advisor.ts';
+import { localDecision } from '../coordination/semantic.ts';
 import { recall } from './recall.ts';
 import { lifecycle, log, reason } from './log.ts';
 import { randomUUID } from 'node:crypto';
@@ -52,10 +52,11 @@ async function call(name: string, args: Record<string, string>) {
     throw Error('invalid');
   if (name === 'advise') {
     if (process.env.HETU_ADVICE === '0') throw Error('denied');
-    const result = decision(args.text);
+    const result = await localDecision(args.text);
+    principal();
     log('advisor.predict', 'ok', {
       actor: a.agentId,
-      code: result.model + '/' + result.source + '/' + result.mode,
+      code: [result.model, result.source, result.mode, result.semantic].filter(Boolean).join('/'),
     });
     return result;
   }

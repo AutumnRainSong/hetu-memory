@@ -47,7 +47,11 @@ function readDashboardConfig(file) {
   if (missing.length) {
     throw Error('Missing dashboard settings: ' + missing.join(', '));
   }
-  return Object.fromEntries(dashboardKeys.map((key) => [key, config[key]]));
+  const values = Object.fromEntries(dashboardKeys.map((key) => [key, config[key]]));
+  for (const key of ['HETU_ADVICE', 'HETU_AUTO_SAVE', 'HETU_SEMANTIC']) {
+    if (config[key] === '0' || config[key] === '1') values[key] = config[key];
+  }
+  return values;
 }
 
 async function startDashboard(env) {
@@ -142,7 +146,14 @@ async function chooseProject() {
         settings.autoSave !== false,
       );
       if (autoSave === null) return null;
-      writeJson(join(root, 'project.json'), { ...settings, advice, autoSave });
+      const semantic = advice
+        ? await askPermission(
+            '使用本机 BGE 复核（首次稍慢，选 n 只用轻量模型）',
+            settings.semantic !== false,
+          )
+        : settings.semantic;
+      if (semantic === null) return null;
+      writeJson(join(root, 'project.json'), { ...settings, advice, autoSave, semantic });
       log('project.settings', 'ok', {}, join(root, 'memory.sqlite'));
       console.log('已保存。请重启工作台并重新连接 MCP 工具。助手的下一次事件会使用新设置。');
       return null;

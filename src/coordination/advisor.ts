@@ -100,7 +100,7 @@ const labels: Record<Mode, string[]> = {
   ],
 };
 const modes = Object.keys(labels) as Mode[];
-const descriptions: Record<Mode, string> = {
+export const descriptions: Record<Mode, string> = {
   single: '由一个助手继续，避免重复工作。',
   collaborative: '拆成互不覆盖的子任务，分别交给不同助手，最后合并。',
   independent: '让不同助手独立提出候选方案，按同一标准比较后只采纳一份。',

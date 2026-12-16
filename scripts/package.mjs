@@ -1,10 +1,27 @@
-import { copyFileSync, cpSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, copyFileSync, cpSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+// Only copy runtime files for the target platform. Exclude dependency installers.
+const bge = 'models/bge';
 const win = process.platform === 'win32';
 const out = 'HeTu';
 mkdirSync(out);
 mkdirSync(join(out, 'runtime'));
+const files = JSON.parse(readFileSync(join(bge, 'assets.json'), 'utf8'));
+for (const name of [
+  ...Object.keys(files),
+  'assets.json',
+  'inference.mjs',
+  'BGE-LICENSE.txt',
+  'node_modules/@huggingface/tokenizers',
+  'node_modules/onnxruntime-common/package.json',
+  'node_modules/onnxruntime-common/dist',
+  'node_modules/onnxruntime-node/package.json',
+  'node_modules/onnxruntime-node/dist',
+  'node_modules/onnxruntime-node/bin/napi-v6/' + process.platform + '/' + process.arch,
+]) {
+  cpSync(join(bge, name), join(out, bge, name), { recursive: true });
+}
 const exe = join(out, 'runtime', win ? 'node.exe' : 'node');
 copyFileSync(process.execPath, exe);
 const license = join(dirname(process.execPath), win ? '.' : '..', 'LICENSE');

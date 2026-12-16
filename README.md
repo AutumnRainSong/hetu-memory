@@ -15,7 +15,7 @@
 | Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
 | Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
 
-从 v1.0.x 升级时，请先[断开旧版助手连接并备份](docs/SETUP.md#升级河图)。
+已经用过 v1.1.0？本次沿用版本号。新版安装包包含 `models/bge/model.onnx`。更换程序前请先[断开旧版助手连接并备份](docs/SETUP.md#升级河图)。
 
 第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
 
@@ -43,15 +43,17 @@ flowchart TD
   H --> F["本机运行日志"]
 ```
 
-河图用 TypeScript 编写，运行在 Node.js 上，项目记录保存在本机 SQLite 和正文文件中。内置分类器先读任务描述，遇到协作线索时由小型神经网络复核。两级判断都在本机完成。可在启动菜单选 **6** 关闭建议。换电脑时需要手动移交项目。[了解数据流与模型](docs/ARCHITECTURE.md)
+河图用 TypeScript 编写，运行在 Node.js 上，项目记录保存在本机 SQLite 和正文文件中。内置分类器先读任务描述，遇到协作线索时用小型神经网络复核。安装包内置 BGE 中文语义模型，帮助区分「实现并行上传」和「让两个人分工开发」。所有判断都在本机完成。启动菜单 **6** 可切换轻量模式。换电脑时需要手动移交项目。[了解数据流与模型](docs/ARCHITECTURE.md)
 
 ## 从源码启动
 
-安装 Node.js 24 LTS，在含有 `package.json` 的目录执行以下两条命令。以后启动只需第二条。
+安装 Node.js 24 LTS，在源码根目录执行以下命令即可使用轻量模式。以后启动只需第二条。
 
 ```sh
 npm install
 npm run hetu
 ```
+
+如需安装包里的 BGE 语义复核，从 [main 分支](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/main.zip) 获取源码，在根目录另运行一次 `npm run model:install`，然后重启。安装时联网下载，日常使用离线运行。
 
 Windows PowerShell 若拦截脚本，可用 `npm.cmd install` 和 `npm.cmd run hetu`。开发者可查阅[协作设计](https://github.com/AutumnRainSong/hetu-memory/tree/main/docs/architecture/multi-agent)。

@@ -35,3 +35,9 @@ AgentMemory/
 *.mcp.json
 dashboard.env.json
 logs/hetu-*.jsonl
+
+# Verified offline decision assets from npm run model:install
+/models/bge/model.onnx
+/models/bge/tokenizer*.json
+/models/bge/ORT-NOTICES.txt
+/models/bge/ORT-LICENSE.txt

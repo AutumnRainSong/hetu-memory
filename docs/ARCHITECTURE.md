@@ -60,11 +60,11 @@ stateDiagram-v2
 | 身份与授权 | Node Crypto、Ed25519、SQLite 成员表 | 核对签名、用途、项目、有效期、成员状态和撤销记录 |
 | 持久化 | Node 内置 SQLite、WAL、文件系统、SHA-256 | 保存修订、任务与引用，校验正文完整性 |
 | 检索 | 中英文分词、倒排索引、BM25 排序 | 支持关键词查找，空查询按最近写入排序 |
-| 决策 | 线性 Softmax 分类器、小型多层感知机（MLP） | 推理使用本机 CPU，权重随安装包分发 |
+| 决策 | Softmax、MLP、BGE-small-zh-v1.5、线性支持向量机和 ONNX Runtime | 推理使用本机 CPU，权重随安装包分发 |
 | 数据校验 | JSON Schema、Ajv、ajv-formats | 校验洛书交换格式，再核对引用等语义约束 |
 | 工程验证 | TypeScript、ESLint、Vitest、GitHub Actions | Windows 和 Linux 分别检查源码与安装包 |
 
-## 两级决策如何配合
+## 协作决策如何配合
 
 模型针对“任务适合怎样组织”做四选一。输出分别为单独完成、分工协作、独立选优、先选优再分工。看板待开始的任务、助手提问和 MCP 的 `advise` 共用同一个入口。
 
@@ -79,9 +79,12 @@ flowchart TD
   MLP --> Known{"复核可用且结论明确？"}
   Known -->|是| Mode["采用复核建议"]
   Known -->|否| Solo
-  Mode --> Result["返回建议和模型标识"]
+  Mode --> Gate{"需要语义复核？"}
+  Gate -->|否| Result["返回建议和模型标识"]
+  Gate -->|是| BGE["BGE 向量与四分类判断"]
+  BGE -->|证据充分时调整，否则沿用| Result
   User --> Result
-  Solo --> Result
+  Solo --> Gate
 ```
 
 - **明确指令**。开头的 `[单独]`、`[分工]`、`[独立]`、`[混合]` 直接指定结果。部分明确的禁止并行用语也会优先处理。希望固定方式时，使用前缀最可靠。
@@ -91,6 +94,18 @@ flowchart TD
 - **边界**。决策只根据输入文本。它看不到助手是否在线、文件是否冲突或两项工作能否同时合并。“把文本拆成几句”可能误触发分工，含蓄的选优要求也可能被漏掉。看板由使用者分配，每张卡同时只有一位负责人。
 
 在看板展开「查看交接信息」可以看到判断路径。MCP 返回的 `reviewed` 表示实际完成复核，`source` 区分用户指定、模型判断和保守回退。助手会话和 MCP 的 `advisor.predict` 日志记录模型标识、判断来源和结果，不记录原始提问。工作台刷新时直接显示建议，避免逐卡重复写日志。
+
+### 为什么增加 BGE
+
+轻量模型能识别「分工」等表述，遇到「实现并行上传」时容易把功能描述当作分工要求。发布包为这类短任务增加 [BAAI/bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5) 的 [8 位 ONNX 量化版](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/75c43b069aac4d136ba6bc1122f995fedcfd2781)。BGE 将文本编码为 512 维向量。对首个词元的向量做单位化后，由河图的线性支持向量机在四种方式之间选择。该分类器用 262 条中英文示例训练，运行时不会用项目记录训练。
+
+工作台、会话事件和 MCP 通过 `src/coordination/semantic.ts` 调用同一策略。调度库原有的同步函数继续使用轻量模型。用户指定的方式、已有明确角色分配的任务和普通短问答会跳过语义复核。只有经过 MLP 复核且满足条件的文本才进入 BGE，输入限制为 512 个 UTF-16 代码单元和 128 个词元，超出时沿用轻量判断。
+
+BGE 分类首选与次选相差不到 0.5 时沿用轻量建议。差距足够大时，可以把误判为多人任务的目标调回单独完成。调整为先选优再分工还需已有多人建议与先后顺序线索。单人改为独立选优时需同时有候选或评分线索，分差至少为 1。分差是分类器的决策值，不能解释为正确率。
+
+每个进程按需启动一个 CPU 工作线程，按输入摘要缓存至多 256 个结果，同时等待的请求上限为 16。加载或执行超过 2 秒时停止该线程，本进程后续沿用轻量判断。MCP 的 `semantic` 字段和助手日志中的 `checked` 表示经过复核，`adjusted` 表示建议有调整，`missing` 或 `skipped` 表示沿用轻量结果。无此字段时未进入语义复核路径。
+
+模型来自 MIT 许可的 BGE，分词使用 Hugging Face Tokenizers，推理使用 ONNX Runtime CPU。下载地址与 SHA-256 固定在 `models/bge/assets.json`，许可和第三方声明随安装包提供。运行时只读取本地资源。源码安装使用 `npm run model:install`，需能访问 npm、Hugging Face 与 GitHub。
 
 ## 数据写到哪里
 
@@ -114,7 +129,7 @@ flowchart TD
 | --- | --- |
 | 启动、建库和连接 | `scripts/hetu.mjs`、`scripts/connect.mjs`、`src/host/local-project.ts` |
 | 工作台和助手 | `src/host/dashboard.ts`、`view.ts`、`hook.ts`、`stdio.ts`、`runtime.ts` |
-| 决策与复核 | `src/coordination/advisor.ts`、`intent.ts`、`reviewer.ts` |
+| 决策与复核 | `src/coordination/advisor.ts`、`intent.ts`、`reviewer.ts`、`semantic.ts`、`models/bge/inference.mjs` |
 | 任务、调度和选优 | `src/coordination/tasks.ts`、`planner.ts`、`election.ts`、`adapter.ts` |
 | 写入、版本与清理 | `src/storage/sqlite-provider.ts`、`persist.ts`、`blob-store.ts`、`blob-lifecycle.ts` |
 | 查找和向量融合 | `src/host/recall.ts`、`embedding.ts`、`src/storage/fusion.ts`、`hnsw.ts` |
@@ -124,10 +139,17 @@ flowchart TD
 
 ### 复现版本对比
 
-在源码根目录执行 `node --experimental-transform-types scripts/verify-advisor.mjs`。要对比旧版，在旧版的源码目录中执行同一命令，把脚本路径换成新版脚本的绝对路径。脚本从当前工作目录加载决策模块，逐项打印不一致的判断。
+在源码根目录安装 BGE 后执行 `node --experimental-transform-types scripts/verify-advisor.mjs`。在 PowerShell 中可先执行 `$env:HETU_SEMANTIC = '0'` 再运行同一脚本，对照轻量模式。结束后用 `Remove-Item Env:HETU_SEMANTIC` 清除临时设置。
 
-模型定稿后，用这组额外编写的 40 条中英文问题做对照，每类 10 条。v1.0.1 有 24 条符合预设分类，v1.1.0 有 36 条。其中单人任务误判成多人任务的数量从 5 条降到 1 条。这组样例只反映上述场景，真实项目的表达和任务分布会影响结果。
+| 人工编写的中英文样例 | 轻量模式符合预期 | 加入 BGE 后符合预期 | 单人任务误建议多人 |
+| --- | --- | --- | --- |
+| 原有 40 题 | 36 | 38 | 1 次降至 0 次 |
+| 策略定稿后另写的 54 题 | 33 | 42 | 12 次降至 3 次 |
+
+这里比较的是任务组织建议。样例没有覆盖真实项目的全部表达，特别是隐含的选优、复杂的先后依赖，仍可能判错。第二组在一次 Linux CPU 运行中有 33 条进入 BGE。首次加载和复核约 0.54 秒，后续 32 条复核的第 95 百分位约 5.5 毫秒，进程驻留内存约 213 MB。短生命周期的助手事件可能重复支付加载成本。
 
 ### 修改模型的开发者
 
-在源码根目录运行 `npm install` 和 `npm run verify`。需要重训复核模型时，使用装有 scikit-learn 1.8.0 的 Python 环境执行 `python scripts/train-advisor.py`。脚本调用 Node 读取与运行时相同的特征定义，并覆盖仓库中的复核权重。修改后重新运行验证，检查模式分布、误分工和模型回退，再用 `npm run bundle` 在没有同名 HeTu 目录的干净工作区打包。
+在源码根目录运行 `npm install` 和 `npm run verify`。用 `npm run model:install` 准备语义模型与独立的推理依赖。在尚未生成 HeTu 目录的工作区执行 `npm run bundle` 打包。
+
+如需重训，使用装有 scikit-learn 1.8.0 的 Python 环境运行 `python scripts/train-advisor.py` 重建 MLP。重训 BGE 上层分类器还需 NumPy、tokenizers 0.22.2 和 onnxruntime 1.32.0，执行 `python scripts/train-bge.py`。该脚本保持 BGE 权重固定，重建 `head.json` 并更新其校验值。修改后重新运行上述对照脚本和全量验证。

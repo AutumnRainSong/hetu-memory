@@ -22,6 +22,7 @@ export interface LocalProjectSettings {
   canWrite: boolean;
   canCreate: boolean;
   advice?: boolean;
+  semantic?: boolean;
   autoSave?: boolean;
 }
 
@@ -50,6 +51,7 @@ function validateSettings(settings: LocalProjectSettings) {
       (id) => typeof id === 'string' && idPattern.test(id),
     ) ||
     settings.agent === dashboardIdentity ||
+    (settings.semantic !== undefined && typeof settings.semantic !== 'boolean') ||
     (settings.advice !== undefined && typeof settings.advice !== 'boolean') ||
     (settings.autoSave !== undefined && typeof settings.autoSave !== 'boolean') ||
     typeof settings.canWrite !== 'boolean' ||
@@ -159,6 +161,7 @@ export function openLocalProject(
     HETU_PUBLIC_KEY: publicFile,
     HETU_AGENT_BASE: settings.agent,
     HETU_ADVICE: settings.advice === false || process.env.HETU_ADVICE === '0' ? '0' : '1',
+    HETU_SEMANTIC: settings.semantic === false || process.env.HETU_SEMANTIC === '0' ? '0' : '1',
     HETU_AUTO_SAVE: settings.autoSave === false ? '0' : '1',
   };
   function grant(
