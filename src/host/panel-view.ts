@@ -140,7 +140,7 @@ async function refreshStatus(){
 setInterval(()=>{if(!document.hidden&&!working&&!$('panel').hidden)refreshStatus()},10000);
 $('protocol').onchange=()=>{
  const m=val('protocol')==='mcp';$('dirLabel').hidden=m;
- $('protocolHelp').textContent=m?'为支持 stdio 的 Agent 生成独立配置。用工具主动读取、写入和交接。':'只连接可信目录。将写入客户端事件配置，并共享助手回复摘录。标识留空沿用原身份。';
+ $('protocolHelp').textContent=m?'为支持 stdio 的 Agent 生成独立配置。调用 my_tasks 查询分配给自己的任务，按需读取、写入和交接。':'只连接可信目录。将写入客户端事件配置，并共享助手回复摘录。标识留空沿用原身份。';
 };
 $('protocol').onchange();
 $('enroll').onclick=()=>{if(confirm('确认让此 Agent 接入当前项目共享记忆？'))run('enroll',{client:val('protocol'),alias:val('alias'),folder:val('cwd')},r=>{$('configResult').textContent=r.config?JSON.stringify(r.config,null,2):''})};

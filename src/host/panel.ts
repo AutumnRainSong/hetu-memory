@@ -56,7 +56,14 @@ async function launch(env: Record<string, string>) {
     detached: true,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, ...env, HETU_BACKGROUND: '1', HETU_PANEL: '1' },
+    env: {
+      ...process.env,
+      ...env,
+      HETU_PRIVATE_INSTALLATION: undefined,
+      HETU_PRIVATE_KEY_FILE: undefined,
+      HETU_BACKGROUND: '1',
+      HETU_PANEL: '1',
+    },
   });
   return new Promise<{ url: string }>((resolve, reject) => {
     const fail = () => {

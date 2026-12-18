@@ -66,8 +66,7 @@ async function handle() {
     const board = canWork
       ? new TaskBoard(sp.raw, auth.ownerId, project, () => {
           const p = principal();
-          if (!activeConnection(binding) || !p.tasks?.includes('local'))
-            throw Error('NOT_CONNECTED');
+          if (!bound() || !p.tasks?.includes('local')) throw Error('NOT_CONNECTED');
           return {
             auth: p.authContext,
             instance: sha256(JSON.stringify([binding, sid])),

@@ -78,6 +78,20 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
       post('panel', { action, ...params }, status);
     const status = () => panel('status');
     expect((await status()).mode).toBe('balanced');
+    const launched = await panel('new', { destination: join(dir, 'other'), project: 'other' });
+    const other = new URL(launched.url);
+    const request = (op: string, input: object) =>
+      fetch(other.origin + '/' + op, {
+        method: 'POST',
+        headers: { origin: other.origin, authorization: 'Bearer ' + other.hash.slice(1) },
+        body: JSON.stringify(input),
+      });
+    try {
+      const resp = await request('panel', { action: 'status' });
+      expect(((await resp.json()) as { project: string }).project).toBe('other');
+    } finally {
+      await request('stop', {});
+    }
     await panel('preferences', { mode: 'compact', autoSave: true, semantic: false, advice: true });
     expect((await status()).mode).toBe('compact');
     const client = async (alias: string) => {
@@ -137,6 +151,10 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
         agent,
       });
     await assign(a.agent);
+    expect(await a.tool('my_tasks', {})).toEqual([
+      { taskId, state: 'READY', title: '核对退款金额' },
+    ]);
+    expect(await b.tool('my_tasks', {})).toEqual([]);
     expect(await b.tool('claim_task', { taskId })).toBeNull();
     expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
     expect(await a.tool('save_progress', { taskId, text: '还剩两笔' })).toBeTruthy();
