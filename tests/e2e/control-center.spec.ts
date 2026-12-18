@@ -241,66 +241,38 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
   }
 }, 60000);
 
-// GitHub's Ubuntu image includes Chrome. Use an isolated temporary profile with
-// deterministic fixture responses; the real API / two clients are exercised above.
+// Exercise the real dashboard with two isolated MCP clients in the Ubuntu CI image.
 it.runIf(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true')(
-  'navigates the graphical panel and saves a budget in Chrome',
+  'navigates the dashboard, saves a budget and transfers a project in Chrome',
   async () => {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
-    const { pathToFileURL } = await import('node:url');
-    const { policies } = await import('../../src/host/context-policy.ts');
     const dir = mkdtempSync(join(tmpdir(), 'hetu-browser-'));
+    const output = join(dir, 'shots');
     try {
-      const file = join(dir, 'index.html');
-      const script = String.raw`
- const fixture={manage:true,agent:'dashboard-operator',project:'shop',memories:[],tasks:[],links:[],agents:[],counts:[],logs:[],mode:'balanced',policies:POLICY};
- let saved=false;
- window.fetch=async(path,opts)=>{
- const v=JSON.parse(opts.body);
- if(v.action==='preferences'&&v.mode==='compact'){saved=true;fixture.mode=v.mode}
- return {ok:true,json:async()=>fixture};
- };
- window.history.replaceState=()=>{};
- window.addEventListener('load',async()=>{
- const tick=()=>new Promise(resolve=>setTimeout(resolve,50));
- await tick();
- document.getElementById('manage').click();
- await tick();
- for(const key of ['connections','exchange','diagnosis','options']){
- document.querySelector('[data-tab="'+key+'"]').click();
- await tick();
- if(!document.getElementById(key).getBoundingClientRect().height)throw Error(key);
- }
- if(document.querySelector('input[name=budget]:checked').value!=='balanced')throw Error('mode');
- document.querySelector('[value="compact"]').click();
- document.getElementById('saveOptions').click();
- await tick();
- if(saved&&document.getElementById('effect').textContent.includes('遗漏')||saved&&document.getElementById('effect').textContent.includes('漏掉'))document.body.dataset.verified='yes';
- });
- `.replace('POLICY', JSON.stringify(policies));
-      writeFileSync(
-        file,
-        view.replace('<script nonce="__NONCE__">', '<script>' + script + '</script><script>'),
+      await promisify(execFile)(
+        process.execPath,
+        ['--experimental-transform-types', 'scripts/capture-docs.mjs'],
+        {
+          timeout: 90000,
+          env: {
+            ...process.env,
+            NODE_PATH: join(process.env.RUNNER_TEMP!, 'hetu-browser', 'node_modules'),
+            HETU_DOCS_OUTPUT: output,
+          },
+        },
       );
-      const result = await promisify(execFile)(
-        'google-chrome',
-        [
-          '--headless',
-          '--disable-gpu',
-          '--disable-background-networking',
-          '--no-first-run',
-          '--user-data-dir=' + join(dir, 'profile'),
-          '--virtual-time-budget=2400',
-          '--dump-dom',
-          pathToFileURL(file).href,
-        ],
-        { timeout: 25000 },
-      );
-      expect(result.stdout.includes('data-verified="yes"'), result.stderr.slice(-400)).toBe(true);
+      expect(readdirSync(output).sort()).toEqual([
+        'agents.png',
+        'board.png',
+        'budget.png',
+        'export.png',
+        'import.png',
+        'overview.png',
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
   },
-  35000,
+  100000,
 );

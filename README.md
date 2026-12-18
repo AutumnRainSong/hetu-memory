@@ -2,80 +2,86 @@
 
 <p align="center">多个 Agent 共用一份本地项目记忆。换个会话，接着做。</p>
 
-**1 下载与启动**　 · 　[2 连接助手](docs/SETUP.md)　 · 　[3 交接任务](docs/ADVANCED.md)　 · 　[技术参考](docs/ARCHITECTURE.md)
+<p align="center">
+  <a href="#快速开始">快速开始</a>　·　
+  <a href="docs/SETUP.md">控制中心</a>　·　
+  <a href="docs/ADVANCED.md">任务交接</a>　·　
+  <a href="docs/ARCHITECTURE.md">架构与技术栈</a>
+</p>
 
-今天由开发 Agent 改订单导出，明天让另一个 Agent 补退款用例。接手时，它能看到原来的要求和上次保存的进度。代码仍在你的工作目录里，改动由你核对。
+开发 Agent 改好了订单导出，复核 Agent 要接着查两笔退款。打开河图，你能看到当初为什么保留旧字段、谁做到了哪一步，还有什么需要验收。换人时，把任务卡改派给下一个 Agent，它接手后就能读到原始目标和最近的进度。
 
-只想记下项目决定和待办？打开浏览器就能用，无需注册或提供模型密钥。
+[![河图任务看板，网店项目的五项工作按待开始、进行中、待验收和已完成分栏显示](docs/images/board.png)](docs/ADVANCED.md#通用-mcp-交接)
 
-![河图演示项目的任务看板，按待开始、进行中、待验收和已完成排列](docs/images/board.png)
-
-<sub>旧版任务看板示例。源码版新增「控制中心」。</sub>
+河图在本机运行。只用浏览器也能记录决定、检索和建任务，无需账号或模型密钥。接入多个 Agent 时，使用支持 **MCP stdio** 的客户端。支持项目事件的客户端还可以自动接续。
 
 ## 快速开始
 
-想用图形控制中心和多 Agent 交接，请[从源码启动](#从源码启动)，进入工作台后点 **控制中心**。已发布的 v1.1.0 安装包仍使用旧工作台。
+下载对应的安装包，**完整解压**到固定位置。安装包自带 Node.js 和离线中文语义模型。已有旧版项目请先看[升级步骤](docs/SETUP.md#升级河图)。
 
-使用旧版可从 [GitHub Releases](https://github.com/AutumnRainSong/hetu-memory/releases/latest) 下载与你的电脑对应的文件，完整解压到一个固定位置。
-
-| 系统 | 下载文件 | 如何启动 |
+| 系统 | 下载安装包 | 启动 |
 | --- | --- | --- |
-| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
+| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-windows-x64.zip) | 双击 HeTu 文件夹中的 `Start.cmd` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里执行 `sh start.sh` |
 
-[从源码启动](#从源码启动)　·　[升级已有安装](docs/SETUP.md#升级河图)　·　[找不到记录](docs/SETUP.md#找不到记录时)
+[发布说明与校验值](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.0)　·　[从源码启动](#从源码启动)
 
-### 打开工作台
+1. 启动后按 **回车** 打开默认项目。保持终端运行，在本机浏览器打开终端显示的完整网址。网址包含访问凭据，请勿转发。
+2. 在 **项目记忆** 写下「订单导出保留旧字段 total，新增 amount。两列金额已对齐，下一步核对跨月退款。」点 **保存记忆**，再点 **以此创建任务**。
+3. 打开 **任务看板** 查看新卡片。下次打开同一项目，搜 `total` 就能找回这条决定。
 
-第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
+## 连接多个 Agent
 
-### 保存第一条进度
+进入 **控制中心 → Agent 管理**，分别为开发和复核 Agent 创建 `writer` 和 `reviewer` 两个通用 MCP 连接。将各自的配置导入对应客户端并重启。
 
-在「项目记忆」里写下你下次开工时想看到的内容。例如：
+[![控制中心运行概览，显示连接数、任务进度、磁盘余量和当前项目](docs/images/overview.png)](docs/SETUP.md#控制中心)
 
-> 订单导出要兼容旧系统，保留 total，新增 amount。两列金额已核对，还差一笔含退款的订单。
+在任务卡上展开 **分配或取消**，选中开发 Agent。接着在它的对话框中输入下面这句话。
 
-点 **保存记忆**，再点 **以此创建任务**。看板上会出现一张任务卡。下次打开同一项目，搜 `total` 就能找到这条记录。
+> 用河图查询分给我的任务，接手订单导出，先复述要求。做完后保存进度，写清改了哪些文件、还差什么。
 
-### 让助手接着做
+准备交班时，先保存代码。展开 **改派、接手与提交**，把卡片改派给复核 Agent，请它接手并继续。最后由你检查实际文件并验收。河图交接任务记录，代码仍由工作目录或 Git 管理。
 
-进入 **控制中心 → Agent 管理**。给两个支持 MCP 标准输入输出的 Agent 分别添加连接，例如 `writer` 和 `reviewer`。把各自的配置导入对应客户端，启动后确认通道在线。
+**同一项目的 Agent 会共享项目记录。** 不同工作请分别建库。接入的客户端可能把召回内容发送给它使用的模型服务。
 
-在任务看板分配给 `writer`，请它按卡片提示接手并保存进度。改派给 `reviewer` 后，请它先复述未完成的事项，再继续工作。客户端支持事件接入时，也可以自动带入相关记录。
-
-[接入与用量设置](docs/SETUP.md#控制中心)　·　[多 Agent 交接示例](docs/ADVANCED.md#通用-mcp-交接)　·　[导出与换机](docs/SETUP.md#导出与导入)
-
-**同一数据目录下的助手会共享记录，包括自动保存的回复摘录。** 不同项目请[分别建库](docs/SETUP.md#单独建一个项目)。连接前可以先看[会保存什么](docs/SETUP.md#会保存什么)。
+| 你想做什么 | 操作指南 |
+| --- | --- |
+| 添加连接、判断是否在线、移除 Agent | [Agent 管理](docs/SETUP.md#添加-agent) |
+| 减少重复发送的历史记录 | [精简、均衡和完整模式](docs/SETUP.md#上下文预算) |
+| 复制项目或换电脑 | [导出、移交和导入](docs/SETUP.md#导出与导入) |
+| 接手没成功、任务进度没更新 | [接续中断时如何恢复](docs/ADVANCED.md#接续中断时如何恢复) |
 
 ## 河图如何工作
 
 ```mermaid
-flowchart TD
-  A["多个 Agent"] -->|工具调用或会话事件| H["河图"]
-  H -->|最近进度和相关记录| A
-  B["浏览器工作台"] <-->|保存、搜索、建待办| H
-  H <-->|任务描述与建议| M["本地决策模型"]
-  H --> C["本机项目库"]
-  C --> D["项目记忆和附件"]
-  C --> E["任务与交接记录"]
-  H --> F["本机运行日志"]
+flowchart TB
+  U["你 · 本机浏览器"] --> W["项目记忆与任务看板"]
+  U --> C["控制中心"]
+  C -->|连接与用量设置| A["多 Agent 接入 · MCP 或会话事件"]
+  C -->|仅导出代码| Z["干净源码 ZIP"]
+  C -->|导出与导入| P["加密项目包与回执"]
+  A <-->|检索、接手、保存进度| S["本机项目服务"]
+  W <-->|记录、分配、验收| S
+  S <--> M["本地协作建议模型"]
+  S <--> D[("SQLite 与正文文件")]
+  D <-->|共享记录与任务| P
+  S --> L["运行日志"]
+  C -->|查看状态与日志| L
 ```
 
-河图用 TypeScript 编写，运行在 Node.js 上，项目记录保存在本机 SQLite 和正文文件中。内置分类器先读任务描述，遇到协作线索时用小型神经网络复核。安装包内置 BGE 中文语义模型，帮助区分「实现并行上传」和「让两个人分工开发」。所有判断都在本机完成。在 **控制中心 → 模型与 Token** 调整历史用量，或关闭 BGE 复核。换电脑时需要手动移交项目。[了解数据流与模型](docs/ARCHITECTURE.md)
+河图用 TypeScript 编写，在 Node.js 上运行。本地模型根据任务描述提供分工建议，是否采纳、派给谁、何时验收都由你决定。[查看架构、数据流和模型实现](docs/ARCHITECTURE.md)
 
 ## 从源码启动
 
-安装 Node.js 24 LTS，在源码根目录执行以下命令即可使用轻量模式。以后启动只需第二条。
+下载 [main 分支源码](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/main.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
 
 ```sh
 npm install
 npm run hetu
 ```
 
-如需安装包里的 BGE 语义复核，从 [main 分支](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/main.zip) 获取源码，在根目录另运行一次 `npm run model:install`，然后重启。安装时联网下载，日常使用离线运行。
-
-Windows PowerShell 若拦截脚本，可用 `npm.cmd install` 和 `npm.cmd run hetu`。开发者可查阅[协作设计](https://github.com/AutumnRainSong/hetu-memory/tree/main/docs/architecture/multi-agent)。
+以后只需运行 `npm run hetu`。源码默认使用轻量模式，需要 BGE 语义复核时联网执行一次 `npm run model:install`，然后重启。Windows PowerShell 拦截脚本时可改用 `npm.cmd install` 和 `npm.cmd run hetu`。
 
 ---
 
-[下一步 · 连接助手 →](docs/SETUP.md)
+[下一步 · 设置项目和连接 Agent →](docs/SETUP.md)

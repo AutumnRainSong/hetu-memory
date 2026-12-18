@@ -31,7 +31,7 @@
 | F-07 | M1-C v3.2.3 定义 Remember/Persist/Recall、权限执行链、MCP 接入，并明确不含 M2 supersede 与 M4 向量能力 | `docs/development/M1-C-IMPLEMENTATION-PLAN.md` | M5 不得把任务状态或任务调度混入 M1-C PersistPort；M1-C 先提供可信持久化/鉴权基础 |
 | F-08 | 第一版计划定义 M2 为记忆生命周期、M3 为 RAW/Outbox/Digest/背压、M4 为洛书/Proposal/讨论裁决/Embedding/HNSW | `docs/development/第一版研发计划.md` | M5 必须分别调用这些领域能力，不能重复实现其核心状态机或工作队列语义 |
 | F-09 | 主规格已区分 `owner_id` 工作空间边界、`agent_id` 人格归属、`provenance.agent_id` 贡献来源、`project_id` 项目边界 | `docs/agent-memory-module-design.md`、`src/auth/context.ts` | M5 的 Task/Execution 必须在这些安全边界内，并额外区分 Agent 安装实例和一次执行实例 |
-| F-10 | README 当前把 Agent 启动与运行归给 DSH/Claude Code 等宿主框架 | `README.md` | D-01 是有意扩展河图的协作规划职责，但不等于接管宿主 Runtime；必须有真实 Adapter 作为桥梁 |
+| F-10 | 原 README 将 Agent 的启动与运行交给宿主框架 | `README.md` | D-01 是有意扩展河图的协作规划职责，但不等于接管宿主 Runtime；必须有真实 Adapter 作为桥梁 |
 
 ## 3. 兼容性风险与处理建议
 

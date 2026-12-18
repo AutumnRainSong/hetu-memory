@@ -48,7 +48,7 @@
   "modality": "text",
   "confidence": 0.82,
   "provenance": {
-    "agent_id": "claude-main",
+    "agent_id": "dev-mcp-writer",
     "origin": "hot-path | session-digest | reflection",
     "method": "rule | model-assisted | user-confirmed",
     "source_refs": ["raw_001", "raw_002"],

@@ -1,0 +1,206 @@
+// Capture a real, disposable local project. No existing projects or client credentials.
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { createRequire } from 'node:module';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { openLocalProject, defaultProjectSettings } from '../src/host/local-project.ts';
+const { chromium } = createRequire(import.meta.url)('playwright-core');
+const work = mkdtempSync(join(tmpdir(), 'hetu-doc-'));
+const root = join(work, 'shop'),
+  code = join(work, 'shop-src');
+const out = process.env.HETU_DOCS_OUTPUT || join(process.cwd(), 'shots');
+mkdirSync(out);
+mkdirSync(code);
+for (const [name, text] of [
+  ['README.md', '订单导出'],
+  ['orders.ts', 'export const currency = "CNY"'],
+  ['refund.ts', 'export function amount(v) {return v}'],
+  ['.env', 'local-only'],
+])
+  writeFileSync(join(code, name), text);
+openLocalProject(root, {
+  ...defaultProjectSettings,
+  workspace: 'shop-team',
+  project: 'shop',
+  agent: 'dev',
+});
+const kids = [];
+function start(cmd, args) {
+  const child = spawn(cmd, args, {
+    env: { ...process.env, HOME: work, USERPROFILE: work },
+    timeout: 120000,
+  });
+  kids.push(child);
+  return child;
+}
+const server = start(process.execPath, [
+  '--experimental-transform-types',
+  'scripts/hetu.mjs',
+  '--project',
+  root,
+]);
+let browser;
+try {
+  let url;
+  for await (const line of createInterface({ input: server.stdout }))
+    if (line.startsWith('http://127.0.0.1:')) {
+      url = new URL(line);
+      break;
+    }
+  assert.ok(url);
+  async function post(path, params) {
+    const response = await fetch(url.origin + '/' + path, {
+      method: 'POST',
+      headers: { origin: url.origin, authorization: 'Bearer ' + url.hash.slice(1) },
+      body: JSON.stringify(params),
+    });
+    assert.equal(response.status, 200, path);
+    return response.json();
+  }
+  async function agent(alias) {
+    const { config } = await post('panel', { action: 'enroll', client: 'mcp', alias });
+    const name = 'dev-mcp-' + alias;
+    const { command, args } = config.mcpServers[name];
+    const child = start(command, args);
+    const input = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    async function rpc(method, params) {
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }) + '\n',
+      );
+      const answer = JSON.parse((await input.next()).value);
+      assert.ok(answer.result && !answer.result.isError, method);
+    }
+    await rpc('initialize', {});
+    return { name, call: (name, args) => rpc('tools/call', { name, arguments: args }) };
+  }
+  const writer = await agent('writer'),
+    reviewer = await agent('reviewer');
+  async function task(text, agent, progress, submit, accept) {
+    const goal = (await post('remember', { text })).id;
+    const taskId = (await post('create', { goal, request: randomUUID() })).id;
+    if (!agent) return;
+    const act = async (action) => {
+      const t = (await post('snapshot', { query: '' })).tasks.find((t) => t.id === taskId);
+      return post('task', { action, id: taskId, revision: t.revision, agent: agent.name });
+    };
+    await act('assign');
+    await agent.call('claim_task', { taskId });
+    await agent.call('save_progress', { taskId, text: progress });
+    if (submit) await agent.call('submit_task', { taskId });
+    if (accept) await act('accept');
+  }
+  await task(
+    '整理旧版订单字段和兼容范围',
+    writer,
+    '确认保留 total，旧版客户端无需改动。',
+    true,
+    true,
+  );
+  await task('更新导出文件的字段说明', writer, '补充了新版字段和金额示例。', true, true);
+  await task(
+    '核对两笔部分退款的订单',
+    reviewer,
+    '实付与退款之和等于原始金额，请核对导出文件。',
+    true,
+  );
+  await task(
+    '订单导出新增 amount，兼容旧字段 total',
+    writer,
+    '两列金额已对齐，还需要核对跨月退款。',
+  );
+  await task('整理下次发布的升级说明');
+  browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+    deviceScaleFactor: 1.25,
+    locale: 'zh-CN',
+  });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(url.href).catch(() => {
+    throw Error('DASHBOARD_NOT_AVAILABLE');
+  });
+  await page.locator('#manage').waitFor();
+  const click = (id) => page.locator(id).click();
+  const tab = (name) => click('[data-tab="' + name + '"]');
+  async function shot(name, selector) {
+    const file = join(out, name + '.png');
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const rect = await page.locator(selector).boundingBox();
+    const clip = selector.includes('Card')
+      ? {
+          x: rect.x - 10,
+          y: rect.y - 10 + (await page.evaluate(() => scrollY)),
+          width: rect.width + 20,
+          height: rect.height + 20,
+        }
+      : { x: 0, y: 0, width: 1280, height: rect.y + rect.height + 25 };
+    await page.screenshot({ path: file, clip, fullPage: true, animations: 'disabled' });
+    assert.ok(existsSync(file));
+  }
+  await click('#tasks');
+  assert.equal(await page.locator('#board article').count(), 5);
+  await shot('board', '#board');
+  await click('#manage');
+  await page.locator('#completion').filter({ hasText: '40%' }).waitFor();
+  await shot('overview', '#overview');
+  await tab('connections');
+  await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
+  await page.fill('#alias', 'planner');
+  await shot('agents', '#connections');
+  await tab('options');
+  await page.locator('input[value="balanced"]:checked').waitFor();
+  await shot('budget', '#options');
+  await page.locator('#modes article').filter({ hasText: '精简' }).locator('p').first().click();
+  await page.locator('input[value="compact"]:checked').waitFor();
+  await page.locator('#effect').filter({ hasText: '漏掉' }).waitFor();
+  await click('#saveOptions');
+  await page.locator('#feedback').filter({ hasText: '已保存' }).waitFor();
+  await page.waitForFunction(() => !working);
+  assert.equal((await post('panel', { action: 'status' })).mode, 'compact');
+  await tab('diagnosis');
+  await click('#check');
+  await page.locator('#feedback').filter({ hasText: '外键检查通过' }).waitFor();
+  await page.waitForFunction(() => !working);
+  const inProgress = (await post('snapshot', { query: '' })).tasks.find(
+    (t) => t.state === 'RUNNING',
+  );
+  await writer.call('submit_task', { taskId: inProgress.id });
+  await tab('exchange');
+  await page.fill('#sourceDir', code);
+  await page.selectOption('#kind', 'copy');
+  await click('#review');
+  await page.locator('#manifest .filelist').waitFor();
+  assert.equal(await page.locator('#manifest input').count(), 3);
+  await shot('export', '#exportCard');
+  page.on('dialog', (d) => d.accept());
+  await click('#publish');
+  await page.locator('#feedback').filter({ hasText: '原库可继续工作' }).waitFor();
+  await page.waitForFunction(() => !working);
+  const { readdirSync } = await import('node:fs');
+  const [id] = readdirSync(join(root, 'exports'));
+  const { copyFileSync } = await import('node:fs');
+  const inbox = join(work, 'inbox');
+  mkdirSync(inbox);
+  for (const f of ['receipt.json', 'project.pm'])
+    copyFileSync(join(root, 'exports', id, f), join(inbox, f));
+  const keyPath = join(work, 'shop.key');
+  copyFileSync(join(root, 'transfer-keys', id + '.key'), keyPath);
+  await page.fill('#receipt', join(inbox, 'receipt.json'));
+  await page.fill('#keyPath', keyPath);
+  await page.fill('#destination', join(work, 'shop-copy'));
+  await shot('import', '#importCard');
+  await click('#receive');
+  await page.locator('#feedback').filter({ hasText: '已导入' }).waitFor();
+  assert.equal(errors.length, 0);
+} finally {
+  for (const child of kids) child.kill();
+  await browser?.close();
+  rmSync(work, { recursive: true, force: true });
+}

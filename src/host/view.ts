@@ -3,14 +3,27 @@ export const view = String.raw`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>河图 · 项目工作台</title>
 <style nonce="__NONCE__">
-*{box-sizing:border-box}body{margin:0;background:#f6f6f1;color:#19372f;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
-header{background:#153e36;color:#fff}header>div,main{max-width:1320px;margin:auto;padding:0 5%}header>div,.line,nav,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+*{box-sizing:border-box}body{margin:0;background:#f6f8f6;color:#19372f;font:15px/1.6 system-ui,"Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+header{background:linear-gradient(104deg,#10352e,#175646);color:#fff}
+#who{font-size:13px;color:#f2fcf6;border:1px solid #ffffff40;border-radius:24px;padding:5px 13px}
+#board .row {gap:6px;margin:12px 0 6px}
+#board button{font-size:13px;padding:6px 9px}
+#board code{font:13px/1.65 ui-monospace,monospace;display:block;margin:8px 0;padding:8px;background:#f4f7f5;border-radius:6px}
+#board article>p:first-of-type{font-size:16px;font-weight:600}
+#board article>details{border-top:1px solid #e2e9e6;padding-top:9px}
+#board summary{font-weight:550}
+#board section{background:#eaf0ec}
+#board section:nth-child(3){background:#f5f0e6}
+#board section:nth-child(4){background:#eaf0f4}
+button.primary:hover{background:#124d3e}
+input:focus-visible,select:focus-visible{outline:2px solid #30816d}
+header>div,main{max-width:1320px;margin:auto;padding:0 5%}header>div,.line,nav,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 header>div{min-height:76px}svg{width:38px}header b{font-size:21px;letter-spacing:2px}
 header small{color:#b7d5ca;letter-spacing:2px}.push{margin-left:auto}#who{overflow-wrap:anywhere}
-main{padding-top:36px;padding-bottom:80px}h1,h2,p{margin:0}h1{font-size:32px;font-weight:640;overflow-wrap:anywhere}small,.sub{color:#60756f;font-size:13px}
+main{padding-top:25px;padding-bottom:80px}h1,h2,p{margin:0}h1{font-size:32px;font-weight:640;overflow-wrap:anywhere}small,.sub{color:#60756f;font-size:13px}
 textarea{font:inherit;padding:12px;border:1px solid #cad6ca;border-radius:8px;flex:1;min-width:220px;resize:vertical}#write{align-items:end;margin-bottom:22px}button,input{font:inherit;border-radius:8px;padding:9px 16px;border:1px solid #d1dad3;background:#fff;color:inherit}button{cursor:pointer}
 button:hover{border-color:#48816a}button:disabled{opacity:.6}button:focus-visible,input:focus-visible{outline:3px solid #d99e49}
-nav{border-bottom:1px solid #d7ded9;margin:25px 0;gap:24px}nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:12px 0}
+nav{border-bottom:1px solid #d7ded9;margin:16px 0 24px;gap:26px}nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:12px 0}
 nav button[aria-pressed=true]{color:#0e715a;border-bottom-color:#0e715a;font-weight:700}
 #board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-top:20px}
 section{min-width:0;padding:14px;border-radius:12px;background:#e9ede8;border-top:3px solid #80958c}
@@ -29,7 +42,7 @@ ${panelStyle}
 </style></head>
 <body><header><div><svg viewBox="0 0 40 40" aria-hidden="true"><path stroke="#9bcebb" fill="none" stroke-width="2" d="M20 4 36 20 20 36 4 20Z M4 20H36 M20 4V36"/><g fill="#f4dd9e"><circle cx="20" cy="4" r="4"/><circle cx="20" cy="36" r="4"/><circle cx="4" cy="20" r="4"/><circle cx="36" cy="20" r="4"/></g><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
 <b>河图</b><small>HETU MEMORY</small><span class="push" id="who"></span></div></header>
-<main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
+<main><div class="line"><div><small>当前项目</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
 <nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button><button id="manage" hidden aria-pressed="false">控制中心</button></nav>
 <p role="status" id="notice"></p>
 <div id="work"><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
@@ -53,7 +66,7 @@ function showLibrary(on){
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
 }
 function task(root,t){
- const el=add(root,'article','');
+ const el=add(root,'article','');el.dataset.task=t.id;
  add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
  add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
@@ -67,8 +80,10 @@ function task(root,t){
   add(el,'small','最近进度 · '+t.progress.agent);
   add(el,'p',t.progress.text);
  }
- if(t.local&&!data.locked){
-  const row=add(el,'div','','row');
+ if(t.local&&!data.locked&&['READY','RUNNING','WAITING'].includes(t.state)){
+  const actions=add(el,'details','');
+  add(actions,'summary',t.state==='WAITING'?'验收或取消':t.assigned?'改派、接手与提交':'分配或取消');
+  const row=add(actions,'div','','row');
   function action(label,op,agent){
    const btn=add(row,'button',label);
    btn.onclick=async()=>{
@@ -82,10 +97,10 @@ function task(root,t){
    for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+a,'assign',a);
    if(!data.agents.length)add(el,'small',data.autoSave?'在控制中心接入 Agent 后即可分配。':'自动保存已关，无法接手任务。');
    if(t.assigned){
-    add(el,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
+    if(!data.mcpAgents?.includes(t.assigned))add(actions,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
     if(data.mcpAgents?.includes(t.assigned)){
-    add(el,'code',t.state==='READY'?'调用 claim_task，taskId 为 '+t.id:'先用 save_progress 保存进度，再调用 submit_task，taskId 为 '+t.id);
-    }else add(el,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
+    add(actions,'code',t.state==='READY'?'调用 claim_task，taskId 为 '+t.id:'先用 save_progress 保存进度，再调用 submit_task，taskId 为 '+t.id);
+    }else add(actions,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
    }
   }
   if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING')action('验收通过','accept');
@@ -101,6 +116,7 @@ function task(root,t){
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
 function draw(){
+ const expanded=new Set([...document.querySelectorAll('[data-task] details[open]')].map(x=>x.parentElement.dataset.task+'|'+x.firstChild.textContent));
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
  $('manage').hidden=!data?.manage;
  if(!data?.manage)$('panel').hidden=true;
@@ -116,6 +132,7 @@ function draw(){
  items.forEach(t=>task(col,t));
  }
  const old=list.filter(t=>t.state==='CANCELLED');$('cancelled').hidden=!old.length;old.forEach(t=>task($('old'),t));
+ for(const detail of document.querySelectorAll('[data-task] details'))if(expanded.has(detail.parentElement.dataset.task+'|'+detail.firstChild.textContent))detail.open=true;
  if(!data.memories.length)add($('cards'),'p','没有匹配的可见记忆','empty');
  for(const m of data.memories){
  const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);

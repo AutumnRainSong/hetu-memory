@@ -287,7 +287,7 @@ Input Assembler 仅提供本轮任务必需且有权读取的数据：Task 目�
 ## 15. 不在本契约中冻结的内容
 
 - 不冻结最终 TypeScript 类型、具体 HTTP/IPC/CLI 路径、SQL 表、签名算法或 Secret 管理实现；
-- 不预先声明 DSH、Claude Code、Cursor 或其他宿主的支持能力；
+- 仅声明已通过实际验证的宿主能力；
 - 不把某个 Host 的私有能力假设为跨宿主通用能力；
 - 不冻结调度评分权重、模型型号、Token 节省比例或性能阈值；
 - 不授权修改 src/**、数据库迁移、M1-C 冻结文件或实现真实 Adapter；
