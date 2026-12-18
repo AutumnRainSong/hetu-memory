@@ -32,6 +32,9 @@ jobs:
       - run: npm run build
       - name: Type contract tests (branded ids)
         run: npm run typecheck
+      - name: Prepare isolated Chrome driver for the live dashboard test
+        if: runner.os == 'Linux'
+        run: npm install --prefix "$RUNNER_TEMP/hetu-browser" --no-save --ignore-scripts --no-audit playwright-core@1.56.1
       # R4 严格门禁：R4_QA_STRICT=1 使 gapOrSkip 直接失败，消除 Fail-open；
       # 未执行/跳过/前置不足的用例不得计为通过。
       - name: Tests (R4 strict QA gate)
@@ -149,6 +152,9 @@ jobs:
           下方 GitHub 自动生成的 Source code 对应初始标签。请使用上方构建源码获取本次更新。
           EOF
           gh release edit v1.1.0 --title "河图记忆 v1.1.0 · 多 Agent 控制中心" --notes-file release-notes.md
+          mkdir -p verified
           gh release download v1.1.0 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
           cmp SHA256SUMS verified/SHA256SUMS
           (cd verified && sha256sum -c SHA256SUMS)
+          cat SHA256SUMS
+          gh release view v1.1.0 --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'

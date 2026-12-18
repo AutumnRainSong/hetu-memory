@@ -12,7 +12,7 @@ const { chromium } = createRequire(import.meta.url)('playwright-core');
 const work = mkdtempSync(join(tmpdir(), 'hetu-doc-'));
 const root = join(work, 'shop'),
   code = join(work, 'shop-src');
-const out = join(process.cwd(), 'shots');
+const out = process.env.HETU_DOCS_OUTPUT || join(process.cwd(), 'shots');
 mkdirSync(out);
 mkdirSync(code);
 for (const [name, text] of [
@@ -157,6 +157,17 @@ try {
   await tab('options');
   await page.locator('input[value="balanced"]:checked').waitFor();
   await shot('budget', '#options');
+  await page.locator('#modes article').filter({ hasText: '精简' }).locator('p').first().click();
+  await page.locator('input[value="compact"]:checked').waitFor();
+  await page.locator('#effect').filter({ hasText: '漏掉' }).waitFor();
+  await click('#saveOptions');
+  await page.locator('#feedback').filter({ hasText: '已保存' }).waitFor();
+  await page.waitForFunction(() => !working);
+  assert.equal((await post('panel', { action: 'status' })).mode, 'compact');
+  await tab('diagnosis');
+  await click('#check');
+  await page.locator('#feedback').filter({ hasText: '外键检查通过' }).waitFor();
+  await page.waitForFunction(() => !working);
   const inProgress = (await post('snapshot', { query: '' })).tasks.find(
     (t) => t.state === 'RUNNING',
   );
@@ -171,6 +182,7 @@ try {
   page.on('dialog', (d) => d.accept());
   await click('#publish');
   await page.locator('#feedback').filter({ hasText: '原库可继续工作' }).waitFor();
+  await page.waitForFunction(() => !working);
   const { readdirSync } = await import('node:fs');
   const [id] = readdirSync(join(root, 'exports'));
   const { copyFileSync } = await import('node:fs');
