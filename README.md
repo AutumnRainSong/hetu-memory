@@ -1,10 +1,12 @@
-# 河图记忆 · HeTu Memory
+<h1 align="center">河图记忆 · HeTu Memory</h1>
 
-河图把项目决定、工作进度和待办保存在你的电脑上。今天用 Claude Code 改接口，明天换 Codex 继续做，两边都能查到上一次为什么这样改、还有什么没做。
+<p align="center">把项目进度留在本机，换会话、换助手也能接着做。</p>
 
-你也可以只用浏览器记笔记、查资料和建待办。打开工作台无需注册账号，也不用提供模型密钥。
+**1 下载与启动**　 · 　[2 连接助手](docs/SETUP.md)　 · 　[3 交接任务](docs/ADVANCED.md)　 · 　[技术参考](docs/ARCHITECTURE.md)
 
-[安装与设置](docs/SETUP.md) · [进阶操作](docs/ADVANCED.md) · [架构与技术栈](docs/ARCHITECTURE.md)
+今天用 Claude Code 改订单导出，明天换 Codex 补退款用例。把任务卡交给 Codex，它就能看到原来的要求和上次保存的进度。代码仍在你的工作目录里，改动由你核对。
+
+只想记下项目决定和待办？打开浏览器就能用，无需注册或提供模型密钥。
 
 ## 快速开始
 
@@ -15,28 +17,34 @@
 | Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-windows-x64.zip) | 打开 HeTu 文件夹，双击 `Start.cmd` |
 | Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里运行 `sh start.sh` |
 
-已经用过 v1.1.0？本次沿用版本号。新版安装包包含 `models/bge/model.onnx`。更换程序前请先[断开旧版助手连接并备份](docs/SETUP.md#升级河图)。
+[从源码启动](#从源码启动)　·　[升级已有安装](docs/SETUP.md#升级河图)　·　[找不到记录](docs/SETUP.md#找不到记录时)
+
+### 打开工作台
 
 第一次启动直接按 **回车**。复制窗口中以 `http://127.0.0.1` 开头的完整地址，在这台电脑的浏览器打开。地址里的 `#` 和后面的字符用于访问工作台，请勿转发。
 
-在「项目记忆」写下今天的决定，例如「订单接口暂时保留旧字段，等移动端升级后再删除」。点 **保存记忆**，再点 **以此创建任务**，这件事就会出现在任务看板上。下次启动再按回车，搜索「旧字段」就能找到它。
+### 保存第一条进度
 
-## 让助手接着做
+在「项目记忆」里写下你下次开工时想看到的内容。例如：
 
-重新打开启动菜单，选 **4**。数据目录按回车，工作目录填你平时打开代码的文件夹，例如 `D:\work\shop`。选择 `claude` 或 `codex`，确认连接后重启助手。要换助手，在同一项目再连接另一个即可。
+> 订单导出要兼容旧系统，保留 total，新增 amount。两列金额已核对，还差一笔含退款的订单。
 
-开启后，河图会摘录助手的回复。新会话会收到最近的项目记录，提问时还能按关键词补充相关内容。**同一数据目录下的记录会共享给接入的助手**。不同项目请分别建库，敏感对话请关闭自动接续。[设置、隐私与故障排查](docs/SETUP.md)
+点 **保存记忆**，再点 **以此创建任务**。看板上会出现一张任务卡。下次打开同一项目，搜 `total` 就能找到这条记录。
+
+### 让助手接着做
+
+[连接 Claude Code 或 Codex](docs/SETUP.md#自动接续) 后，新会话会收到最近的项目记录。想把具体任务交给另一个助手，在看板上改派，再把卡片生成的整行 `接手任务 …` 发到新会话。[查看从分配到验收的完整示例 →](docs/ADVANCED.md#把进度从-claude-code-交给-codex)
+
+**同一数据目录下的助手会共享记录，包括自动保存的回复摘录。** 不同项目请[分别建库](docs/SETUP.md#单独建一个项目)。连接前可以先看[会保存什么](docs/SETUP.md#会保存什么)。
 
 ## 河图如何工作
-
-例如「先确认字段，再分别实现前后端」，河图会建议分工。你可以把两项工作分别建卡，交给不同助手。改派时，新助手会收到原始目标和最近一次保存的进度。最终由你核对结果并验收。[查看交接实例](docs/ADVANCED.md)
 
 ```mermaid
 flowchart TD
   A["Claude Code / Codex"] -->|回复摘录| H["河图"]
   H -->|最近进度和相关记录| A
   B["浏览器工作台"] <-->|保存、搜索、建待办| H
-  H <-->|任务描述与建议| M["本地初判与神经网络复核"]
+  H <-->|任务描述与建议| M["本地决策模型"]
   H --> C["本机项目库"]
   C --> D["项目记忆和附件"]
   C --> E["任务与交接记录"]
@@ -57,3 +65,7 @@ npm run hetu
 如需安装包里的 BGE 语义复核，从 [main 分支](https://github.com/AutumnRainSong/hetu-memory/archive/refs/heads/main.zip) 获取源码，在根目录另运行一次 `npm run model:install`，然后重启。安装时联网下载，日常使用离线运行。
 
 Windows PowerShell 若拦截脚本，可用 `npm.cmd install` 和 `npm.cmd run hetu`。开发者可查阅[协作设计](https://github.com/AutumnRainSong/hetu-memory/tree/main/docs/architecture/multi-agent)。
+
+---
+
+[下一步 · 连接助手 →](docs/SETUP.md)
