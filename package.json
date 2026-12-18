@@ -1,6 +1,6 @@
 {
   "name": "hetu-memory",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "河图 HeTu — 跨框架通用 Agent 记忆模块（本地优先，数据归用户）",
   "type": "module",
   "engines": {
