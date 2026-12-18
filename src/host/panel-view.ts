@@ -1,5 +1,5 @@
 export const panelStyle = String.raw`
-#panel{display:grid;grid-template-columns:155px minmax(0,1fr);gap:24px}
+#panel{display:grid;grid-template-columns:164px minmax(0,1fr);gap:24px}
 #panel aside{display:flex;flex-direction:column;gap:6px}
 #panel aside button{text-align:left;border:0;background:transparent}
 #panel aside button[aria-pressed=true]{background:#18493e;color:white}
@@ -14,13 +14,41 @@ export const panelStyle = String.raw`
 #panel #feedback.error{background:#ffeadf;color:#823314}
 #panel button{margin:3px 4px 3px 0}
 #panel .metric{font-size:26px;display:block}
+#panel aside{background:#e9efeb;border-radius:14px;padding:8px;height:max-content}
+#panel aside button:hover{background:#d6e7df;color:#143b32}
+#panel #metrics article{border-top:3px solid #5e8e81}
+#panel #metrics article:nth-child(2){border-color:#24886b}
+#panel #metrics article:nth-child(3){border-color:#c89341}
+#panel #metrics article:nth-child(4){border-color:#6889aa}
+#panel #metrics .metric{margin-top:6px;letter-spacing:-.5px}
+#panel #modes article{background:#f6f8f6;cursor:pointer;margin:0}
+#panel #modes article:has(input:checked){background:#e9f7ef;border-color:#147057;box-shadow:inset 0 0 0 1px #147057}
+#panel #modes label{margin:0 0 12px;font-weight:650}
+#panel #effect{color:#205946;font-size:14px;margin-top:16px}
+#panel #links article{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:13px 18px}
+#panel #links article p{font-size:13px;color:#60756f;margin:0}
+#panel #links button{margin-left:auto;padding:6px 12px;font-size:13px}
+#panel #connections>h2{margin-bottom:4px}
+#links,#modes{margin-top:16px}
+#panel #locationInfo{line-height:2;color:#476258}
+#panel h2{font-size:18px}
+#panel .summaryLine{display:flex;flex-wrap:wrap;gap:12px 24px;align-items:center}
+#panel .summaryLine b{font-size:20px}
+#panel .progress{display:flex;height:10px;border-radius:8px;overflow:hidden;margin:17px 0;background:#e7ede9}
+#panel #overview .summaryLine small{margin-left:auto}
+#panel #overview #totals{color:#506960;font-size:14px}
+#panel .progress progress{width:100%;height:100%;border:0;display:block;appearance:none}
+#panel .progress progress::-webkit-progress-bar{background:#e7ede9}
+#panel .progress progress::-webkit-progress-value{background:#238166}
+#panel .progress progress::-moz-progress-bar{background:#238166}
 @media(max-width:760px){#panel{grid-template-columns:1fr;gap:12px}#panel aside{flex-direction:row;flex-wrap:wrap}#panel aside button{padding:6px 10px}}
 `;
 export const panelHtml = String.raw`
 <div id="panel" hidden>
 <aside id="pages"><button data-tab="overview">运行概览</button><button data-tab="connections">Agent 管理</button><button data-tab="exchange">项目与移交</button><button data-tab="options">模型与 Token</button><button data-tab="diagnosis">日志与自检</button></aside>
 <div><div id="feedback" role="status"></div>
-<div id="overview"><div id="metrics" class="tiles"></div><article><h2>当前项目</h2><p id="locationInfo"></p><button data-go="connections">接入 Agent</button><button data-go="exchange">打开其他项目</button></article></div>
+<div id="overview"><div id="metrics" class="tiles"></div><article><div class="summaryLine"><b>任务进度</b><small id="completion"></small></div><div class="progress"><progress id="completionBar" aria-label="已完成任务占比" max="100" value="0"></progress></div><div id="totals"></div></article>
+<article><h2>当前项目</h2><p id="locationInfo"></p><button data-go="connections">接入 Agent</button><button data-go="exchange">打开其他项目</button></article></div>
 <div id="connections" hidden>
 <article><h2>添加 Agent</h2>
 <select aria-label="接入方式" id="protocol"><option value="mcp">通用 MCP · 标准输入输出</option><option value="claude">Claude Code · 自动接续</option><option value="codex">Codex · 自动接续</option></select>
@@ -31,13 +59,13 @@ export const panelHtml = String.raw`
 <div id="links"></div><details><summary>身份注销与数据清理</summary><p>先移交或结束任务，断开全部连接，再输入标识注销。注销永久停用身份，保留公共贡献。外部私有库和备份需由相应宿主确认清理。</p><div id="retired"></div></details></div>
 <div id="exchange" hidden>
 <article><h2>新建或打开项目</h2><label>河图数据目录<input type="text" id="target" placeholder="绝对路径，与代码目录分开"></label><label>新项目标识<input type="text" id="newName" placeholder="例如 shop，仅新建时填写"></label><button id="newProject">新建</button><button id="openProject">打开已有项目</button><p class="sub">新窗口独立运行，结束后请点「停止后台」。</p><div id="nextLink"></div></article>
-<article><h2>导出项目</h2>
+<article id="exportCard"><h2>导出项目</h2>
 <label>业务代码目录<input type="text" id="sourceDir" placeholder="例如 D:\work\shop，不能包含河图数据目录"></label>
 <select id="kind" aria-label="导出方式"><option value="clean">干净源码 · ZIP</option><option value="copy">协作副本 · 加密包</option><option value="handoff">正式移交 · 原库变只读</option></select>
 <p id="scope"></p><p class="sub">仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
 <button id="review">预览文件</button><div id="manifest"></div>
 <button class="primary" id="publish" disabled>确认导出</button></article>
-<article><h2>导入为独立项目</h2><p>只接收可信来源的最新完整包，避免恢复已删除的信息。不会自动合并、覆盖或运行源码。</p>
+<article id="importCard"><h2>导入为独立项目</h2><p>只接收可信来源的最新完整包，避免恢复已删除的信息。不会自动合并、覆盖或运行源码。</p>
 <label>回执路径（与 project.pm 放在一起）<input type="text" id="receipt" placeholder="receipt.json 的完整路径"></label>
 <label>单独收到的传输密钥文件<input type="text" id="keyPath" placeholder="填写 .key 文件路径，不要填写密钥内容"></label>
 <label>新数据目录<input type="text" id="destination" placeholder="尚不存在的目录，父目录须已存在"></label>
@@ -85,7 +113,7 @@ function statusCards(d){
  for(const b of d.links){
  const card=add($('links'),'article','');
  add(card,'b',b.agent+'　');add(card,'span',b.status,'badge');
- add(card,'p',b.folder||b.client);
+ add(card,'p',b.folder||b.client.toUpperCase());
  if(b.at)add(card,'small',b.event+' · '+new Date(b.at).toLocaleString());
  const button=add(card,'button','断开连接');button.disabled=d.locked;
  button.onclick=()=>{
@@ -117,6 +145,12 @@ async function refreshStatus(){
  const d=await control('status',{logs:page==='diagnosis'});
  if(seq!==statusSeq)return;
  info=d;
+ const stages=[['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']];
+ const counts=stages.map(([state])=>Number(d.counts.find(t=>t.state===state)?.n||0));
+ const total=counts.reduce((sum,n)=>sum+n,0),pct=total?Math.floor(100*counts[3]/total):0;
+ $('completion').textContent=total?'完成 '+counts[3]+' / '+total+' 项 · '+pct+'%':'暂无任务';
+ $('completionBar').value=pct;
+ $('totals').textContent=stages.map(([,label],i)=>label+' '+counts[i]).join('　 · 　');
  $('metrics').replaceChildren();
  for(const [name,n] of [['已配置连接',d.links.length],['进行中',d.counts.find(t=>t.state==='RUNNING')?.n||0],['待验收',d.counts.find(t=>t.state==='WAITING')?.n||0],['可用磁盘',d.free+' MiB']]){
  const card=add($('metrics'),'article','');add(card,'small',name);add(card,'b',''+n,'metric')}
@@ -131,7 +165,7 @@ async function refreshStatus(){
  label.append(' '+p.title+(key==='balanced'?' · 默认':''));
  add(card,'p','自动 '+p.count+' 条 × '+p.chars+' 字符');add(card,'p','MCP '+p.search+' 条 × '+p.excerpt+' 字符');
  add(card,'small',p.seconds?'同会话 '+p.seconds/60+' 分钟内跳过已发版本':'每轮允许重复提醒');
- radio.onchange=()=>{$('effect').textContent=p.detail};if(radio.checked)radio.onchange();
+ card.onclick=e=>{if(!e.target.closest('label'))radio.click()};radio.onchange=()=>{$('effect').textContent=p.detail};if(radio.checked)radio.onchange();
  }
  for(const id of ['advice','semantic','autoSave'])$(id).checked=d[id];
  }
