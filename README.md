@@ -8,6 +8,10 @@
 
 只想记下项目决定和待办？打开浏览器就能用，无需注册或提供模型密钥。
 
+![河图演示项目的任务看板，按待开始、进行中、待验收和已完成排列](docs/images/board.png)
+
+<sub>演示项目截图，当前版本的分页和筛选控件略有不同。</sub>
+
 ## 快速开始
 
 从 [GitHub Releases](https://github.com/AutumnRainSong/hetu-memory/releases/latest) 下载与你的电脑对应的文件，完整解压到一个固定位置。
