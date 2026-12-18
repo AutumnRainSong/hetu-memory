@@ -1,0 +1,281 @@
+import { purgeRetiredStore } from './private-memory.ts';
+import { join, isAbsolute } from 'node:path';
+import { fork } from 'node:child_process';
+import { readFileSync, readdirSync, lstatSync, statfsSync } from 'node:fs';
+import { bindings, enrollMcp, retire, revokeMcp } from './connections.ts';
+import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
+import { modeOf, policies, liveMcp } from './context-policy.ts';
+import { scanSource } from './source-package.ts';
+import { publishProject, importCopy } from './exchange.ts';
+import { log } from './log.ts';
+import type { Db } from '../storage/blob-lifecycle.ts';
+// @ts-expect-error shared JavaScript launcher, shipped with the application
+import { connect } from '../../scripts/connect.mjs';
+
+function logs(root: string) {
+  try {
+    const dir = join(root, 'logs');
+    if (!lstatSync(dir).isDirectory()) return [];
+    const file = readdirSync(dir)
+      .filter((n) => /^hetu-\d{4}-\d\d-\d\d\.jsonl$/.test(n))
+      .sort()
+      .pop();
+    if (!file) return [];
+    const path = join(dir, file),
+      st = lstatSync(path);
+    if (!st.isFile() || st.nlink !== 1 || st.size > 6 * 1024 * 1024) return [];
+    return readFileSync(path, 'utf8')
+      .trim()
+      .split('\n')
+      .slice(-150)
+      .reverse()
+      .flatMap((row) => {
+        try {
+          const { time, event, status, trace, code, ms } = JSON.parse(row);
+          if (
+            !/^[a-zA-Z0-9._-]+$/.test(event) ||
+            ['dashboard.snapshot', 'dashboard.panel'].includes(event)
+          )
+            return [];
+          return [
+            [time, event, status, code, ms === undefined ? '' : ms + 'ms', trace]
+              .join(' ')
+              .slice(0, 240),
+          ];
+        } catch {
+          return [];
+        }
+      })
+      .slice(0, 25);
+  } catch {
+    return [];
+  }
+}
+async function launch(env: Record<string, string>) {
+  const child = fork(new URL('./dashboard.ts', import.meta.url), [], {
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { ...process.env, ...env, HETU_BACKGROUND: '1', HETU_PANEL: '1' },
+  });
+  return new Promise<{ url: string }>((resolve, reject) => {
+    const fail = () => {
+      clearTimeout(timer);
+      child.kill();
+      reject(Error('OPEN_FAILED'));
+    };
+    const timer = setTimeout(fail, 20000);
+    child.once('error', fail);
+    child.once('exit', fail);
+    child.once('message', (url) => {
+      if (typeof url !== 'string' || !/^http:\/\/127\.0\.0\.1:\d+\/#[a-f0-9]{64}$/.test(url))
+        return fail();
+      clearTimeout(timer);
+      child.off('exit', fail);
+      child.disconnect();
+      child.unref();
+      resolve({ url });
+    });
+  });
+}
+export function panel(root: string, db: Db, owner: string, project: string, base: string) {
+  let busy = false;
+  const installation = process.env.HETU_PRIVATE_INSTALLATION,
+    keyPath = process.env.HETU_PRIVATE_KEY_FILE;
+  const settings = join(root, 'project.json');
+  const locked = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
+  return async (input: Record<string, unknown>, trace: string) => {
+    const { action } = input;
+    const str = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
+    const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
+    if (s.agent !== base || s.workspace !== owner || s.project !== project)
+      throw Error('INVALID_PROJECT');
+    const links = bindings(root, base);
+    if (action === 'status') {
+      const free = statfsSync(root);
+      const agents = db
+        .prepare(
+          "SELECT agent_id,disabled,(SELECT count(*) FROM tasks WHERE assigned=agent_id AND state NOT IN ('COMPLETED','CANCELLED')) AS pending FROM agent_state WHERE owner_id=?",
+        )
+        .all(owner)
+        .filter((a) => String(a.agent_id).startsWith(base + '-'));
+      return {
+        privateHost: !!(installation && keyPath),
+        links,
+        agents,
+        root,
+        base,
+        owner,
+        project,
+        locked: locked(),
+        mcp: liveMcp(root, readdirSync(root)),
+        mode: modeOf(s.contextMode),
+        policies,
+        advice: s.advice !== false,
+        semantic: s.semantic !== false,
+        autoSave: s.autoSave !== false,
+        free: Math.floor((free.bavail * free.bsize) / 1048576),
+        dbSize: lstatSync(join(root, 'memory.sqlite')).size,
+        logs: input.logs ? logs(root) : [],
+        counts: db
+          .prepare(
+            'SELECT state,count(*) AS n FROM tasks WHERE owner=? AND project=? GROUP BY state',
+          )
+          .all(owner, project),
+      };
+    }
+    if (busy) throw Error('BUSY');
+    if (
+      typeof action !== 'string' ||
+      ![
+        'new',
+        'open',
+        'preferences',
+        'enroll',
+        'disconnect',
+        'retire',
+        'purge',
+        'review',
+        'clean',
+        'copy',
+        'handoff',
+        'import',
+        'check',
+      ].includes(action)
+    )
+      throw Error('INVALID_ACTION');
+    if (locked() && !['new', 'open', 'import', 'check'].includes(action))
+      throw Error('HANDOFF_READ_ONLY');
+    busy = true;
+    const event = 'panel.' + action;
+    log(event, 'start', { trace });
+    try {
+      const folder = str('folder'),
+        alias = str('alias'),
+        client = str('client'),
+        dest = str('destination');
+      if (action === 'check')
+        return {
+          message:
+            db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok' &&
+            !db.prepare('PRAGMA foreign_key_check').get()
+              ? '数据库结构与外键检查通过。附件和外部副本未检查。'
+              : '数据库异常，请停止写入并检查备份。',
+        };
+      if (action === 'new' || action === 'open') {
+        if (!isAbsolute(dest)) throw Error('INVALID_PATH');
+        const next = openLocalProject(
+          dest,
+          action === 'new'
+            ? {
+                workspace: owner,
+                project: str('project'),
+                agent: base,
+                canCreate: s.canCreate,
+                canWrite: s.canWrite,
+              }
+            : undefined,
+        );
+        return await launch(next.dashboardEnv);
+      }
+      if (action === 'import') return await importCopy(str('receipt'), str('keyPath'), dest, base);
+      if (action === 'preferences') {
+        const mode = modeOf(str('mode'));
+        if (
+          mode !== str('mode') ||
+          [input.advice, input.autoSave, input.semantic].some((x) => typeof x !== 'boolean')
+        )
+          throw Error('INVALID_PARAMETER');
+        writeJson(settings, {
+          ...s,
+          contextMode: mode,
+          advice: input.advice,
+          semantic: input.semantic,
+          autoSave: input.autoSave,
+        });
+        for (const [name, k] of [
+          ['ADVICE', 'advice'],
+          ['AUTO_SAVE', 'autoSave'],
+          ['SEMANTIC', 'semantic'],
+        ])
+          process.env['HETU_' + name] = input[k] ? '1' : '0';
+        return { message: '已保存。下次事件即生效。已连接的 MCP 客户端和其他工作台需重启。' };
+      }
+      if (action === 'enroll') {
+        if (client === 'mcp')
+          return {
+            config: enrollMcp(root, alias),
+            message: '把下方配置添加到本机客户端，重启后检查通道状态。请勿分享配置。',
+          };
+        if (
+          !isAbsolute(folder) ||
+          !['claude', 'codex'].includes(client) ||
+          (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias))
+        )
+          throw Error('INVALID_FOLDER');
+        connect(root, folder, client, false, alias);
+        return { message: '已配置。重启客户端，发一条消息后核对最近事件。' };
+      }
+      if (action === 'disconnect') {
+        const b = links.find((v) => v.name === str('name') && v.agent === str('agent'));
+        if (!b) throw Error('NOT_CONNECTED');
+        if (b.client === 'mcp') revokeMcp(root, b.name, b.agent);
+        else {
+          const path = b.folder || folder;
+          if (
+            !isAbsolute(path) ||
+            connectionFile(root, path, b.client as 'codex' | 'claude') !== join(root, b.name)
+          )
+            throw Error('INVALID_FOLDER');
+          connect(root, path, b.client, true);
+        }
+        return { message: '连接已撤销。请在客户端移除旧配置并重启。历史和身份保留。' };
+      }
+      if (action === 'purge') {
+        if (!installation || !keyPath || !str('agent').startsWith(base + '-'))
+          throw Error('MISSING_HOST');
+        const st = lstatSync(keyPath);
+        if (!st.isFile() || st.nlink !== 1 || st.size !== 32) throw Error('INVALID_KEY');
+        const secret = readFileSync(keyPath);
+        try {
+          return purgeRetiredStore(
+            db,
+            installation,
+            secret,
+            owner,
+            project,
+            str('agent'),
+            str('confirm'),
+          );
+        } finally {
+          secret.fill(0);
+        }
+      }
+      if (action === 'retire') {
+        if (!str('agent') || str('confirm') !== str('agent')) throw Error('CONFIRM_REQUIRED');
+        retire(db, root, owner, project, base, str('agent'));
+        return {
+          message: '已注销，不能复用该标识。共享记录留存。外部私有库及备份的清理尚未确认。',
+        };
+      }
+      const exclude = Array.isArray(input.exclude)
+        ? input.exclude.filter((x): x is string => typeof x === 'string')
+        : [];
+      if (action === 'review') return scanSource(folder, root, exclude).manifest;
+      if (action === 'clean' || action === 'copy' || action === 'handoff')
+        return await publishProject(
+          root,
+          s,
+          action,
+          folder,
+          exclude,
+          str('digest'),
+          str('confirm'),
+        );
+      throw Error('INVALID_ACTION');
+    } finally {
+      busy = false;
+    }
+  };
+}
+import { connectionFile } from './guard.ts';

@@ -1,0 +1,127 @@
+import { join, dirname, isAbsolute } from 'node:path';
+import { randomUUID, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
+} from 'node:fs';
+import { handoff, receive, snapshotCopy, recoverHandoff } from '../storage/portable.ts';
+import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
+import { scanSource } from './source-package.ts';
+
+function trustedFile(path: string, max: number) {
+  if (!isAbsolute(path)) throw Error('INVALID_PATH');
+  const st = lstatSync(path);
+  if (!st.isFile() || st.nlink !== 1 || st.size > max) throw Error('INVALID_PATH');
+  return path;
+}
+export async function importCopy(
+  receipt: string,
+  keyPath: string,
+  destination: string,
+  agent: string,
+) {
+  if (!isAbsolute(destination) || existsSync(destination)) throw Error('DESTINATION_EXISTS');
+  const r = JSON.parse(readFileSync(trustedFile(receipt, 8192), 'utf8'));
+  const key = readFileSync(trustedFile(keyPath, 32));
+  if (key.length !== 32 || !['copy', 'handoff'].includes(r.kind)) throw Error('INVALID_RECEIPT');
+  const file = trustedFile(join(dirname(receipt), 'project.pm'), 256 * 1024 * 1024);
+  const staging = mkdtempSync(join(dirname(destination), '.hetu-import-'));
+  const path = join(staging, 'data');
+  try {
+    const info = await receive({
+      file,
+      key,
+      destination: path,
+      owner: r.owner,
+      project: r.project,
+      digest: r.digest,
+      origin: r.origin,
+      parent: r.parent,
+    });
+    openLocalProject(
+      path,
+      { workspace: r.owner, project: r.project, agent, canWrite: true, canCreate: true },
+      undefined,
+      false,
+      '',
+      true,
+    );
+    if (existsSync(destination)) throw Error('DESTINATION_EXISTS');
+    renameSync(path, destination);
+    openLocalProject(destination);
+    return {
+      message:
+        '已导入 ' +
+        info.records +
+        ' 条记录。源码保存在新目录的 source.zip，请核对后解压到单独的工作目录，重新连接 Agent。',
+    };
+  } finally {
+    key.fill(0);
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
+export async function publishProject(
+  root: string,
+  s: LocalProjectSettings,
+  kind: 'clean' | 'copy' | 'handoff',
+  folder: string,
+  exclude: string[],
+  digest: string,
+  confirm: string,
+) {
+  const { zip, manifest } = scanSource(folder, root, exclude);
+  if (manifest.digest !== digest) throw Error('SOURCE_CHANGED');
+  if (kind === 'handoff' && confirm !== '移交 ' + s.project) throw Error('CONFIRM_REQUIRED');
+  const id = randomUUID();
+  const out = join(root, 'exports'),
+    keys = join(root, 'transfer-keys');
+  for (const d of [out, keys]) {
+    if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });
+    if (!lstatSync(d).isDirectory()) throw Error('INVALID_PATH');
+  }
+  const dir = join(out, id);
+  mkdirSync(dir, { mode: 0o700 });
+  const sourceZip = join(dir, 'source.zip');
+  writeFileSync(sourceZip, zip, { flag: 'wx', mode: 0o600 });
+  if (kind === 'clean') return { message: '已导出 ' + sourceZip + ' · ' + digest };
+  const key = randomBytes(32),
+    keyPath = join(keys, id + '.key');
+  writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
+  const scope = { owner: s.workspace, project: s.project };
+  const dbPath = join(root, 'memory.sqlite'),
+    output = join(dir, 'project.pm');
+  try {
+    const opts = {
+      ...scope,
+      dbPath,
+      blobRoot: join(root, 'blobs'),
+      device: id,
+      output,
+      key,
+      sourceZip,
+      approvedSourceHash: digest,
+    };
+    const result = await (kind === 'handoff' ? handoff(opts) : snapshotCopy(opts)).catch((e) => {
+      if (e.message === 'HANDOFF_COMMITTED_USE_RECOVER') return recoverHandoff(dbPath, output, key);
+      throw e;
+    });
+    writeJson(join(dir, 'receipt.json'), { kind, ...scope, ...result });
+    return {
+      message:
+        (kind === 'handoff' ? '原库已只读。' : '原库可继续工作。') +
+        '项目包和回执在 ' +
+        dir +
+        ' 。通过另一条可信渠道单独传送密钥 ' +
+        keyPath,
+    };
+  } finally {
+    key.fill(0);
+    rmSync(sourceZip, { force: true });
+  }
+}

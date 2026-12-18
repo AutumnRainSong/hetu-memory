@@ -1,6 +1,7 @@
-import { readdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { activeConnection, unavailable } from './guard.ts';
+import { panel } from './panel.ts';
+import { bindings } from './connections.ts';
+import { dirname } from 'node:path';
+import { unavailable } from './guard.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -41,27 +42,19 @@ const localBoard = new TaskBoard(sp.raw, owner, project, () => ({
   instance: 'dashboard',
   grants: localEnabled() ? ['assign', 'accept', 'cancel'] : [],
 }));
+const root = dirname(env('DB'));
+const management = panel(root, sp.raw, owner, project, process.env.HETU_AGENT_BASE ?? '');
+const canManage = () => process.env.HETU_PANEL === '1' && localEnabled();
 function connected() {
   if (!localEnabled() || process.env.HETU_AUTO_SAVE === '0') return [];
-  const root = dirname(env('DB'));
-  const names = readdirSync(root);
-  return ['codex', 'claude']
-    .filter((client) =>
-      names.some(
-        (n) =>
-          n.startsWith('binding-' + client + '-') &&
-          /^[a-z-]+[a-f0-9]{64}\.json$/.test(n) &&
-          activeConnection(join(root, n)),
-      ),
-    )
-    .map((client) => process.env.HETU_AGENT_BASE + '-' + client)
-    .filter((agent) =>
+  return [...new Set(bindings(root, process.env.HETU_AGENT_BASE!).map((v) => v.agent))].filter(
+    (agent) =>
       sp.raw
         .prepare(
           'SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id) WHERE disabled=0 AND owner_id=? AND project_id=? AND agent_id=?',
         )
         .get(owner, project, agent),
-    );
+  );
 }
 async function preview(
   id: string,
@@ -163,18 +156,23 @@ async function dashboard(query: string, offset: number) {
     if (items.some((t) => !live.has(t.id + ':' + t.revision))) throw Error('STALE');
   }
   const locked = !!sp.raw.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
+  const agents = locked ? [] : connected();
   return {
     tasks,
     advice: process.env.HETU_ADVICE !== '0',
     autoSave: process.env.HETU_AUTO_SAVE !== '0',
     offset,
     more: page.length > 100,
-    agents: locked ? [] : connected(),
+    agents,
+    mcpAgents: localEnabled()
+      ? agents.filter((a) => a.startsWith(process.env.HETU_AGENT_BASE + '-mcp-'))
+      : [],
     memories,
     agent: auth.agentId,
     project,
     locked,
     background,
+    manage: canManage(),
     write: !locked && auth.capabilities.includes('memory:write'),
     create: !locked && grants().includes('create'),
   };
@@ -185,7 +183,7 @@ const server = createServer(async (req, res) => {
     start = Date.now();
   const event =
     'dashboard.' +
-    (['/', '/snapshot', '/remember', '/create', '/stop', '/task'].includes(req.url ?? '')
+    (['/', '/snapshot', '/remember', '/create', '/stop', '/panel', '/task'].includes(req.url ?? '')
       ? req.url === '/'
         ? 'page'
         : req.url!.slice(1)
@@ -243,6 +241,19 @@ const server = createServer(async (req, res) => {
     const input = JSON.parse(body);
     principal();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (req.url === '/panel' && canManage()) {
+      try {
+        const result = await management(input, trace);
+        if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
+        res.end(JSON.stringify(result));
+      } catch (e) {
+        const message = e instanceof Error ? e.message : '';
+        code = /^[A-Z_]{2,60}$/.test(message) ? message : reason(e);
+        res.statusCode = 409;
+        res.end(JSON.stringify({ error: code }));
+      }
+      return;
+    }
     if (
       req.url === '/task' &&
       localEnabled() &&

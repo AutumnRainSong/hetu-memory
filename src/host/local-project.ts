@@ -21,6 +21,7 @@ export interface LocalProjectSettings {
   agent: string;
   canWrite: boolean;
   canCreate: boolean;
+  contextMode?: import('./context-policy.ts').Mode;
   advice?: boolean;
   semantic?: boolean;
   autoSave?: boolean;
@@ -68,8 +69,10 @@ export function hasLocalProject(directory: string) {
 export function openLocalProject(
   directory: string,
   initial?: LocalProjectSettings,
-  client?: 'claude' | 'codex',
+  client?: 'claude' | 'codex' | 'mcp',
   enroll = false,
+  alias = '',
+  received = false,
 ) {
   const root = resolve(directory);
   const settingsFile = join(root, 'project.json');
@@ -82,8 +85,13 @@ export function openLocalProject(
     settings = initial;
     validateSettings(settings);
     mkdirSync(dirname(root), { recursive: true });
-    if (existsSync(root)) throw Error('请选择尚未存在的项目目录。');
-    mkdirSync(root, { mode: 0o700 });
+    if (received) {
+      if (!existsSync(join(root, 'memory.sqlite')) || !existsSync(join(root, 'source.zip')))
+        throw Error('INVALID_RECEIVE');
+    } else {
+      if (existsSync(root)) throw Error('请选择尚未存在的项目目录。');
+      mkdirSync(root, { mode: 0o700 });
+    }
     writeJson(settingsFile, settings);
   }
   validateSettings(settings);
@@ -96,7 +104,10 @@ export function openLocalProject(
     )
   )
     throw Error('项目文件缺失，请恢复完整的项目目录。');
-  const assistant = client ? settings.agent + '-' + client : settings.agent;
+  if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
+  const assistant = client
+    ? settings.agent + '-' + client + (alias ? '-' + alias : '')
+    : settings.agent;
   const privateFile = join(root, 'project-signing-key.pem');
   const publicFile = join(root, 'public.pem');
   if (!existsSync(privateFile)) {
@@ -159,6 +170,7 @@ export function openLocalProject(
     HETU_OWNER: settings.workspace,
     HETU_PROJECT: settings.project,
     HETU_PUBLIC_KEY: publicFile,
+    HETU_CONTEXT_MODE: settings.contextMode ?? 'balanced',
     HETU_AGENT_BASE: settings.agent,
     HETU_ADVICE: settings.advice === false || process.env.HETU_ADVICE === '0' ? '0' : '1',
     HETU_SEMANTIC: settings.semantic === false || process.env.HETU_SEMANTIC === '0' ? '0' : '1',

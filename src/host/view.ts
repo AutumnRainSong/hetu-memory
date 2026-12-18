@@ -1,3 +1,4 @@
+import { panelStyle, panelHtml, panelScript } from './panel-view.ts';
 export const view = String.raw`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>河图 · 项目工作台</title>
@@ -24,16 +25,17 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 .primary{background:#15634f;border-color:#15634f;color:white} [hidden]{display:none!important}
 @media(max-width:980px){#board{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){#board{grid-template-columns:1fr}header>div{padding:14px 5%;gap:8px}header small{display:none}h1{font-size:24px}main{padding-top:20px}.push{margin-left:0}}
+${panelStyle}
 </style></head>
 <body><header><div><svg viewBox="0 0 40 40" aria-hidden="true"><path stroke="#9bcebb" fill="none" stroke-width="2" d="M20 4 36 20 20 36 4 20Z M4 20H36 M20 4V36"/><g fill="#f4dd9e"><circle cx="20" cy="4" r="4"/><circle cx="20" cy="36" r="4"/><circle cx="4" cy="20" r="4"/><circle cx="36" cy="20" r="4"/></g><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
 <b>河图</b><small>HETU MEMORY</small><span class="push" id="who"></span></div></header>
 <main><div class="line"><div><small>项目工作台</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
-<nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button></nav>
+<nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button><button id="manage" hidden aria-pressed="false">控制中心</button></nav>
 <p role="status" id="notice"></p>
 <div id="work"><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
 <div id="library" hidden><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存记忆</button></form><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
-<div id="cards"></div></div></main>
+<div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
 const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
 if(token)sessionStorage.setItem('access',token);
@@ -46,6 +48,7 @@ async function api(path,args){
  if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
 }
 function showLibrary(on){
+ $('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
  lib=on;$('library').hidden=!on;$('work').hidden=on;
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
 }
@@ -77,10 +80,12 @@ function task(root,t){
   }
   if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
    for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+a,'assign',a);
-   if(!data.agents.length)add(el,'small',data.autoSave?'在启动菜单选 4 连接助手后即可分配。':'自动保存已关，无法接手任务。');
+   if(!data.agents.length)add(el,'small',data.autoSave?'在控制中心接入 Agent 后即可分配。':'自动保存已关，无法接手任务。');
    if(t.assigned){
     add(el,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
-    add(el,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
+    if(data.mcpAgents?.includes(t.assigned)){
+    add(el,'code',t.state==='READY'?'调用 claim_task，taskId 为 '+t.id:'先用 save_progress 保存进度，再调用 submit_task，taskId 为 '+t.id);
+    }else add(el,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
    }
   }
   if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING')action('验收通过','accept');
@@ -97,6 +102,8 @@ function task(root,t){
 }
 function draw(){
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
+ $('manage').hidden=!data?.manage;
+ if(!data?.manage)$('panel').hidden=true;
  if(!data){$('write').hidden=true;return;}
  $('write').hidden=!data.write;$('stop').hidden=!data.background;
  $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
@@ -132,7 +139,7 @@ async function load(){
  draw();
 }
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
-$('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=load;$('reset').onclick=()=>{$('query').value='';load()};
+$('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=()=>{load();refreshStatus()};$('reset').onclick=()=>{$('query').value='';load()};
 $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;
@@ -147,5 +154,6 @@ $('stop').onclick=async()=>{
  try{await api('stop',{});sessionStorage.removeItem('access');location.replace('about:blank');}
  catch(err){$('notice').textContent='停止结果未确认。追踪号 '+err.message;}
 };
+${panelScript}
 showLibrary(true);load();setInterval(()=>{if(!document.hidden)load()},30000);
 </script></body></html>`;

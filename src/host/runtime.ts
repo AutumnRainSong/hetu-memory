@@ -1,3 +1,5 @@
+import { dirname, join } from 'node:path';
+import { readSignal } from './context-policy.ts';
 import { createPublicKey, verify } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { assertValidAuth, type AuthContext } from '../auth/context.ts';
@@ -44,6 +46,13 @@ export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed' |
     sp = new SqliteStorageProvider({ dbPath: env('DB'), blobRoot: root });
   runMigrations(sp.raw);
   function principal() {
+    if (
+      audience === 'hetu-stdio' &&
+      process.env.HETU_LINK_ALIAS &&
+      readSignal(join(dirname(env('DB')), 'binding-mcp-' + process.env.HETU_LINK_ALIAS + '.json'))
+        ?.id !== env('LINK_ID')
+    )
+      throw Error('NOT_CONNECTED');
     if (
       grant.exp <= Date.now() / 1000 ||
       !sp.raw

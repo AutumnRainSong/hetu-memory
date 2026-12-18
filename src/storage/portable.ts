@@ -336,7 +336,14 @@ export type Send = Scope & {
   output: string;
   key: Buffer;
 };
-export async function handoff(o: Send) {
+export function handoff(o: Send) {
+  return publish(o, true);
+}
+// A copy is a separate snapshot. Never silently downgrade a handoff to a copy.
+export function snapshotCopy(o: Send) {
+  return publish(o, false);
+}
+async function publish(o: Send, freeze: boolean) {
   if (!existsSync(o.dbPath) || !existsSync(o.blobRoot) || !o.device || existsSync(o.output))
     throw Error('INVALID_PATH');
   const source = readFileSync(o.sourceZip);
@@ -404,7 +411,7 @@ export async function handoff(o: Send) {
       verifyDb.close();
     }
     if (o.floorDir) inspectDirectory(check, o.floorDir, o.key, !!prev);
-    lock(db, id, digest);
+    if (freeze) lock(db, id, digest);
     db.exec('COMMIT');
     commit = true;
     linkSync(temp, o.output);
@@ -426,7 +433,7 @@ export async function handoff(o: Send) {
       bytes: packet.length,
     };
   } catch (e) {
-    if (commit) throw Error('HANDOFF_COMMITTED_USE_RECOVER');
+    if (commit) throw Error(freeze ? 'HANDOFF_COMMITTED_USE_RECOVER' : 'COPY_PUBLISH_FAILED');
     if (!commit) {
       try {
         db.exec('ROLLBACK');

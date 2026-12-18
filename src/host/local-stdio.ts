@@ -1,10 +1,25 @@
+import { aliasPattern } from './connections.ts';
+import { readSignal } from './context-policy.ts';
+import { join } from 'node:path';
 import { openLocalProject } from './local-project.ts';
 import { log, reason } from './log.ts';
 try {
+  const [, , root, alias, id] = process.argv;
+  if (alias !== undefined) {
+    if (
+      !aliasPattern.test(alias) ||
+      !id ||
+      readSignal(join(root, 'binding-mcp-' + alias + '.json'))?.id !== id
+    )
+      throw Error('NOT_CONNECTED');
+    process.env.HETU_LINK_ID = id;
+    process.env.HETU_LINK_ALIAS = alias;
+  }
   Object.assign(
     process.env,
-    openLocalProject(process.argv[2], undefined, undefined, true).agentEnv,
+    openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias).agentEnv,
   );
+  process.env.HETU_LOCAL_MCP = '1';
   await import('./stdio.ts');
 } catch (e) {
   log('mcp.open', 'error', { code: reason(e) });

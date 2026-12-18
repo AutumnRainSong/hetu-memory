@@ -15,9 +15,10 @@ import { fileURLToPath } from 'node:url';
 import { openLocalProject, writeJson } from '../src/host/local-project.ts';
 import { log } from '../src/host/log.ts';
 
-export function connect(root, folder, client, remove = false) {
+export function connect(root, folder, client, remove = false, alias = '') {
   if (!['codex', 'claude'].includes(client)) throw Error('请选择 codex 或 claude。');
   const cwd = realpathSync(folder);
+  if (!lstatSync(cwd).isDirectory()) throw Error('INVALID_FOLDER');
   const file = join(cwd, client === 'codex' ? '.codex/hooks.json' : '.claude/settings.local.json');
   for (const path of [dirname(file), file]) {
     if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink())
@@ -28,6 +29,10 @@ export function connect(root, folder, client, remove = false) {
     return '"' + s + '"';
   };
   const program = fileURLToPath(new URL('../src/host/hook.ts', import.meta.url));
+  const binding = connectionFile(root, cwd, client);
+  const current = existsSync(binding) ? JSON.parse(readFileSync(binding, 'utf8')).alias || '' : '';
+  if (remove) alias = current;
+  if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const command = [
     process.execPath,
     '--experimental-transform-types',
@@ -35,6 +40,7 @@ export function connect(root, folder, client, remove = false) {
     realpathSync(root),
     cwd,
     client,
+    ...(alias ? [alias] : []),
   ]
     .map(quote)
     .join(' ');
@@ -67,8 +73,8 @@ export function connect(root, folder, client, remove = false) {
     if (entries.length) config.hooks[event] = entries;
     else delete config.hooks[event];
   }
-  const binding = connectionFile(root, cwd, client);
-  if (!remove) openLocalProject(root, undefined, client, true);
+  if (!remove && existsSync(binding) && current !== alias) throw Error('DISCONNECT_FIRST');
+  if (!remove) openLocalProject(root, undefined, client, true, alias);
   else rmSync(binding, { force: true });
   if (changed) {
     mkdirSync(dirname(file), { recursive: true });
@@ -83,7 +89,8 @@ export function connect(root, folder, client, remove = false) {
     }
     writeJson(file, config);
   }
-  if (!remove) writeJson(binding, { client });
+  if (!remove) writeJson(binding, { client, cwd, alias });
+  else rmSync(binding + '.activity', { force: true });
   log(
     'hook.' + client + (remove ? '.disconnect' : '.connect'),
     'ok',

@@ -64,7 +64,7 @@ async function background(project) {
     detached: true,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, ...project.dashboardEnv, HETU_BACKGROUND: '1' },
+    env: { ...process.env, ...project.dashboardEnv, HETU_PANEL: '1', HETU_BACKGROUND: '1' },
   });
   const url = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -245,7 +245,7 @@ async function main(args) {
     console.log('运行日志 ' + join(project.root, 'logs'));
     console.log('项目目录 ' + project.root);
     console.log('助手连接配置 ' + project.agentConfig);
-    await startDashboard(project.dashboardEnv);
+    await startDashboard({ ...project.dashboardEnv, HETU_PANEL: '1' });
   }
 }
 

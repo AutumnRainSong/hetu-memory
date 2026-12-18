@@ -140,3 +140,67 @@ export function openPrivateMemory(
     },
   };
 }
+
+// Only the installation that owns the secret can resolve an external private store.
+// Never accept a database filename or an installation secret from a browser.
+export function purgeRetiredStore(
+  db: InstanceType<typeof DatabaseSync>,
+  installation: string,
+  secret: Uint8Array,
+  owner: string,
+  project: string,
+  agent: string,
+  confirmed: string,
+) {
+  if (
+    secret.byteLength !== 32 ||
+    confirmed !== '清除 ' + agent ||
+    !db
+      .prepare(
+        'SELECT 1 FROM agent_state WHERE owner_id=? AND agent_id=? AND disabled=1 AND NOT EXISTS(SELECT 1 FROM agent_membership WHERE agent_id=?)',
+      )
+      .get(owner, agent, agent)
+  )
+    throw Error('NOT_RETIRED');
+  const key = createHmac('sha256', secret)
+    .update(JSON.stringify(['private-v1', owner, agent, project]))
+    .digest();
+  const dir = join(realpathSync(installation), 'AgentMemory');
+  const file = join(dir, createHmac('sha256', key).update('file').digest('hex') + '.sqlite');
+  key.fill(0);
+  const st = lstatSync(dir);
+  if (!st.isDirectory() || (process.platform !== 'win32' && (st.mode & 0o077) !== 0))
+    throw Error('UNSAFE_DIRECTORY');
+  const target = lstatSync(file, { throwIfNoEntry: false });
+  if (!target) return { message: '本机未找到对应私有库，不能确认其他位置已清理。' };
+  if (
+    !target.isFile() ||
+    target.nlink !== 1 ||
+    ['-journal', '-wal', '-shm'].some((x) => lstatSync(file + x, { throwIfNoEntry: false }))
+  )
+    throw Error('UNSAFE_FILE');
+  const local = new DatabaseSync(file);
+  try {
+    local.exec('PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; BEGIN EXCLUSIVE');
+    if (
+      local
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND (type<>'table' OR name<>'notes')",
+        )
+        .get() ||
+      local.prepare("SELECT group_concat(name) names FROM pragma_table_info('notes')").get()
+        ?.names !== 'id,version,iv,tag,body'
+    )
+      throw Error('INVALID_DB');
+    local.exec('DELETE FROM notes;COMMIT;VACUUM');
+    if (local.prepare('SELECT 1 FROM notes').get()) throw Error('FAILED');
+  } finally {
+    local.close();
+  }
+  const current = lstatSync(file);
+  if (current.dev !== target.dev || current.ino !== target.ino || current.nlink !== 1)
+    throw Error('UNSAFE_FILE');
+  unlinkSync(file);
+  return { message: '该安装目录的私有库已清除。其他设备、备份和存储介质残留未核实。' };
+}
+import { unlinkSync } from 'node:fs';

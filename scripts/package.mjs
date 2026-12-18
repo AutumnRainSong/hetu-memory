@@ -40,6 +40,7 @@ for (const entry of [
   'package.json',
   'package-lock.json',
   'README.md',
+  'docs/images',
   'docs/SETUP.md',
   'docs/ADVANCED.md',
   'docs/ARCHITECTURE.md',

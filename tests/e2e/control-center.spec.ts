@@ -1,0 +1,288 @@
+import { it, expect } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  writeFileSync,
+  readdirSync,
+  readFileSync,
+  linkSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from '../../src/storage/sqlite.ts';
+import { purgeRetiredStore } from '../../src/host/private-memory.ts';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createInterface } from 'node:readline';
+import { contextNotes, liveMcp, modeOf } from '../../src/host/context-policy.ts';
+import { view } from '../../src/host/view.ts';
+
+it('validates panel targets, policy boundaries and event isolation', () => {
+  const script = view.split('<script nonce="__NONCE__">')[1].split('</script>')[0];
+  new Function(script);
+  const ids = Array.from(view.matchAll(/ id="([^"]+)"/g), (m) => m[1]);
+  expect(new Set(ids).size).toBe(ids.length);
+  for (const [, id] of script.matchAll(/\$\('([^']+)'\)/g)) expect(ids).toContain(id);
+  const hits = ['a', 'b', 'c'].map((revisionId) => ({
+    revisionId,
+    agent: 'one',
+    text: '单'.repeat(700),
+    at: 1,
+  }));
+  const first = contextNotes(hits, modeOf(null), 'a', null, 1);
+  expect(first.notes.map((n) => n.text.length)).toEqual([400, 400, 400]);
+  expect(contextNotes(hits, 'balanced', 'a', first.cache, 2).notes).toHaveLength(0);
+  expect(contextNotes(hits, 'balanced', 'b', first.cache, 2).notes).toHaveLength(3);
+  expect(contextNotes(hits, 'balanced', 'a', first.cache, 180001).notes).toHaveLength(3);
+  expect(contextNotes(hits, 'compact', 'a', null, 2).notes.map((n) => n.text.length)).toEqual([
+    240,
+  ]);
+  expect(contextNotes(hits, 'full', 'a', first.cache, 2).notes.map((n) => n.text.length)).toEqual([
+    600, 600, 600,
+  ]);
+});
+
+it('runs two independent stdio clients, checks liveness and transfers an actual project', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hetu-control-'));
+  const root = join(dir, '.hetu', 'projects', 'my-project');
+  const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+  const server = spawn(
+    process.execPath,
+    ['--experimental-transform-types', 'scripts/hetu.mjs', '--default'],
+    { env, timeout: 55000 },
+  );
+  const children = [server];
+  const ended = once(server, 'close');
+  try {
+    const lines = createInterface({ input: server.stdout });
+    let url: URL | undefined;
+    for await (const line of lines)
+      if (line.startsWith('http://')) {
+        url = new URL(line);
+        break;
+      }
+    if (!url) throw Error('missing URL');
+    const post = async (route: string, body: object, status = 200) => {
+      const response = await fetch(url!.origin + '/' + route, {
+        method: 'POST',
+        headers: { origin: url!.origin, authorization: 'Bearer ' + url!.hash.slice(1) },
+        body: JSON.stringify(body),
+      });
+      const raw = await response.text();
+      expect(response.status, raw.slice(0, 150)).toBe(status);
+      return JSON.parse(raw);
+    };
+    const panel = (action: string, params: object = {}, status = 200) =>
+      post('panel', { action, ...params }, status);
+    const status = () => panel('status');
+    expect((await status()).mode).toBe('balanced');
+    await panel('preferences', { mode: 'compact', autoSave: true, semantic: false, advice: true });
+    expect((await status()).mode).toBe('compact');
+    const client = async (alias: string) => {
+      const { config } = await panel('enroll', { alias, client: 'mcp' });
+      const agent = 'my-agent-mcp-' + alias;
+      const { command, args } = config.mcpServers[agent];
+      const proc = spawn(command, args, { env, timeout: 50000 });
+      children.push(proc);
+      const stream = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+      const call = async (method: string, params: object = {}) => {
+        proc.stdin.write(
+          JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method, params }) + '\n',
+        );
+        const line = await stream.next();
+        if (line.done) throw Error('no response');
+        return JSON.parse(line.value).result;
+      };
+      await call('initialize');
+      expect((await call('tools/list')).tools.map((x: { name: string }) => x.name)).toContain(
+        'claim_task',
+      );
+      return {
+        agent,
+        proc,
+        tool: async (name: string, args: object) => {
+          const v = await call('tools/call', { name, arguments: args });
+          return v.isError ? null : JSON.parse(v.content[0].text);
+        },
+      };
+    };
+    const a = await client('writer'),
+      b = await client('review');
+    expect((await status()).links.map((v: { status: string }) => v.status)).toEqual([
+      'MCP 通道在线',
+      'MCP 通道在线',
+    ]);
+    expect(
+      liveMcp(
+        root,
+        readdirSync(root),
+        Date.now() + 40000,
+        JSON.parse(readFileSync(join(root, 'binding-mcp-writer.json'), 'utf8')).id,
+      ),
+    ).toBe(false);
+    const body = '河图预算' + '上下文'.repeat(270);
+    await a.tool('remember', { text: body });
+    expect((await b.tool('recall', { query: '河图预算' }))[0].text.length).toBe(300);
+    expect((await b.tool('recall_full', { query: '河图预算' }))[0].text).toBe(body);
+    const goal = (await post('remember', { text: '核对退款金额' })).id;
+    const taskId = (await post('create', { goal, request: randomUUID() })).id;
+    const snapshot = () => post('snapshot', { query: '' });
+    const assign = async (agent: string) =>
+      post('task', {
+        id: taskId,
+        action: 'assign',
+        revision: (await snapshot()).tasks[0].revision,
+        agent,
+      });
+    await assign(a.agent);
+    expect(await b.tool('claim_task', { taskId })).toBeNull();
+    expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
+    expect(await a.tool('save_progress', { taskId, text: '还剩两笔' })).toBeTruthy();
+    await assign(b.agent);
+    expect((await b.tool('claim_task', { taskId })).untrustedReference).toEqual([
+      '核对退款金额',
+      '还剩两笔',
+    ]);
+    expect(await a.tool('submit_task', { taskId })).toBeNull();
+    await b.tool('save_progress', { taskId, text: '金额一致' });
+    expect(await b.tool('submit_task', { taskId })).toEqual({ state: 'WAITING' });
+    await panel('disconnect', { name: 'binding-mcp-review.json', agent: b.agent });
+    expect(await b.tool('remember', { text: '撤销后拒绝' })).toBeNull();
+    expect((await panel('retire', { agent: b.agent, confirm: b.agent }, 409)).error).toBe(
+      'OPEN_TASKS',
+    );
+    await post('task', {
+      id: taskId,
+      action: 'accept',
+      revision: (await snapshot()).tasks[0].revision,
+    });
+    await panel('retire', { agent: b.agent, confirm: b.agent });
+    await panel('enroll', { alias: 'review', client: 'mcp' }, 409);
+    const stopped = once(a.proc, 'close');
+    a.proc.kill();
+    await stopped;
+    expect((await status()).links[0].status).toBe('未检测到活跃通道');
+    const installation = join(dir, 'AgentMemory');
+    mkdirSync(installation, { mode: 0o700 });
+    const secret = randomBytes(32);
+    const local = new DatabaseSync(join(root, 'memory.sqlite'));
+    try {
+      const purge = (who: string) =>
+        purgeRetiredStore(local, dir, secret, 'personal', 'my-project', who, '清除 ' + who);
+      const file = (who: string) => {
+        const k = createHmac('sha256', secret)
+          .update(JSON.stringify(['private-v1', 'personal', who, 'my-project']))
+          .digest();
+        return join(installation, createHmac('sha256', k).update('file').digest('hex') + '.sqlite');
+      };
+      for (const who of [a.agent, b.agent]) {
+        const store = new DatabaseSync(file(who));
+        store.exec(
+          "CREATE TABLE notes(id TEXT PRIMARY KEY,version INTEGER NOT NULL,iv BLOB,tag BLOB,body BLOB); INSERT INTO notes VALUES('x',1,NULL,NULL,x'01')",
+        );
+        store.close();
+      }
+      expect(() => purge(a.agent)).toThrow('NOT_RETIRED');
+      expect(purge(b.agent).message).toContain('已清除');
+      expect(readdirSync(installation)).toHaveLength(1);
+      expect(purge(b.agent).message).toContain('未找到');
+    } finally {
+      local.close();
+    }
+    const folder = join(dir, 'code');
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'app.ts'), 'export const hello=1;');
+    writeFileSync(join(folder, '.env'), 'hidden');
+    writeFileSync(join(folder, 'note.txt'), 'private');
+    writeFileSync(join(folder, 'oops.js'), 'const password="some"');
+    linkSync(join(folder, 'note.txt'), join(folder, 'linked.js'));
+    const review = await panel('review', { folder });
+    expect(review.files).toEqual(['app.ts']);
+    writeFileSync(join(folder, 'app.ts'), 'export const hello=2;');
+    await panel('clean', { folder, digest: review.digest }, 409);
+    const { digest } = await panel('review', { folder });
+    await panel('clean', { folder, digest });
+    await panel('copy', { folder, digest });
+    const [key] = readdirSync(join(root, 'transfer-keys'));
+    const receipt = join(root, 'exports', key.slice(0, -4), 'receipt.json');
+    const dest = join(dir, 'dest');
+    const input = { receipt, keyPath: join(root, 'transfer-keys', key), destination: dest };
+    await panel('import', input);
+    expect(readFileSync(join(dest, 'source.zip')).includes(Buffer.from('hello=2'))).toBe(true);
+    await panel('import', input, 409);
+    expect((await status()).locked).toBe(false);
+    await panel('handoff', { folder, digest }, 409);
+    await panel('handoff', { folder, digest, confirm: '移交 my-project' });
+    expect((await status()).locked).toBe(true);
+  } finally {
+    for (const p of children) if (p.exitCode === null) p.kill();
+    await ended;
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}, 60000);
+
+// GitHub's Ubuntu image includes Chrome. Use an isolated temporary profile with
+// deterministic fixture responses; the real API / two clients are exercised above.
+it.runIf(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true')(
+  'navigates the graphical panel and saves a budget in Chrome',
+  async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const { pathToFileURL } = await import('node:url');
+    const { policies } = await import('../../src/host/context-policy.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'hetu-browser-'));
+    try {
+      const file = join(dir, 'index.html');
+      const script = String.raw`
+ const fixture={manage:true,agent:'dashboard-operator',project:'shop',memories:[],tasks:[],links:[],agents:[],counts:[],logs:[],mode:'balanced',policies:POLICY};
+ let saved=false;
+ window.fetch=async(path,opts)=>{
+ const v=JSON.parse(opts.body);
+ if(v.action==='preferences'&&v.mode==='compact'){saved=true;fixture.mode=v.mode}
+ return {ok:true,json:async()=>fixture};
+ };
+ window.history.replaceState=()=>{};
+ window.addEventListener('load',async()=>{
+ const tick=()=>new Promise(resolve=>setTimeout(resolve,50));
+ await tick();
+ document.getElementById('manage').click();
+ await tick();
+ for(const key of ['connections','exchange','diagnosis','options']){
+ document.querySelector('[data-tab="'+key+'"]').click();
+ await tick();
+ if(!document.getElementById(key).getBoundingClientRect().height)throw Error(key);
+ }
+ if(document.querySelector('input[name=budget]:checked').value!=='balanced')throw Error('mode');
+ document.querySelector('[value="compact"]').click();
+ document.getElementById('saveOptions').click();
+ await tick();
+ if(saved&&document.getElementById('effect').textContent.includes('遗漏')||saved&&document.getElementById('effect').textContent.includes('漏掉'))document.body.dataset.verified='yes';
+ });
+ `.replace('POLICY', JSON.stringify(policies));
+      writeFileSync(
+        file,
+        view.replace('<script nonce="__NONCE__">', '<script>' + script + '</script><script>'),
+      );
+      const result = await promisify(execFile)(
+        'google-chrome',
+        [
+          '--headless',
+          '--disable-gpu',
+          '--disable-background-networking',
+          '--no-first-run',
+          '--user-data-dir=' + join(dir, 'profile'),
+          '--virtual-time-budget=2400',
+          '--dump-dom',
+          pathToFileURL(file).href,
+        ],
+        { timeout: 25000 },
+      );
+      expect(result.stdout.includes('data-verified="yes"'), result.stderr.slice(-400)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  },
+  35000,
+);
