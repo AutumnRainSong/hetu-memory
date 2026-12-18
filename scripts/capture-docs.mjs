@@ -131,6 +131,7 @@ try {
   async function shot(name, selector) {
     const file = join(out, name + '.png');
     await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => window.scrollTo(0, 0));
     const rect = await page.locator(selector).boundingBox();
     const clip = selector.includes('Card')
       ? {
@@ -140,7 +141,7 @@ try {
           height: rect.height + 20,
         }
       : { x: 0, y: 0, width: 1280, height: rect.y + rect.height + 25 };
-    await page.screenshot({ path: file, clip, animations: 'disabled' });
+    await page.screenshot({ path: file, clip, fullPage: true, animations: 'disabled' });
     assert.ok(existsSync(file));
   }
   await click('#tasks');
@@ -156,6 +157,10 @@ try {
   await tab('options');
   await page.locator('input[value="balanced"]:checked').waitFor();
   await shot('budget', '#options');
+  const inProgress = (await post('snapshot', { query: '' })).tasks.find(
+    (t) => t.state === 'RUNNING',
+  );
+  await writer.call('submit_task', { taskId: inProgress.id });
   await tab('exchange');
   await page.fill('#sourceDir', code);
   await page.selectOption('#kind', 'copy');
