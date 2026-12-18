@@ -59,9 +59,12 @@ jobs:
         shell: bash
         run: |
           cd HeTu
+          for image in overview agents board export import budget; do test -s "docs/images/$image.png"; done
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
           runtime/node --experimental-transform-types --input-type=module <<'NODE'
+          import {spawn} from 'node:child_process';
+          import {createInterface} from 'node:readline';
           import {localDecision} from './src/coordination/semantic.ts';
           import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';
           import {join} from 'node:path';
@@ -73,7 +76,25 @@ jobs:
           assert.equal((await localDecision('[分工] ' + task)).mode, 'collaborative');
           process.env.HETU_SEMANTIC = '0';
           assert.equal((await localDecision(task)).semantic, undefined);
-          openLocalProject(join(process.env.RUNNER_TEMP,'smoke'),defaultProjectSettings);
+          const root = join(process.env.RUNNER_TEMP,'smoke');
+          openLocalProject(root,defaultProjectSettings);
+          const app=spawn(process.execPath,['--experimental-transform-types','scripts/hetu.mjs','--project',root],{timeout:30000});
+          try {
+            const output=createInterface({input:app.stdout});
+            let ready=false;
+            for await(const line of output){
+              if(!line.startsWith('http://127.0.0.1:'))continue;
+              const url=new URL(line);
+              const page=await (await fetch(url.origin)).text();
+              assert.ok(page.includes('控制中心'));
+              const status=await fetch(url.origin+'/panel',{method:'POST',headers:{origin:url.origin,authorization:'Bearer '+url.hash.slice(1)},body:JSON.stringify({action:'status'})});
+              assert.equal(status.status,200);
+              assert.equal((await status.json()).mode,'balanced');
+              ready=true;
+              break;
+            }
+            assert.ok(ready);
+          } finally {app.kill()}
           NODE
       - if: runner.os == 'Windows'
         run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
@@ -103,7 +124,31 @@ jobs:
         run: |
           sha256sum HeTu-* > SHA256SUMS
           gh release upload v1.1.0 HeTu-* SHA256SUMS --clobber
-          gh release edit v1.1.0 --notes "本次同版本更新在 Windows 和 Linux 安装包内置 BGE 中文语义复核。菜单 6 可切换轻量模式。请在旧版菜单 4 断开助手，退出并备份数据目录，再完整解压新版并重连。Windows 双击 Start.cmd，Linux 运行 sh start.sh。
+          cat > release-notes.md <<EOF
+          ## 河图记忆 · 多 Agent 控制中心
 
-          本次构建源码 https://github.com/$GH_REPO/tree/$GITHUB_SHA
-          页面自动生成的 Source code 对应最初的 v1.1.0 标签。需要新版源码请使用上方构建链接。"
+          在同一台电脑上给不同 Agent 分配任务，记录进度，换会话后接着做。Windows 和 Linux 安装包都包含运行环境、离线 BGE 中文模型和图文指南。
+
+          | 系统 | 下载并完整解压 | 启动 |
+          | --- | --- | --- |
+          | Windows x64 | [HeTu-windows-x64.zip](https://github.com/$GH_REPO/releases/download/v1.1.0/HeTu-windows-x64.zip) | 双击 Start.cmd |
+          | Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/$GH_REPO/releases/download/v1.1.0/HeTu-linux-x64.tar.gz) | 在 HeTu 目录运行 sh start.sh |
+
+          首次启动按回车，在本机浏览器打开终端显示的完整地址。进入 **控制中心 → Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
+
+          ![控制中心](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/overview.png)
+
+          - **任务交接**　Agent 可以查询自己的待办、接手、保存进度和提交验收。面板区分本机通道在线与近期事件。
+          - **项目移交**　先预览源码清单，再选干净源码、协作副本或正式移交。正式移交成功后原库只读。导入使用新目录。
+          - **用量管理**　默认均衡，可选精简或完整。日志与数据库自检集中在控制中心。
+
+          **从旧版升级**　这是 v1.1.0 同版更新。先断开旧连接、退出程序并备份数据目录，再解压到新程序目录，重新连接 Agent。不要覆盖数据目录。
+
+          [图文指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/SETUP.md) · [本次构建源码](https://github.com/$GH_REPO/archive/$GITHUB_SHA.zip) · [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.0/SHA256SUMS)
+
+          下方 GitHub 自动生成的 Source code 对应初始标签。请使用上方构建源码获取本次更新。
+          EOF
+          gh release edit v1.1.0 --title "河图记忆 v1.1.0 · 多 Agent 控制中心" --notes-file release-notes.md
+          gh release download v1.1.0 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
+          cmp SHA256SUMS verified/SHA256SUMS
+          (cd verified && sha256sum -c SHA256SUMS)
