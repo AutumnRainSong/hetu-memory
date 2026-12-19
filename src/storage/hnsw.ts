@@ -1,3 +1,4 @@
+import type { VectorBounds } from './vector-bounds.ts';
 import type { Db } from './blob-lifecycle.ts';
 import { sha256 } from './blob-store.ts';
 import type { MemoryNode } from './types.ts';
@@ -51,7 +52,9 @@ function layer(
   level: number,
   ef: number,
   allowed?: Set<string>,
+  bounds?: VectorBounds,
 ) {
+  const norm = bounds ? Math.sqrt(dot(q, q)) : 0;
   const neighbors = db.prepare('SELECT dst FROM ann_edges WHERE src=? AND level=?');
   const vector = db.prepare('SELECT vector FROM embeddings WHERE revision_id=?');
   const visited = new Set<string>(),
@@ -60,9 +63,12 @@ function layer(
   function visit(id: string) {
     if (visited.has(id) || (allowed && !allowed.has(id))) return;
     visited.add(id);
+    if (best.length === ef && bounds?.below(id, q, norm, best[ef - 1].score)) return;
     const bytes = vector.get(id)?.vector;
     if (!(bytes instanceof Uint8Array) || bytes.length !== q.byteLength) return;
-    const p = { id, score: dot(q, vectorView(bytes)) };
+    const x = vectorView(bytes);
+    bounds?.remember(id, x);
+    const p = { id, score: dot(q, x) };
     if (best.length === ef && rank(p, best[ef - 1]) >= 0) return;
     insertRanked(best, p);
     if (best.length > ef) best.pop();
@@ -83,10 +89,11 @@ export function nearest(
   height: number,
   limit: number,
   allowed: Set<string>,
+  bounds?: VectorBounds,
 ) {
   for (let level = height; level > 0; level--)
-    seed = layer(db, q, seed, level, 1, allowed)[0]?.id ?? seed;
-  return layer(db, q, seed, 0, Math.max(64, limit * 2), allowed).slice(0, limit);
+    seed = layer(db, q, seed, level, 1, allowed, bounds)[0]?.id ?? seed;
+  return layer(db, q, seed, 0, Math.max(64, limit * 2), allowed, bounds).slice(0, limit);
 }
 // Runs inside the same write transaction as projection replacement.
 export function connect(db: Db, id: string, bucket: string, q: Float32Array) {

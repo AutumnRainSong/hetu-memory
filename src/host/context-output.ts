@@ -1,0 +1,70 @@
+import { createRequire } from 'node:module';
+import { log } from './log.ts';
+const require = createRequire(import.meta.url);
+// Loading the full vocabulary in every short-lived hook would slow down the
+// default path. No provider calls. Interpret special token strings as text.
+export function tokenCount(text: string): number {
+  if (!text) return 0;
+  const { countTokens } =
+    require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
+  return countTokens(text, { disallowedSpecial: new Set() });
+}
+export function cut(text: string, n: number) {
+  return text.slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
+}
+// Prefer an exact match over a boilerplate opening when a record is long.
+export function excerpt(text: string, n: number, query = '') {
+  if (text.length <= n || !query || query.length > n / 2) return cut(text, n);
+  const at = text.indexOf(query);
+  if (at < 0 || at + query.length <= n) return cut(text, n);
+  let start = Math.min(text.length - n + 1, at - Math.floor(n / 3));
+  if (/[\uDC00-\uDFFF]/.test(text[start])) start++;
+  return '…' + cut(text.slice(start), n - 1);
+}
+type Row = { text: string };
+// Count after JSON escaping. Never cache an omitted or partially sent row as complete.
+export function fit<T extends Row>(
+  rows: T[],
+  serialize: (rows: T[]) => string,
+  cap: number,
+  trim: (row: T, text: string) => T,
+  focus = '',
+) {
+  const full = serialize(rows);
+  if (!cap) return { rows, chars: full.length, tokens: undefined, clipped: 0 };
+  const tokens = tokenCount(full);
+  if (tokens <= cap) return { rows, chars: full.length, tokens, clipped: 0 };
+  const kept: T[] = [];
+  for (const row of rows) {
+    if (tokenCount(serialize([...kept, row])) <= cap) {
+      kept.push(row);
+      continue;
+    }
+    const shorten = (n: number) => trim(row, excerpt(row.text, n, focus) + '…');
+    let lo = 0,
+      hi = row.text.length;
+    while (lo + 1 < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (tokenCount(serialize([...kept, shorten(mid)])) <= cap) lo = mid;
+      else hi = mid;
+    }
+    if (lo >= 24) kept.push(shorten(lo));
+    break;
+  }
+  const sent = serialize(kept),
+    used = tokenCount(sent);
+  return { rows: kept, chars: sent.length, tokens: used, clipped: tokens - used };
+}
+export function recordUsage(
+  channel: 'auto' | 'mcp' | 'full',
+  result: { rows: unknown[]; chars: number; tokens?: number; clipped: number },
+  reused: number,
+) {
+  log('context.' + channel, 'ok', {
+    count: result.rows.length,
+    chars: result.chars,
+    tokens: result.tokens,
+    clipped: result.clipped,
+    reused,
+  });
+}

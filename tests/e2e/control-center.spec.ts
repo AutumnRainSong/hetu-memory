@@ -17,6 +17,9 @@ import { purgeRetiredStore } from '../../src/host/private-memory.ts';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { contextNotes, liveMcp, modeOf } from '../../src/host/context-policy.ts';
+import { tokenCount, excerpt } from '../../src/host/context-output.ts';
+import { budgetAt, projectBudget } from '../../src/host/budget.ts';
+import { historyBlock, sessionCache, recordHook } from '../../src/host/context-policy.ts';
 import { view } from '../../src/host/view.ts';
 
 it('validates panel targets, policy boundaries and event isolation', () => {
@@ -42,6 +45,88 @@ it('validates panel targets, policy boundaries and event isolation', () => {
   expect(contextNotes(hits, 'full', 'a', first.cache, 2).notes.map((n) => n.text.length)).toEqual([
     600, 600, 600,
   ]);
+});
+
+it('preserves budgets across old settings and all intermediate slider positions', () => {
+  for (const [mode, level] of [
+    ['compact', 25],
+    ['balanced', 50],
+    ['full', 75],
+  ] as const)
+    expect(projectBudget({ contextMode: mode })).toEqual(budgetAt(level));
+  for (let i = 1; i <= 100; i++) {
+    const a = budgetAt(i - 1),
+      b = budgetAt(i);
+    for (const key of ['chars', 'count', 'search', 'excerpt'] as const)
+      expect(b[key]).toBeGreaterThanOrEqual(a[key]);
+    expect(b.seconds).toBeLessThanOrEqual(a.seconds);
+  }
+  expect(budgetAt(0).count).toBe(0);
+  expect(budgetAt(100).count).toBe(8);
+  expect(() => budgetAt(50.5)).toThrow();
+});
+
+it('reuses only the appropriate excerpt and never loses clipped or new information', () => {
+  const text = '退款'.repeat(280) + '手续费核算方式' + '😀'.repeat(200);
+  const hit = { revisionId: 'rev_1', agent: 'dev', at: 1, text };
+  const options = { reuse: true, prompt: '退款' };
+  const first = contextNotes(
+    [hit, { ...hit, revisionId: 'rev_2' }, { ...hit, agent: 'other', revisionId: 'rev_3' }],
+    'balanced',
+    'x',
+    null,
+    1,
+    options,
+  );
+  expect(first.notes).toHaveLength(2);
+  expect(first.reused).toBe(1);
+  const next = contextNotes([hit], 'balanced', 'x', first.cache, 2, {
+    reuse: true,
+    prompt: '手续费核算方式',
+  });
+  expect(next.notes[0].text).toContain('手续费核算方式');
+  expect(contextNotes([hit], 'balanced', 'x', first.cache, 3, { reuse: false }).notes).toHaveLength(
+    1,
+  );
+  const saved = contextNotes([], 'balanced', 'x', null, 3, {
+    reuse: true,
+    ownRevision: hit.revisionId,
+  });
+  expect(contextNotes([hit], 'balanced', 'x', saved.cache, 4, options).notes).toHaveLength(0);
+  expect(
+    contextNotes([{ ...hit, revisionId: 'rev_2' }], 'balanced', 'x', saved.cache, 4, options).notes,
+  ).toHaveLength(1);
+  expect(contextNotes([hit], 'balanced', 'y', saved.cache, 4, options).notes).toHaveLength(1);
+  const cap = { reuse: true, cap: 150 };
+  const limited = contextNotes([hit], 'balanced', 'x', null, 1, cap);
+  expect(limited.notes).toHaveLength(1);
+  const focused = contextNotes([hit], 'balanced', 'x', null, 1, {
+    ...cap,
+    prompt: '手续费核算方式',
+  });
+  expect(focused.notes[0].text).toContain('手续费核算方式');
+  expect(tokenCount(historyBlock(focused.notes))).toBeLessThanOrEqual(150);
+  expect(
+    contextNotes([hit], 'balanced', 'x', null, 1, { reuse: true, prompt: '请核实' + hit.text })
+      .notes,
+  ).toHaveLength(0);
+  expect(limited.result.clipped).toBeGreaterThan(0);
+  expect(tokenCount(historyBlock(limited.notes))).toBeLessThanOrEqual(150);
+  expect(contextNotes([hit], 'balanced', 'x', limited.cache, 2, cap).notes).toEqual(limited.notes);
+  expect(excerpt('abc😀', 4)).toBe('abc');
+  expect(tokenCount('<|endoftext|>')).toBeGreaterThan(1);
+  const dir = mkdtempSync(join(tmpdir(), 'hetu-seen-')),
+    file = join(dir, 'binding.json');
+  try {
+    writeFileSync(file, '{}');
+    recordHook(file, 'Stop', saved.cache);
+    recordHook(file, 'UserPromptSubmit', contextNotes([], 'balanced', 'y', null, 9, options).cache);
+    expect(sessionCache(file, 'x')).toEqual(saved.cache);
+    expect(sessionCache(file, 'z')).toBeFalsy();
+    expect(readFileSync(file + '.activity', 'utf8')).not.toContain(hit.revisionId);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it('runs two independent stdio clients, checks liveness and transfers an actual project', async () => {
@@ -92,7 +177,34 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     } finally {
       await request('stop', {});
     }
-    await panel('preferences', { mode: 'compact', autoSave: true, semantic: false, advice: true });
+    const prefs = {
+      level: 37,
+      tokenCap: 256,
+      prefixReuse: true,
+      vectorInt8: false,
+      autoSave: true,
+      semantic: false,
+      advice: true,
+    };
+    for (const invalid of [
+      { level: -1 },
+      { level: 101 },
+      { level: 1.5 },
+      { tokenCap: 1 },
+      { tokenCap: 32769 },
+      { vectorInt8: 1 },
+      { prefixReuse: 'true' },
+    ])
+      await panel('preferences', { ...prefs, ...invalid }, 409);
+    await panel('preferences', prefs);
+    expect((await status()).budget.level).toBe(37);
+    await panel('preferences', {
+      mode: 'compact',
+      tokenCap: 0,
+      autoSave: true,
+      semantic: false,
+      advice: true,
+    });
     expect((await status()).mode).toBe('compact');
     const client = async (alias: string) => {
       const { config } = await panel('enroll', { alias, client: 'mcp' });
@@ -138,7 +250,22 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     ).toBe(false);
     const body = '河图预算' + '上下文'.repeat(270);
     await a.tool('remember', { text: body });
-    expect((await b.tool('recall', { query: '河图预算' }))[0].text.length).toBe(300);
+    const q = { query: '河图预算' };
+    const first = await b.tool('recall', q);
+    expect(first[0].text.length).toBe(300);
+    expect(await b.tool('recall', { ...q, prefixRevisionIds: [first[0].revisionId] })).toEqual([]);
+    expect(await b.tool('recall', { ...q, prefixRevisionIds: ['rev_unknown'] })).toEqual(first);
+    expect(await b.tool('recall', { ...q, prefixRevisionIds: ['bad'] })).toBe(null);
+    expect(await b.tool('recall', { ...q, prefixRevisionIds: Array(33).fill('rev_1') })).toBe(null);
+    expect(await b.tool('recall', { ...q, remainingTokens: 127 })).toBe(null);
+    const tight = await b.tool('recall', { ...q, remainingTokens: 196 });
+    expect(tight[0].truncated).toBe(true);
+    expect(tokenCount(JSON.stringify(tight))).toBeLessThanOrEqual(196);
+    expect(await b.tool('recall', q)).toEqual(first);
+    const usage = (await panel('status', { usage: true })).usage;
+    expect(usage.reused).toBe(1);
+    expect(usage.measured).toBe(1);
+    expect(usage.clipped).toBeGreaterThan(0);
     expect((await b.tool('recall_full', { query: '河图预算' }))[0].text).toBe(body);
     const goal = (await post('remember', { text: '核对退款金额' })).id;
     const taskId = (await post('create', { goal, request: randomUUID() })).id;

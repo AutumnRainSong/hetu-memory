@@ -70,9 +70,11 @@ jobs:
           import {spawn} from 'node:child_process';
           import {createInterface} from 'node:readline';
           import {localDecision} from './src/coordination/semantic.ts';
+          import {tokenCount} from './src/host/context-output.ts';
           import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';
           import {join} from 'node:path';
           import assert from 'node:assert/strict';
+          assert.ok(tokenCount('河图') > 0);
           const task = '实现文件分片并行上传';
           const result = await localDecision(task);
           assert.equal(result.semantic, 'adjusted');
@@ -93,7 +95,12 @@ jobs:
               assert.ok(page.includes('控制中心'));
               const status=await fetch(url.origin+'/panel',{method:'POST',headers:{origin:url.origin,authorization:'Bearer '+url.hash.slice(1)},body:JSON.stringify({action:'status'})});
               assert.equal(status.status,200);
-              assert.equal((await status.json()).mode,'balanced');
+              const settings=await status.json();
+              assert.equal(settings.mode,'balanced');
+              assert.equal(settings.budget.level,50);
+              assert.equal(settings.prefixReuse,true);
+              assert.equal(settings.vectorInt8,false);
+              assert.ok(page.includes('id="level"'));
               ready=true;
               break;
             }
@@ -117,6 +124,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: HeTu-*
@@ -126,11 +136,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          sha256sum HeTu-* > SHA256SUMS
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
+          gh release view v1.1.2 --json name,body > "$RUNNER_TEMP/previous.json"
+          git archive --format=zip --prefix=hetu-memory/ -o HeTu-source.zip "$GITHUB_SHA"
+          unzip -tq HeTu-source.zip
+          sha256sum HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
           cat > release-notes.md <<EOF
-          ## 河图记忆 · 检索与多 Agent 状态刷新
+          ## 河图记忆 · 提示词复用与召回调节
 
-          本版加快项目记忆搜索和多 Agent 连接状态刷新。沿用现有 SQLite 数据库和项目目录，无需转换数据或安装额外服务。安装包自带运行环境、离线 BGE 中文模型和图文指南。
+          在 **控制中心 → 模型与 Token** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。沿用现有 SQLite 数据库和项目目录，无需转换数据或安装额外服务。安装包自带运行环境、离线 BGE 中文模型和图文指南。
 
           | 系统 | 下载并完整解压 | 启动 |
           | --- | --- | --- |
@@ -139,10 +155,13 @@ jobs:
 
           首次启动按回车，在本机浏览器打开终端显示的完整地址。进入 **控制中心 → Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
 
-          ![控制中心](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/overview.png)
+          ![模型与 Token](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/budget.png)
 
           ### 这次改了什么
 
+          - 自动接续会短期跳过同一会话里已有的回复。支持 MCP 的客户端可以标记已读版本，按需获取增量。
+          - 可以为单次记忆设置 Token 上限，查看最近用量。需要更多细节时仍可用 recall_full 展开。
+          - 已有向量索引的项目可以试用 Int8 预筛选，默认关闭。预筛选保留原向量算分，不直接改变 Token 数。
           - 关键词搜索先确定可见范围，命中后再计算相关度。保留原分词、排序与权限检查。
           - 向量检索减少数据复制，建索引时减少重复排序。默认的自动接续仍使用关键词检索。
           - 控制中心每次刷新只检查一轮本机通道，按 Agent 汇总待办。接手、改派和验收规则保持不变。
@@ -151,16 +170,32 @@ jobs:
 
           **从旧版升级**　先断开旧连接、退出程序并备份数据目录，再解压到新程序目录，重新连接 Agent。不要覆盖数据目录。
 
-          [图文指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/SETUP.md) · [本次构建源码](https://github.com/$GH_REPO/archive/$GITHUB_SHA.zip) · [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)
+          [图文指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/SETUP.md) · [本次构建源码 HeTu-source.zip](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-source.zip) · [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)
 
-          下方 Source code 与安装包来自同一次提交。
+          本次更新保留原版号。安装包与 HeTu-source.zip 来自 [同一次提交](https://github.com/$GH_REPO/commit/$GITHUB_SHA)。GitHub 自动生成的 Source code 仍指向首次发布的标签。
           EOF
-          gh release create v1.1.2 HeTu-windows-x64.zip HeTu-linux-x64.tar.gz SHA256SUMS --target "$GITHUB_SHA" --latest --title "河图记忆 v1.1.2 · 检索与多 Agent 状态刷新" --notes-file release-notes.md
-          test "$(gh api "repos/$GH_REPO/commits/v1.1.2" --jq .sha)" = "$GITHUB_SHA"
+          backup="$RUNNER_TEMP/previous"
+          mkdir -p "$backup"
+          gh release download v1.1.2 --dir "$backup" --pattern 'HeTu-*' --pattern SHA256SUMS
+          (cd "$backup" && sha256sum -c SHA256SUMS)
+          jq -r .body "$RUNNER_TEMP/previous.json" > "$RUNNER_TEMP/previous.md"
+          restore() {
+            trap - ERR
+            gh release upload v1.1.2 "$backup"/HeTu-* "$backup"/SHA256SUMS --clobber
+            if [ ! -f "$backup/HeTu-source.zip" ]; then
+              gh release delete-asset v1.1.2 HeTu-source.zip --yes || true
+            fi
+            gh release edit v1.1.2 --title "$(jq -r .name "$RUNNER_TEMP/previous.json")" --notes-file "$RUNNER_TEMP/previous.md"
+            exit 1
+          }
+          trap restore ERR
+          gh release upload v1.1.2 HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
+          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 提示词复用与召回调节" --notes-file release-notes.md
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
           mkdir -p verified
           gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
           cmp SHA256SUMS verified/SHA256SUMS
           (cd verified && sha256sum -c SHA256SUMS)
+          trap - ERR
           cat SHA256SUMS
           gh release view v1.1.2 --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'

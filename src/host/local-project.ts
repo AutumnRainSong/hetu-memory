@@ -1,3 +1,4 @@
+import { projectBudget, validLevel, validCap } from './budget.ts';
 import {
   createPrivateKey,
   createPublicKey,
@@ -21,7 +22,11 @@ export interface LocalProjectSettings {
   agent: string;
   canWrite: boolean;
   canCreate: boolean;
-  contextMode?: import('./context-policy.ts').Mode;
+  contextMode?: import('./budget.ts').Mode;
+  contextLevel?: number;
+  prefixReuse?: boolean;
+  tokenCap?: number;
+  vectorInt8?: boolean;
   advice?: boolean;
   semantic?: boolean;
   autoSave?: boolean;
@@ -52,6 +57,10 @@ function validateSettings(settings: LocalProjectSettings) {
       (id) => typeof id === 'string' && idPattern.test(id),
     ) ||
     settings.agent === dashboardIdentity ||
+    (settings.contextLevel !== undefined && !validLevel(settings.contextLevel)) ||
+    (settings.tokenCap !== undefined && !validCap(settings.tokenCap)) ||
+    (settings.prefixReuse !== undefined && typeof settings.prefixReuse !== 'boolean') ||
+    (settings.vectorInt8 !== undefined && typeof settings.vectorInt8 !== 'boolean') ||
     (settings.semantic !== undefined && typeof settings.semantic !== 'boolean') ||
     (settings.advice !== undefined && typeof settings.advice !== 'boolean') ||
     (settings.autoSave !== undefined && typeof settings.autoSave !== 'boolean') ||
@@ -170,7 +179,11 @@ export function openLocalProject(
     HETU_OWNER: settings.workspace,
     HETU_PROJECT: settings.project,
     HETU_PUBLIC_KEY: publicFile,
-    HETU_CONTEXT_MODE: settings.contextMode ?? 'balanced',
+    HETU_CONTEXT_MODE: projectBudget(settings).mode,
+    HETU_CONTEXT_LEVEL: String(projectBudget(settings).level),
+    HETU_TOKEN_CAP: String(settings.tokenCap ?? 0),
+    HETU_PREFIX_REUSE: settings.prefixReuse === false ? '0' : '1',
+    HETU_VECTOR_INT8: settings.vectorInt8 === true ? '1' : '0',
     HETU_AGENT_BASE: settings.agent,
     HETU_ADVICE: settings.advice === false || process.env.HETU_ADVICE === '0' ? '0' : '1',
     HETU_SEMANTIC: settings.semantic === false || process.env.HETU_SEMANTIC === '0' ? '0' : '1',

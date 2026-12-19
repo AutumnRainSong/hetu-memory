@@ -42,12 +42,14 @@
 
 准备交班时，先保存代码。展开 **改派、接手与提交**，把卡片改派给复核 Agent，请它接手并继续。最后由你检查实际文件并验收。河图交接任务记录，代码仍由工作目录或 Git 管理。
 
+在 **控制中心 → 模型与 Token** 拖动滑杆。日常用默认的 **50 均衡**，只想按需查资料就调到 **0**，换人接手时可临时调到 **100**。已有的任务目标和进度不受影响。
+
 **同一项目的 Agent 会共享项目记录。** 不同工作请分别建库。接入的客户端可能把召回内容发送给它使用的模型服务。
 
 | 你想做什么 | 操作指南 |
 | --- | --- |
 | 添加连接、判断是否在线、移除 Agent | [Agent 管理](docs/SETUP.md#添加-agent) |
-| 减少重复发送的历史记录 | [精简、均衡和完整模式](docs/SETUP.md#上下文预算) |
+| 调节召回量、减少提示词重复 | [0 到 100 的滑杆和 Token 上限](docs/SETUP.md#上下文预算) |
 | 复制项目或换电脑 | [导出、移交和导入](docs/SETUP.md#导出与导入) |
 | 接手没成功、任务进度没更新 | [接续中断时如何恢复](docs/ADVANCED.md#接续中断时如何恢复) |
 
@@ -73,7 +75,7 @@ flowchart TB
 
 ## 从源码启动
 
-下载 [v1.1.2 源码](https://github.com/AutumnRainSong/hetu-memory/archive/refs/tags/v1.1.2.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
+下载 [v1.1.2 更新版源码](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-source.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
 
 ```sh
 npm install

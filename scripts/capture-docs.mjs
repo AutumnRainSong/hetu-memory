@@ -73,6 +73,7 @@ try {
       );
       const answer = JSON.parse((await input.next()).value);
       assert.ok(answer.result && !answer.result.isError, method);
+      return answer.result;
     }
     await rpc('initialize', {});
     return { name, call: (name, args) => rpc('tools/call', { name, arguments: args }) };
@@ -113,7 +114,9 @@ try {
     '两列金额已对齐，还需要核对跨月退款。',
   );
   await task('整理下次发布的升级说明');
-  browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome' });
+  browser = await chromium.launch({
+    executablePath: process.env.HETU_CHROME || '/usr/bin/google-chrome',
+  });
   const page = await browser.newPage({
     viewport: { width: 1280, height: 900 },
     deviceScaleFactor: 1.25,
@@ -154,7 +157,14 @@ try {
   await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
   await page.fill('#alias', 'planner');
   await shot('agents', '#connections');
+  const firstRecall = await reviewer.call('recall', { query: '订单', remainingTokens: 512 });
+  const prefixRevisionIds = JSON.parse(firstRecall.content[0].text)
+    .filter((x) => !x.truncated)
+    .map((x) => x.revisionId);
+  assert.ok(prefixRevisionIds.length);
+  await reviewer.call('recall', { query: '订单', prefixRevisionIds, remainingTokens: 512 });
   await tab('options');
+  await page.locator('#usage').filter({ hasText: '2 次输出' }).waitFor();
   await page.locator('input[value="balanced"]:checked').waitFor();
   await shot('budget', '#options');
   await page.locator('#modes article').filter({ hasText: '精简' }).locator('p').first().click();
@@ -164,6 +174,26 @@ try {
   await page.locator('#feedback').filter({ hasText: '已保存' }).waitFor();
   await page.waitForFunction(() => !working);
   assert.equal((await post('panel', { action: 'status' })).mode, 'compact');
+  for (const level of [0, 100, 37]) {
+    await page.locator('#level').fill(String(level));
+    await page
+      .locator('#budgetValue')
+      .filter({ hasText: level + ' / 100' })
+      .waitFor();
+    await page.fill('#tokenCap', '1024');
+    await page.check('#vectorInt8');
+    await click('#saveOptions');
+    await page.locator('#feedback').filter({ hasText: '已保存' }).waitFor();
+    await page.waitForFunction(() => !working);
+    const status = await post('panel', { action: 'status' });
+    assert.equal(status.budget.level, level);
+    assert.equal(status.tokenCap, 1024);
+    assert.equal(status.vectorInt8, true);
+  }
+  await tab('overview');
+  await tab('options');
+  await page.locator('#budgetValue').filter({ hasText: '自定义' }).waitFor();
+  assert.equal(await page.inputValue('#level'), '37');
   await tab('diagnosis');
   await click('#check');
   await page.locator('#feedback').filter({ hasText: '外键检查通过' }).waitFor();

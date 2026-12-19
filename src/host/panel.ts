@@ -1,10 +1,19 @@
 import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
 import { fork } from 'node:child_process';
-import { readFileSync, readdirSync, lstatSync, statfsSync } from 'node:fs';
+import {
+  openSync,
+  closeSync,
+  fstatSync,
+  readSync,
+  readFileSync,
+  readdirSync,
+  lstatSync,
+  statfsSync,
+} from 'node:fs';
 import { bindings, connectionSnapshot, enrollMcp, retire, revokeMcp } from './connections.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
-import { modeOf, policies } from './context-policy.ts';
+import { budgetAt, projectBudget, policies, modeOf, validCap, validLevel } from './budget.ts';
 import { scanSource } from './source-package.ts';
 import { publishProject, importCopy } from './exchange.ts';
 import { log } from './log.ts';
@@ -12,6 +21,57 @@ import type { Db } from '../storage/blob-lifecycle.ts';
 // @ts-expect-error shared JavaScript launcher, shipped with the application
 import { connect } from '../../scripts/connect.mjs';
 
+function recentUsage(root: string) {
+  const total = { samples: 0, chars: 0, measured: 0, tokens: 0, reused: 0, clipped: 0 };
+  try {
+    const dir = join(root, 'logs');
+    const file = join(dir, 'hetu-' + new Date().toISOString().slice(0, 10) + '.jsonl');
+    if (!lstatSync(dir).isDirectory() || !lstatSync(file).isFile()) return total;
+    const fd = openSync(file, 'r');
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.nlink !== 1) return total;
+      const buf = Buffer.alloc(Math.min(131072, st.size));
+      const pos = st.size - buf.length;
+      const n = readSync(fd, buf, 0, buf.length, pos);
+      for (const line of buf
+        .toString('utf8', 0, n)
+        .split('\n')
+        .slice(pos ? 1 : 0)
+        .reverse()) {
+        try {
+          const r = JSON.parse(line);
+          if (
+            !['context.auto', 'context.mcp', 'context.full'].includes(r.event) ||
+            r.status !== 'ok'
+          )
+            continue;
+          if (
+            ![r.chars, r.reused, r.clipped, r.tokens ?? 0].every(
+              (x) => Number.isSafeInteger(x) && x >= 0 && x < 1000000,
+            )
+          )
+            continue;
+          total.chars += r.chars;
+          total.reused += r.reused;
+          total.clipped += r.clipped;
+          if (typeof r.tokens === 'number') {
+            total.measured++;
+            total.tokens += r.tokens;
+          }
+          if (++total.samples === 50) break;
+        } catch {
+          /* Partial line or unrelated record. */
+        }
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    /* No log yet. */
+  }
+  return total;
+}
 function logs(root: string) {
   try {
     const dir = join(root, 'logs');
@@ -122,7 +182,12 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         project,
         locked: locked(),
         mcp: snapshot.online.has('default'),
-        mode: modeOf(s.contextMode),
+        mode: projectBudget(s).mode,
+        budget: projectBudget(s),
+        prefixReuse: s.prefixReuse !== false,
+        vectorInt8: s.vectorInt8 === true,
+        tokenCap: s.tokenCap ?? 0,
+        usage: input.usage === true ? recentUsage(root) : undefined,
         policies,
         advice: s.advice !== false,
         semantic: s.semantic !== false,
@@ -194,14 +259,26 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       if (action === 'import') return await importCopy(str('receipt'), str('keyPath'), dest, base);
       if (action === 'preferences') {
         const mode = modeOf(str('mode'));
+        const level =
+          input.level === undefined && mode === str('mode') ? policies[mode].level : input.level;
+        const cap = input.tokenCap === undefined ? (s.tokenCap ?? 0) : input.tokenCap;
         if (
-          mode !== str('mode') ||
+          !validLevel(level) ||
+          !validCap(cap) ||
+          (input.level !== undefined && input.mode !== undefined) ||
+          [input.prefixReuse, input.vectorInt8].some(
+            (x) => x !== undefined && typeof x !== 'boolean',
+          ) ||
           [input.advice, input.autoSave, input.semantic].some((x) => typeof x !== 'boolean')
         )
           throw Error('INVALID_PARAMETER');
         writeJson(settings, {
           ...s,
-          contextMode: mode,
+          contextMode: budgetAt(level).mode,
+          contextLevel: level,
+          tokenCap: cap,
+          prefixReuse: input.prefixReuse ?? s.prefixReuse ?? true,
+          vectorInt8: input.vectorInt8 ?? s.vectorInt8 ?? false,
           advice: input.advice,
           semantic: input.semantic,
           autoSave: input.autoSave,

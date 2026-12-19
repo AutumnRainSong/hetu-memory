@@ -65,8 +65,29 @@ it('persists multiple graph layers, isolates projects, cascades removal and tole
     if ((await query(i))[0]?.revision_id === ids[i].revisionId) correct++;
   expect(correct).toBeGreaterThanOrEqual(100);
   expect((await query(103)).every((h) => h.scope.project_id === 'p')).toBe(true);
+  const accelerated = new SqliteStorageProvider({ dbPath: join(root, 'db'), vectorInt8: true });
+  const compare = async (i: number) =>
+    expect(
+      await accelerated.vectorSearch(vector(i), 5, a, { model: 'manual', project: 'p' }),
+    ).toEqual(await query(i));
+  try {
+    for (let i = 0; i < 103; i += 4) await compare(i);
+    await sp.indexVector(ids[82].revisionId, vector(0), a);
+    await compare(0);
+    accelerated.raw.exec('BEGIN IMMEDIATE');
+    accelerated.raw
+      .prepare('UPDATE embeddings SET vector=? WHERE revision_id=?')
+      .run(new Uint8Array(vector(12).buffer), ids[0].revisionId);
+    await accelerated.vectorSearch(vector(12), 5, a, { model: 'manual', project: 'p' });
+    accelerated.raw.exec('ROLLBACK');
+    await compare(0);
+    const n = ids[8];
+    expect((await sp.purge(n.nodeId, a, 'user', { expectedRevision: n.revisionId })).ok).toBe(true);
+    await compare(8);
+  } finally {
+    accelerated.close();
+  }
   const n = ids[8];
-  expect((await sp.purge(n.nodeId, a, 'user', { expectedRevision: n.revisionId })).ok).toBe(true);
   expect(count('ann_vertices')).toBe(103);
   expect(
     sp.raw.prepare('SELECT * FROM ann_edges WHERE src=? OR dst=?').all(n.revisionId, n.revisionId),

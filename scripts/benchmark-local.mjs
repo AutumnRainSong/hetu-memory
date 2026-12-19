@@ -87,75 +87,87 @@ try {
   }
   sp.close();
   sp = new SqliteStorageProvider(opts);
-  const idsMap = new Map(ids.map((v, i) => [v, i]));
-  const db = sp.raw;
-  const options = { model: 'manual', project: 'p' };
-  await sp.query({ text: '退款', scope }, auth);
-  await sp.vectorSearch(data[0], 8, auth, options);
-  let correct = 0,
-    hybridCorrect = 0;
-  for (let i = 0; i < queries; i++) {
-    const q = data[rows + i];
-    const truth = data
-      .slice(0, rows)
-      .map((x, k) => ({ k, v: dot(x, q) }))
-      .sort((a, b) => b.v - a.v)
-      .slice(0, 8);
-    const text = [
-      '退款 amount',
-      'batch' + (i % 37),
-      'missing',
-      '订单',
-      '库存 报表',
-      'field' + (i % 80),
-    ][i % 6];
-    const lex = await measure('bm25', () => sp.query({ text, scope }, auth));
+  const quantized = new SqliteStorageProvider({ ...opts, vectorInt8: true });
+  try {
+    const idsMap = new Map(ids.map((v, i) => [v, i]));
+    const db = sp.raw;
+    const options = { model: 'manual', project: 'p' };
+    await sp.query({ text: '退款', scope }, auth);
+    await sp.vectorSearch(data[0], 8, auth, options);
+    let correct = 0,
+      hybridCorrect = 0;
+    for (let i = 0; i < queries; i++) {
+      const q = data[rows + i];
+      const truth = data
+        .slice(0, rows)
+        .map((x, k) => ({ k, v: dot(x, q) }))
+        .sort((a, b) => b.v - a.v)
+        .slice(0, 8);
+      const text = [
+        '退款 amount',
+        'batch' + (i % 37),
+        'missing',
+        '订单',
+        '库存 报表',
+        'field' + (i % 80),
+      ][i % 6];
+      const lex = await measure('bm25', () => sp.query({ text, scope }, auth));
 
-    checks.push(lex.map((h) => [idsMap.get(h.revision_id), Number(h.score.toPrecision(12))]));
-    assert.equal(lex.length === 0, text === 'missing');
-    const hits = await measure('vector', () => sp.vectorSearch(q, 8, auth, options));
-    const hybrid = await measure('hybridVectorOnly', () =>
-      hybridRecall(sp, auth, 'missing', q, 8, options),
-    );
-    await measure('hybridMixed', () => hybridRecall(sp, auth, text, q, 8, options));
-    correct += truth.filter((p) => hits.some((h) => ids[p.k] === h.revision_id)).length;
-    hybridCorrect += truth.filter((p) => hybrid.some((h) => ids[p.k] === h.revision_id)).length;
-    await measure('get', () => sp.get({ kind: 'revision', revisionId: ids[i] }, auth));
-  }
-  for (let i = 0; i < 32; i++) {
-    const alias = 'client' + i;
+      checks.push(lex.map((h) => [idsMap.get(h.revision_id), Number(h.score.toPrecision(12))]));
+      assert.equal(lex.length === 0, text === 'missing');
+      const baseline = () => measure('vector', () => sp.vectorSearch(q, 8, auth, options));
+      const accelerated = () =>
+        measure('vectorInt8', () => quantized.vectorSearch(q, 8, auth, options));
+      // Alternate which connection runs first to avoid a consistent warm-cache advantage.
+      const [hits, filtered] =
+        i % 2 ? [await baseline(), await accelerated()] : [await accelerated(), await baseline()];
+      assert.deepEqual(filtered, hits);
+      const hybrid = await measure('hybridVectorOnly', () =>
+        hybridRecall(sp, auth, 'missing', q, 8, options),
+      );
+      await measure('hybridMixed', () => hybridRecall(sp, auth, text, q, 8, options));
+      correct += truth.filter((p) => hits.some((h) => ids[p.k] === h.revision_id)).length;
+      hybridCorrect += truth.filter((p) => hybrid.some((h) => ids[p.k] === h.revision_id)).length;
+      await measure('get', () => sp.get({ kind: 'revision', revisionId: ids[i] }, auth));
+    }
+    for (let i = 0; i < 32; i++) {
+      const alias = 'client' + i;
+      writeFileSync(
+        join(root, 'binding-mcp-' + alias + '.json'),
+        JSON.stringify({ id: alias, alias, client: 'mcp' }),
+      );
+      writeFileSync(
+        join(root, 'mcp-' + (90000000 + i) + '.lease'),
+        JSON.stringify({ id: alias, at: Date.now() - 60000 }),
+      );
+    }
     writeFileSync(
-      join(root, 'binding-mcp-' + alias + '.json'),
-      JSON.stringify({ id: alias, alias, client: 'mcp' }),
+      join(root, 'mcp-' + process.pid + '.lease'),
+      JSON.stringify({ id: 'client0', at: Date.now() }),
     );
-    writeFileSync(
-      join(root, 'mcp-' + (90000000 + i) + '.lease'),
-      JSON.stringify({ id: alias, at: Date.now() - 60000 }),
-    );
-  }
-  writeFileSync(
-    join(root, 'mcp-' + process.pid + '.lease'),
-    JSON.stringify({ id: 'client0', at: Date.now() }),
-  );
-  for (let i = 0; i < queries; i++) {
-    const links = await measure('bindings32', () => bindings(root, 'agent'));
-    assert.equal(links.filter((l) => l.status === 'MCP 通道在线').length, 1);
-  }
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    for (let i = 0; i < queries; i++) {
+      const links = await measure('bindings32', () => bindings(root, 'agent'));
+      assert.equal(links.filter((l) => l.status === 'MCP 通道在线').length, 1);
+    }
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 
-  console.log(
-    JSON.stringify({
-      rows,
-      queries,
-      immediateSelfOf100: immediateSelf,
-      node: process.version,
-      order: 'p50/p95/p99 ms',
-      ms: summarize(),
-      bm25Checksum: createHash('sha256').update(JSON.stringify(checks)).digest('hex'),
-      recallAt8: correct / (queries * 8),
-      hybridRecallAt8: hybridCorrect / (queries * 8),
-    }),
-  );
+    console.log(
+      JSON.stringify({
+        rows,
+        queries,
+        identicalInt8Queries: queries,
+        immediateSelfOf100: immediateSelf,
+        node: process.version,
+        order: 'p50/p95/p99 ms',
+        ms: summarize(),
+        bm25Checksum: createHash('sha256').update(JSON.stringify(checks)).digest('hex'),
+        recallAt8: correct / (queries * 8),
+        hybridRecallAt8: hybridCorrect / (queries * 8),
+      }),
+    );
+  } finally {
+    quantized.close();
+  }
 } finally {
   sp.close();
   rmSync(root, { force: true, recursive: true });

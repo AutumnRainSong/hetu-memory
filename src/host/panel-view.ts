@@ -1,3 +1,4 @@
+import { budgetAt } from './budget.ts';
 export const panelStyle = String.raw`
 #panel{display:grid;grid-template-columns:164px minmax(0,1fr);gap:24px}
 #panel aside{display:flex;flex-direction:column;gap:6px}
@@ -21,7 +22,15 @@ export const panelStyle = String.raw`
 #panel #metrics article:nth-child(3){border-color:#c89341}
 #panel #metrics article:nth-child(4){border-color:#6889aa}
 #panel #metrics .metric{margin-top:6px;letter-spacing:-.5px}
-#panel #modes article{background:#f6f8f6;cursor:pointer;margin:0}
+#panel #modes{grid-template-columns:repeat(auto-fit,minmax(min(100%,138px),1fr));gap:8px}
+#panel #modes p{font-size:13px;margin:0;color:#496358}
+#panel #modes label{white-space:nowrap}
+#panel #level{width:100%;padding:0;cursor:pointer;display:block;margin:15px 0}
+#panel #budgetValue{font-size:16px;font-weight:650;margin-left:auto;color:#11604d}
+#panel #preview{background:#e9f3ee;border-radius:8px;padding:12px 16px;font-size:14px}
+#panel #tokenCap{width:100px;padding:5px 9px;margin:0 8px}
+#panel #options small{color:#536962;display:block;line-height:1.7}
+#panel #modes article{padding:13px 10px;background:#f6f8f6;cursor:pointer;margin:0}
 #panel #modes article:has(input:checked){background:#e9f7ef;border-color:#147057;box-shadow:inset 0 0 0 1px #147057}
 #panel #modes label{margin:0 0 12px;font-weight:650}
 #panel #effect{color:#205946;font-size:14px;margin-top:16px}
@@ -70,8 +79,21 @@ export const panelHtml = String.raw`
 <label>单独收到的传输密钥文件<input type="text" id="keyPath" placeholder="填写 .key 文件路径，不要填写密钥内容"></label>
 <label>新数据目录<input type="text" id="destination" placeholder="尚不存在的目录，父目录须已存在"></label>
 <button id="receive">校验并导入</button></article></div>
-<div id="options" hidden><article><h2>自动接续的上下文预算</h2><p>调整自动带入的历史正文。MCP 主动检索可用 recall_full 展开。任务目标和检查点不受此设置影响。字符数不等同于模型计费 Token。</p><div id="modes" class="tiles"></div><p id="effect"></p></article>
-<article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 根据任务内容建议分工</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><button class="primary" id="saveOptions">保存设置</button></article></div>
+<div id="options" hidden><article>
+<div class="summaryLine"><h2>每次带入多少记忆</h2><output id="budgetValue" for="level"></output></div>
+<small>向左减少提示词里的历史，向右补充更多线索。任务目标和检查点始终保留。</small>
+<input type="range" min="0" max="100" value="50" step="1" id="level" aria-label="召回强度">
+<div id="modes" class="tiles"></div>
+<p id="effect"></p><div id="preview" aria-live="polite"></div>
+<label><input type="checkbox" id="prefixReuse"> 跳过对话里已有的记忆</label>
+<small>自动接续按会话短期去重。主动搜索仅跳过客户端明确标记的已有记录。需要重新读取时可用 recall_full。</small>
+<label>单次记忆上限<input type="number" id="tokenCap" min="0" max="32768" required> Token</label>
+<small>填 0 关闭。可填 128 至 32768，例如 1024。按 o200k_base 本地计算，首次加载较慢。展开原文不受限。</small>
+</article>
+<article><h2>本机最近用量</h2><p id="usage"></p><small>取当天 UTC 日志末尾最多 50 次记忆输出。只记录数量，模型缓存命中和账单请在服务商处查看。</small></article>
+<article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 根据任务内容建议分工</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><label><input type="checkbox" id="vectorInt8"> 向量检索使用 Int8 预筛选</label>
+<small>只影响已配置向量索引的项目。连续搜索时可减少向量读取，频繁写入时可能更慢。切换后重启 MCP 客户端。</small>
+<button class="primary" id="saveOptions">保存设置</button></article></div>
 <div id="diagnosis" hidden><article><h2>数据健康</h2><button id="check">检查数据库</button></article><article><h2>最近运行日志</h2><p class="sub">最近日志文件中的最多 25 条事件，按追踪号核对。</p><pre id="events"></pre></article></div>
 </div></div>
 `;
@@ -138,11 +160,26 @@ function statusCards(d){
  btn.onclick=()=>{const check=prompt('永久注销，请输入 '+a.agent_id);if(check===a.agent_id)run('retire',{agent:check,confirm:check})};
  }
 }
+const budgetLevels=${JSON.stringify(
+  Array.from({ length: 101 }, (_, i) => {
+    const p = budgetAt(i);
+    return [p.count, p.chars, p.search, p.excerpt, p.seconds];
+  }),
+)};
+function showBudget(){
+ const level=Number($('level').value),[count,chars,search,excerpt,seconds]=budgetLevels[level];
+ const selected=Object.entries(info.policies).find(([,p])=>p.level===level);
+ for(const el of document.querySelectorAll('input[name=budget]'))el.checked=el.value===selected?.[0];
+ $('budgetValue').textContent=(selected?.[1].title||'自定义')+'　'+level+' / 100';
+ $('effect').textContent=selected?.[1].detail||(level<50?'少带入历史，长记录可用 recall_full 展开。':level<75?'增加主动搜索的覆盖范围，缩短重复提醒间隔。':'增加自动带入的历史，每轮都可能重复提醒。');
+ $('preview').textContent=(count?'自动 '+count+' 条 × '+chars+' 字符':'不自动附加历史')+'　·　MCP '+search+' 条 × '+excerpt+' 字符'+(count?'　·　'+(seconds&&$('prefixReuse').checked?seconds+' 秒内跳过重复片段':'允许重复提醒'):'');
+}
+$('level').oninput=showBudget;$('prefixReuse').onchange=showBudget;
 async function refreshStatus(){
  if($('panel').hidden)return;
  const seq=++statusSeq;
  try{
- const d=await control('status',{logs:page==='diagnosis'});
+ const d=await control('status',{logs:page==='diagnosis',usage:page==='options'});
  if(seq!==statusSeq)return;
  info=d;
  const stages=[['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']];
@@ -154,20 +191,24 @@ async function refreshStatus(){
  $('metrics').replaceChildren();
  for(const [name,n] of [['已配置连接',d.links.length],['进行中',d.counts.find(t=>t.state==='RUNNING')?.n||0],['待验收',d.counts.find(t=>t.state==='WAITING')?.n||0],['可用磁盘',d.free+' MiB']]){
  const card=add($('metrics'),'article','');add(card,'small',name);add(card,'b',''+n,'metric')}
- $('locationInfo').textContent=d.owner+' / '+d.project+' · '+(d.locked?'已移交，只读':'本机项目')+'\n'+d.root+'\n数据库 '+(d.dbSize/1048576).toFixed(2)+' MiB · 上下文 '+d.policies[d.mode].title;
+ $('locationInfo').textContent=d.owner+' / '+d.project+' · '+(d.locked?'已移交，只读':'本机项目')+'\n'+d.root+'\n数据库 '+(d.dbSize/1048576).toFixed(2)+' MiB · 上下文 '+d.budget.title;
  $('events').textContent=d.logs.join('\n')||'暂无日志';
  statusCards(d);
+ if(d.usage){
+ const u=d.usage;
+ $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
+ }
  if(page==='options'&&needsOptions){
  needsOptions=false;$('modes').replaceChildren();
  for(const [key,p] of Object.entries(d.policies)){
  const card=add($('modes'),'article',''),label=add(card,'label','');
  const radio=add(label,'input','');radio.type='radio';radio.name='budget';radio.value=key;radio.checked=d.mode===key;
- label.append(' '+p.title+(key==='balanced'?' · 默认':''));
- add(card,'p','自动 '+p.count+' 条 × '+p.chars+' 字符');add(card,'p','MCP '+p.search+' 条 × '+p.excerpt+' 字符');
- add(card,'small',p.seconds?'同会话 '+p.seconds/60+' 分钟内跳过已发版本':'每轮允许重复提醒');
- card.onclick=e=>{if(!e.target.closest('label'))radio.click()};radio.onchange=()=>{$('effect').textContent=p.detail};if(radio.checked)radio.onchange();
+ label.append(' '+p.title);
+ add(card,'p',key==='balanced'?'50 · 默认':p.level+' · '+({minimal:'按需查询',compact:'局部修改',full:'排查问题',maximum:'恢复背景'})[key]);
+ card.onclick=e=>{if(!e.target.closest('label'))radio.click()};radio.onchange=()=>{$('level').value=p.level;showBudget()};
  }
- for(const id of ['advice','semantic','autoSave'])$(id).checked=d[id];
+ for(const id of ['advice','semantic','autoSave','prefixReuse','vectorInt8'])$(id).checked=d[id];
+ $('level').value=d.budget.level;$('tokenCap').value=d.tokenCap;showBudget();
  }
  }catch(e){if(seq===statusSeq){$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
 }
@@ -178,7 +219,12 @@ $('protocol').onchange=()=>{
 };
 $('protocol').onchange();
 $('enroll').onclick=()=>{if(confirm('确认让此 Agent 接入当前项目共享记忆？'))run('enroll',{client:val('protocol'),alias:val('alias'),folder:val('cwd')},r=>{$('configResult').textContent=r.config?JSON.stringify(r.config,null,2):''})};
-$('saveOptions').onclick=()=>run('preferences',{mode:document.querySelector('input[name=budget]:checked').value,advice:$('advice').checked,autoSave:$('autoSave').checked,semantic:$('semantic').checked});
+$('saveOptions').onclick=()=>{
+ const cap=$('tokenCap'),n=Number(cap.value);
+ if(!cap.reportValidity())return;
+ if(n>0&&n<128)return say('请填 0 关闭计量，或输入 128 到 32768 的整数。',true);
+ return run('preferences',{level:Number(val('level')),tokenCap:n,prefixReuse:$('prefixReuse').checked,vectorInt8:$('vectorInt8').checked,advice:$('advice').checked,autoSave:$('autoSave').checked,semantic:$('semantic').checked});
+};
 $('check').onclick=()=>run('check');
 for(const key of ['new','open'])$(key+'Project').onclick=()=>run(key,{destination:val('target'),project:val('newName')},r=>{
  $('nextLink').replaceChildren();const a=add($('nextLink'),'a','进入项目 →');a.href=r.url;a.target='_blank';a.rel='noopener noreferrer';
