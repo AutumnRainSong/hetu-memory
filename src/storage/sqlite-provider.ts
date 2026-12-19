@@ -5,7 +5,7 @@ import {
   type TransferAuthority,
   type ImportResult,
 } from './luoshu.ts';
-import { connect, partition, nearest, dot } from './hnsw.ts';
+import { connect, partition, nearest, dot, vectorView } from './hnsw.ts';
 /** SqliteStorageProvider v2（Review R2）
  *
  *  核心变化（相对 R1）：
@@ -251,19 +251,34 @@ export class SqliteStorageProvider implements StorageTx {
     }
 
     const terms = [...new Set(tokens(q.text ?? ''))].slice(0, 8);
-    const visible = `SELECT n.*, so.value AS sensitivity_value FROM nodes n
-      LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE ${where.join(' AND ')}`;
-    // Corpus statistics only use authorized, visible current revisions.
+    const from = `FROM nodes n LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
+      WHERE ${where.join(' AND ')}`;
+    // Only carry revision keys and lengths through ranking. A correlated sum
+    // reads idx_search_terms_rev once per visible revision, not once per hit.
+    // COUNT(len) excludes unindexed/empty documents, just like the old inner join.
+    const needles = terms.map(() => '?').join(',');
     const sql = terms.length
-      ? `WITH visible AS (${visible}),
-      lengths AS (SELECT t.revision_id, SUM(tf) len FROM search_terms t JOIN visible USING(revision_id) GROUP BY t.revision_id),
-      stats AS (SELECT COUNT(*) total,AVG(len) mean FROM lengths),
-      matched AS (SELECT t.*,len,COUNT(*) OVER(PARTITION BY term) df FROM search_terms t JOIN lengths USING(revision_id)
-        WHERE term IN (${terms.map(() => '?').join(',')})),
-      ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
-        FROM matched CROSS JOIN stats GROUP BY revision_id)
-      SELECT visible.*,score FROM visible JOIN ranked USING(revision_id) ORDER BY score DESC,visible.content_hash,revision_id LIMIT 100`
-      : `${visible} ORDER BY n.ingested_at DESC,n.rowid DESC LIMIT 100`;
+      ? `WITH visible AS MATERIALIZED (SELECT n.revision_id ${from}),
+        matched AS MATERIALIZED (
+          SELECT t.revision_id,t.tf,COUNT(*) OVER(PARTITION BY term) df
+          FROM search_terms t WHERE t.term IN (${needles})
+          AND t.revision_id IN (SELECT revision_id FROM visible)
+        ),
+        lengths AS MATERIALIZED (
+          SELECT v.revision_id,
+            (SELECT SUM(tf) FROM search_terms t WHERE t.revision_id=v.revision_id) len
+          FROM visible v WHERE EXISTS (SELECT 1 FROM matched)
+        ),
+        stats AS (SELECT COUNT(len) total, AVG(len) mean FROM lengths),
+        ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
+          FROM matched JOIN lengths USING(revision_id) CROSS JOIN stats GROUP BY revision_id),
+        best AS MATERIALIZED (SELECT r.revision_id,score,n.content_hash
+          FROM ranked r JOIN nodes n USING(revision_id)
+          ORDER BY score DESC,n.content_hash,r.revision_id LIMIT 100)
+        SELECT n.*,so.value AS sensitivity_value,b.score FROM best b JOIN nodes n USING(revision_id)
+          LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
+          ORDER BY b.score DESC,b.content_hash,b.revision_id`
+      : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY n.ingested_at DESC,n.rowid DESC LIMIT 100`;
     const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
       score?: number;
     })[];
@@ -997,12 +1012,14 @@ export class SqliteStorageProvider implements StorageTx {
     this.db.exec('SAVEPOINT vector_snapshot');
     try {
       const candidates = this.db
-        .prepare(`SELECT n.*,so.value sensitivity_value,g.bucket,g.height FROM nodes n JOIN embeddings e USING(revision_id)
+        .prepare(`SELECT n.revision_id,n.node_id,n.owner_id,n.layer,n.project_id,n.agent_id,
+      n.visibility,n.shared_with,so.value sensitivity_value,g.bucket,g.height FROM nodes n JOIN embeddings e USING(revision_id)
       LEFT JOIN ann_vertices g ON g.id=n.revision_id
       LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id WHERE owner_id=? AND content_state='FULL' AND version_state='CURRENT'
       AND n.revision_id NOT IN (SELECT revision_id FROM unavailable) AND length(e.vector)=? AND e.model=? AND (? IS NULL OR (n.layer='project' AND n.project_id=?))
       ORDER BY g.height DESC,n.revision_id`);
-      const groups = new Map<string, Map<string, MemoryNode>>();
+      type Candidate = Pick<MemoryNode, 'revision_id' | 'node_id' | 'scope'>;
+      const groups = new Map<string, Map<string, Candidate>>();
       const heights = new Map<string, number>();
       for (const r of candidates.iterate(
         a.ownerId,
@@ -1011,14 +1028,18 @@ export class SqliteStorageProvider implements StorageTx {
         options?.project ?? null,
         options?.project ?? null,
       ) as unknown as Iterable<NodeRow & { bucket: string | null; height: number }>) {
-        const n = this.rowToNode(r);
-        if (!isVisible(a, n.scope, n.sensitivity)) continue;
+        const scope = this.rowToScope(r);
+        if (!isVisible(a, scope, (r.sensitivity_value ?? 'normal') as Sensitivity)) continue;
         const key = r.bucket ?? '';
         if (!groups.has(key)) {
           groups.set(key, new Map());
           heights.set(key, r.height);
         }
-        groups.get(key)!.set(n.revision_id, n);
+        groups.get(key)!.set(r.revision_id, {
+          revision_id: asRevisionId(r.revision_id),
+          node_id: asNodeId(r.node_id),
+          scope,
+        });
       }
       const read = this.db.prepare('SELECT vector FROM embeddings WHERE revision_id=?');
       for (const [key, nodes] of groups) {
@@ -1031,8 +1052,7 @@ export class SqliteStorageProvider implements StorageTx {
           scores = [];
           for (const id of nodes.keys()) {
             const bytes = read.get(id)?.vector;
-            if (bytes instanceof Uint8Array)
-              scores.push({ id, score: dot(v, new Float32Array(Uint8Array.from(bytes).buffer)) });
+            if (bytes instanceof Uint8Array) scores.push({ id, score: dot(v, vectorView(bytes)) });
           }
         }
         for (const { id, score } of scores) {

@@ -197,10 +197,10 @@ Windows 和 Linux 安装包已带齐模型，启动后可离线使用。源码�
 
 ## 升级河图
 
-打开安装目录中的 `package.json`，查看 `version` 字段。新版显示 `1.1.1`。下载后可以用发布页的 `SHA256SUMS` 核对安装包。
+打开安装目录中的 `package.json`，查看 `version` 字段。新版显示 `1.1.2`。下载后可以用发布页的 `SHA256SUMS` 核对安装包。
 
 1. 记下原项目数据目录。先断开原来的事件连接，退出工作台、后台进程和 Agent，备份整个数据目录。
-2. 下载[发布页](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.1)中按系统命名的压缩包，完整解压到新的程序目录。不要覆盖数据目录。
+2. 下载[发布页](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2)中按系统命名的压缩包，完整解压到新的程序目录。不要覆盖数据目录。
 3. 默认项目按回车打开，自定义项目选择 **2**，填写原数据目录。核对最近的任务和记录，再重新连接 Agent。原 MCP 配置指向旧程序时，请在新工作台断开旧连接，重新生成并导入配置。
 
 发布页下方的 **Source code** 是本版源码，需要自行安装 Node.js 和依赖。想直接启动，请下载上方对应系统的安装包。

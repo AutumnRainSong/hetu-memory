@@ -150,7 +150,14 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
         revision: (await snapshot()).tasks[0].revision,
         agent,
       });
+    const counts = async () => {
+      const { agents } = await status();
+      return [a.agent, b.agent].map(
+        (id) => agents.find((entry: { agent_id: string }) => entry.agent_id === id)?.pending,
+      );
+    };
     await assign(a.agent);
+    expect(await counts()).toEqual([1, 0]);
     expect(await a.tool('my_tasks', {})).toEqual([
       { taskId, state: 'READY', title: '核对退款金额' },
     ]);
@@ -159,6 +166,7 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
     expect(await a.tool('save_progress', { taskId, text: '还剩两笔' })).toBeTruthy();
     await assign(b.agent);
+    expect(await counts()).toEqual([0, 1]);
     expect((await b.tool('claim_task', { taskId })).untrustedReference).toEqual([
       '核对退款金额',
       '还剩两笔',
@@ -176,6 +184,7 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
       action: 'accept',
       revision: (await snapshot()).tasks[0].revision,
     });
+    expect(await counts()).toEqual([0, 0]);
     await panel('retire', { agent: b.agent, confirm: b.agent });
     await panel('enroll', { alias: 'review', client: 'mcp' }, 409);
     const stopped = once(a.proc, 'close');
@@ -276,3 +285,25 @@ it.runIf(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true')(
   },
   100000,
 );
+
+it('keeps heartbeat results scoped to a single refresh and connection identity', async () => {
+  const { onlineChannels } = await import('../../src/host/context-policy.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'hetu-signal-'));
+  try {
+    const name = 'mcp-' + process.pid + '.lease';
+    const send = (id: string, at: number) =>
+      writeFileSync(join(dir, name), JSON.stringify({ id, at }));
+    send('one', 1000);
+    const first = onlineChannels(dir, [name], 30999);
+    expect([...first]).toEqual(['one']);
+    expect(onlineChannels(dir, [name], 31000).size).toBe(0);
+    expect(onlineChannels(dir, [name], 999).size).toBe(0);
+    send('two', 32000);
+    expect([...onlineChannels(dir, [name], 32000)]).toEqual(['two']);
+    expect([...first]).toEqual(['one']);
+    writeFileSync(join(dir, name), 'bad json');
+    expect(onlineChannels(dir, [name], 32001).size).toBe(0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

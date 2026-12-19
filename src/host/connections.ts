@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { realpathSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { readSignal, liveMcp } from './context-policy.ts';
+import { readSignal, onlineChannels } from './context-policy.ts';
 import { openLocalProject, writeJson } from './local-project.ts';
 import { activeConnection, connectionFile } from './guard.ts';
 import type { Db } from '../storage/blob-lifecycle.ts';
@@ -32,8 +32,13 @@ export function enrollMcp(root: string, alias: string) {
   writeJson(file, { id, alias, client: 'mcp' });
   return config;
 }
-export function bindings(root: string, base: string) {
+export function connectionSnapshot(root: string) {
   const names = readdirSync(root);
+  const now = Date.now();
+  return { names, now, online: onlineChannels(root, names, now) };
+}
+export function bindings(root: string, base: string, snapshot = connectionSnapshot(root)) {
+  const { names, now, online } = snapshot;
   return names.flatMap((name) => {
     const m = /^binding-(codex|claude|mcp)-([a-z0-9-]+)\.json$/.exec(name);
     if (!m) return [];
@@ -63,10 +68,10 @@ export function bindings(root: string, base: string) {
     }
     const pulse = readSignal(file + '.activity');
     const at = Number.isSafeInteger(pulse?.at) ? pulse.at : 0;
-    const recent = at > 0 && Date.now() >= at && Date.now() - at < 90000;
+    const recent = at > 0 && now >= at && now - at < 90000;
     const status =
       client === 'mcp'
-        ? liveMcp(root, names, Date.now(), v.id)
+        ? online.has(v.id)
           ? 'MCP 通道在线'
           : '未检测到活跃通道'
         : recent

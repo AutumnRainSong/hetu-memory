@@ -2,9 +2,9 @@ import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
 import { fork } from 'node:child_process';
 import { readFileSync, readdirSync, lstatSync, statfsSync } from 'node:fs';
-import { bindings, enrollMcp, retire, revokeMcp } from './connections.ts';
+import { bindings, connectionSnapshot, enrollMcp, retire, revokeMcp } from './connections.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
-import { modeOf, policies, liveMcp } from './context-policy.ts';
+import { modeOf, policies } from './context-policy.ts';
 import { scanSource } from './source-package.ts';
 import { publishProject, importCopy } from './exchange.ts';
 import { log } from './log.ts';
@@ -97,12 +97,18 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
     if (s.agent !== base || s.workspace !== owner || s.project !== project)
       throw Error('INVALID_PROJECT');
-    const links = bindings(root, base);
+    const snapshot = connectionSnapshot(root);
+    const links = bindings(root, base, snapshot);
     if (action === 'status') {
       const free = statfsSync(root);
       const agents = db
         .prepare(
-          "SELECT agent_id,disabled,(SELECT count(*) FROM tasks WHERE assigned=agent_id AND state NOT IN ('COMPLETED','CANCELLED')) AS pending FROM agent_state WHERE owner_id=?",
+          `SELECT a.agent_id,a.disabled,coalesce(p.pending,0) AS pending
+             FROM agent_state a LEFT JOIN (
+               SELECT assigned,count(*) AS pending FROM tasks
+               WHERE assigned IS NOT NULL AND state NOT IN ('COMPLETED','CANCELLED')
+               GROUP BY assigned
+             ) p ON p.assigned=a.agent_id WHERE a.owner_id=?`,
         )
         .all(owner)
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
@@ -115,7 +121,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         owner,
         project,
         locked: locked(),
-        mcp: liveMcp(root, readdirSync(root)),
+        mcp: snapshot.online.has('default'),
         mode: modeOf(s.contextMode),
         policies,
         advice: s.advice !== false,

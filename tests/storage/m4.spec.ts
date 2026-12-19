@@ -649,3 +649,13 @@ it('audits only the backup and detects corruption of an archived attachment', as
   expect(run().status).not.toBe(0);
   expect(count('nodes')).toBe(1);
 }, 30000);
+
+it('uses only the requested byte range for aligned and unaligned vectors', async () => {
+  const { vectorView } = await import('../../src/storage/hnsw.ts');
+  const values = Float32Array.of(-2.5, 0.125, 3.25);
+  for (const start of [0, 1, 4, 7]) {
+    const b = new Uint8Array(32).fill(77);
+    b.set(new Uint8Array(values.buffer), start);
+    expect(vectorView(b.subarray(start, start + values.byteLength))).toEqual(values);
+  }
+});
