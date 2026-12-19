@@ -43,7 +43,11 @@ export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed' |
     throw Error('INVALID_DB');
   const root = env('BLOBS'),
     store = new BlobStore(root),
-    sp = new SqliteStorageProvider({ dbPath: env('DB'), blobRoot: root });
+    sp = new SqliteStorageProvider({
+      dbPath: env('DB'),
+      blobRoot: root,
+      vectorInt8: process.env.HETU_VECTOR_INT8 === '1',
+    });
   runMigrations(sp.raw);
   function principal() {
     if (

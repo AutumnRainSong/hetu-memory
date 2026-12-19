@@ -1,3 +1,4 @@
+import { VectorBounds } from './vector-bounds.ts';
 import {
   seal,
   unpack,
@@ -101,6 +102,7 @@ export interface ProviderOptions {
   dbPath?: string;
   blobRoot?: string;
   busyTimeoutMs?: number;
+  vectorInt8?: boolean;
 }
 
 interface NodeRow {
@@ -133,11 +135,13 @@ interface NodeRow {
 
 export class SqliteStorageProvider implements StorageTx {
   private readonly db: InstanceType<typeof DatabaseSync>;
+  private readonly bounds?: VectorBounds;
   private readonly blobs?: BlobStore;
   private writeChain: Promise<unknown> = Promise.resolve();
 
   constructor(opts: ProviderOptions = {}) {
     this.db = new DatabaseSync(opts.dbPath ?? ':memory:');
+    if (opts.vectorInt8) this.bounds = new VectorBounds();
     this.blobs = opts.blobRoot ? new BlobStore(opts.blobRoot) : undefined;
     if (opts.dbPath && opts.dbPath !== ':memory:') {
       this.db.exec(`PRAGMA busy_timeout=${opts.busyTimeoutMs ?? 5000};`);
@@ -1009,6 +1013,9 @@ export class SqliteStorageProvider implements StorageTx {
       hits: Hit[] = [];
     if (!Number.isSafeInteger(budget) || budget < 0) throw Error('INVALID_BUDGET');
     if (!budget) return hits;
+    // A caller-owned transaction may roll back. Never populate the cache from it.
+    const bounds = this.bounds && this.db.isTransaction === false ? this.bounds : undefined;
+    if (!bounds) this.bounds?.reset('');
     this.db.exec('SAVEPOINT vector_snapshot');
     try {
       const candidates = this.db
@@ -1042,11 +1049,19 @@ export class SqliteStorageProvider implements StorageTx {
         });
       }
       const read = this.db.prepare('SELECT vector FROM embeddings WHERE revision_id=?');
+      if (bounds) {
+        // The candidate scan has pinned the read snapshot. Catch commits both
+        // on this connection and on other connections (including replacement).
+        const stamp = this.db
+          .prepare('SELECT data_version, total_changes() AS changes FROM pragma_data_version')
+          .get()!;
+        bounds.reset(String(stamp.data_version) + '/' + String(stamp.changes));
+      }
       for (const [key, nodes] of groups) {
         const first = nodes.keys().next().value!;
         let scores =
           key && nodes.size > Math.max(64, budget * 2)
-            ? nearest(this.db, v, first, heights.get(key)!, budget, new Set(nodes.keys()))
+            ? nearest(this.db, v, first, heights.get(key)!, budget, new Set(nodes.keys()), bounds)
             : [];
         if (scores.length < Math.min(nodes.size, budget)) {
           scores = [];

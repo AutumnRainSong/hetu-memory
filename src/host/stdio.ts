@@ -66,12 +66,26 @@ function allowed(name: string, caps: readonly WriteCapability[]) {
   );
 }
 async function call(name: string, args: Record<string, string>) {
+  const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
+  const known: unknown =
+    localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
+  const remaining: unknown = localRecall ? args.remainingTokens : undefined;
+  if (remaining !== undefined && (!validCap(remaining) || remaining === 0)) throw Error('invalid');
+  if (
+    known !== undefined &&
+    (!Array.isArray(known) ||
+      known.length > 32 ||
+      known.some((id) => typeof id !== 'string' || !/^rev_[A-Za-z0-9_-]{1,100}$/.test(id)))
+  )
+    throw Error('invalid');
+  const prefix = new Set<string>(Array.isArray(known) ? known : []);
   const a = principal().authContext;
   const tool = catalog.find((t) => t[0] === name);
   if (
     !tool ||
     !allowed(name, a.capabilities) ||
-    Object.keys(args).length !== tool[2].length ||
+    Object.keys(args).length !==
+      tool[2].length + (known === undefined ? 0 : 1) + (remaining === undefined ? 0 : 1) ||
     tool[2].some(
       (k) => typeof args[k] !== 'string' || !args[k].trim() || Buffer.byteLength(args[k]) > 65536,
     )
@@ -154,20 +168,49 @@ async function call(name: string, args: Record<string, string>) {
     c.sensitivity = 'normal';
     return sp.persistMemory(c, principal);
   }
-  if (name === 'recall_full') return recall(host, args.query);
-  if (name === 'recall') {
-    if (process.env.HETU_LOCAL_MCP !== '1') return recall(host, args.query);
-    const policy = policies[modeOf(process.env.HETU_CONTEXT_MODE)];
-    const results = await recall(host, args.query, policy.search);
-    return results.map((r) =>
-      r.text.length > policy.excerpt
-        ? {
-            ...r,
-            text: r.text.slice(0, policy.excerpt).replace(/[\uD800-\uDBFF]$/, ''),
-            truncated: true,
-          }
-        : r,
+  if (name === 'recall_full') {
+    const rows = await recall(host, args.query);
+    const raw = JSON.stringify(rows);
+    recordUsage(
+      'full',
+      {
+        rows,
+        chars: raw.length,
+        tokens: runtimeBudget().cap ? tokenCount(raw) : undefined,
+        clipped: 0,
+      },
+      0,
     );
+    return rows;
+  }
+  if (name === 'recall') {
+    if (!localRecall) return recall(host, args.query);
+    const { policy, reuse, cap: configured } = runtimeBudget();
+    const cap =
+      typeof remaining === 'number' ? Math.min(remaining, configured || remaining) : configured;
+    // Authorization, current version and attachment checks always run. A
+    // host-provided ID can only subtract from the original result set.
+    const results = await recall(host, args.query, policy.search);
+    const rows = results
+      .filter((r) => !reuse || !prefix.has(r.revisionId))
+      .map((r) =>
+        r.text.length > policy.excerpt
+          ? {
+              ...r,
+              text: excerpt(r.text, policy.excerpt, reuse ? args.query : ''),
+              truncated: true,
+            }
+          : r,
+      );
+    const output = fit(
+      rows,
+      (rs) => JSON.stringify(rs),
+      cap,
+      (r, text) => ({ ...r, text, truncated: true }),
+      reuse ? args.query : '',
+    );
+    recordUsage('mcp', output, results.length - rows.length);
+    return output.rows;
   }
   const id = asNodeId(args.nodeId),
     cas = { expectedRevision: asRevisionId(args.revisionId) };
@@ -215,7 +258,9 @@ async function* frames() {
 }
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
-import { mcpLease, policies, modeOf } from './context-policy.ts';
+import { mcpLease } from './context-policy.ts';
+import { runtimeBudget, validCap } from './budget.ts';
+import { excerpt, fit, recordUsage, tokenCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;
@@ -253,7 +298,32 @@ try {
               description,
               inputSchema: {
                 type: 'object',
-                properties: Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                properties: {
+                  ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                  ...(name === 'recall' && process.env.HETU_LOCAL_MCP === '1'
+                    ? {
+                        remainingTokens: {
+                          type: 'integer',
+                          minimum: 128,
+                          maximum: 32768,
+                          description: 'Optional tighter local result budget (o200k_base).',
+                        },
+                      }
+                    : {}),
+                  ...(name === 'recall' &&
+                  process.env.HETU_LOCAL_MCP === '1' &&
+                  process.env.HETU_PREFIX_REUSE !== '0'
+                    ? {
+                        prefixRevisionIds: {
+                          type: 'array',
+                          maxItems: 32,
+                          items: { type: 'string', pattern: '^rev_[A-Za-z0-9_-]{1,100}$' },
+                          description:
+                            'Only omit revisions whose needed text is still in the prompt. Omit this argument after compaction.',
+                        },
+                      }
+                    : {}),
+                },
                 required,
                 additionalProperties: false,
               },

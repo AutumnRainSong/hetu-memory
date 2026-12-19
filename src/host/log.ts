@@ -64,6 +64,10 @@ export function log(
     trace?: string;
     ms?: number;
     count?: number;
+    chars?: number;
+    tokens?: number;
+    clipped?: number;
+    reused?: number;
     actor?: string;
     ref?: string;
     code?: string;
