@@ -20,6 +20,12 @@ export function partition(node: MemoryNode, model: string, size: number) {
     ]),
   );
 }
+// SQLite returns an owned byte view. Reuse aligned storage for this call only.
+export function vectorView(bytes: Uint8Array) {
+  if (bytes.byteOffset % 4 || bytes.byteLength % 4)
+    return new Float32Array(Uint8Array.from(bytes).buffer);
+  return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
 export function dot(x: Float32Array, y: Float32Array) {
   let sum = 0;
   for (let i = 0; i < x.length; i++) sum += x[i] * y[i];
@@ -56,7 +62,7 @@ function layer(
     visited.add(id);
     const bytes = vector.get(id)?.vector;
     if (!(bytes instanceof Uint8Array) || bytes.length !== q.byteLength) return;
-    const p = { id, score: dot(q, new Float32Array(Uint8Array.from(bytes).buffer)) };
+    const p = { id, score: dot(q, vectorView(bytes)) };
     if (best.length === ef && rank(p, best[ef - 1]) >= 0) return;
     insertRanked(best, p);
     if (best.length > ef) best.pop();
@@ -107,15 +113,17 @@ export function connect(db: Db, id: string, bucket: string, q: Float32Array) {
       link.run(p.id, level, id);
       const old = edges.all(p.id, level);
       if (old.length <= m) continue;
-      const center = new Float32Array(Uint8Array.from(get.get(p.id)!.vector as Uint8Array).buffer);
-      const worst = old
-        .map((r) => ({
-          id: String(r.dst),
-          score: dot(center, new Float32Array(Uint8Array.from(r.vector as Uint8Array).buffer)),
-        }))
-        .sort(rank)
-        .at(-1)!;
-      remove.run(p.id, level, worst.id);
+      const center = vectorView(get.get(p.id)!.vector as Uint8Array);
+      // Evict exactly the last element under rank, including ties.
+      let worst: Point | undefined;
+      for (const row of old) {
+        const point = {
+          id: String(row.dst),
+          score: dot(center, vectorView(row.vector as Uint8Array)),
+        };
+        if (!worst || rank(point, worst) >= 0) worst = point;
+      }
+      remove.run(p.id, level, worst!.id);
     }
   }
 }

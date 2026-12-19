@@ -47,13 +47,11 @@ const management = panel(root, sp.raw, owner, project, process.env.HETU_AGENT_BA
 const canManage = () => process.env.HETU_PANEL === '1' && localEnabled();
 function connected() {
   if (!localEnabled() || process.env.HETU_AUTO_SAVE === '0') return [];
+  const member = sp.raw.prepare(
+    'SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id) WHERE disabled=0 AND owner_id=? AND project_id=? AND agent_id=?',
+  );
   return [...new Set(bindings(root, process.env.HETU_AGENT_BASE!).map((v) => v.agent))].filter(
-    (agent) =>
-      sp.raw
-        .prepare(
-          'SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id) WHERE disabled=0 AND owner_id=? AND project_id=? AND agent_id=?',
-        )
-        .get(owner, project, agent),
+    (agent) => member.get(owner, project, agent),
   );
 }
 async function preview(

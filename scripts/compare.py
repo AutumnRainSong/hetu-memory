@@ -1,6 +1,7 @@
 import sys, time, json, math, os, tempfile, sqlite3, struct, statistics
 from pathlib import Path
 kind=sys.argv[1]
+mode=sys.argv[2] if len(sys.argv)>2 else 'default'
 seed=973
 def vec():
  global seed
@@ -33,7 +34,8 @@ if kind=='seekdb':
  c=conn.cursor()
  c.execute("SELECT VERSION()")
  print(c.fetchall(),flush=True)
- c.execute("""CREATE TABLE vbench (id INT PRIMARY KEY, embedding VECTOR(64), VECTOR INDEX idx_vec (embedding) WITH (DISTANCE=l2,TYPE=hnsw,LIB=vsag)) ORGANIZATION = HEAP""")
+ sync=",SYNC_MODE=immediate" if mode=="immediate" else ""
+ c.execute(f"""CREATE TABLE vbench (id INT PRIMARY KEY, embedding VECTOR(64), VECTOR INDEX idx_vec (embedding) WITH (DISTANCE=l2,TYPE=hnsw,LIB=vsag{sync})) ORGANIZATION = HEAP""")
  def put(i):
   c.execute(f"INSERT INTO vbench VALUES({i},'{inputs[i]}')")
  def get(i):
@@ -56,15 +58,33 @@ else:
   return [r[0] for r in c.fetchall()]
 try:
  visible=0
+ exact=0
+ lag=[]
+ mismatches=[]
  for i in range(rows):
   measured('write',lambda:put(i))
   if i%10==9:
-   visible+=int(i in measured('immediate',lambda:get(i)))
+   if mode=='refresh':
+    measured("refresh",lambda:c.execute("CALL dbms_index_manager.refresh()"))
+   immediate=measured('immediate',lambda:get(i))
+   visible+=int(i in immediate)
+   if kind=='seekdb':
+    c.execute(f"SELECT id FROM vbench WHERE id={i}")
+    exact+=int(bool(c.fetchall()))
+    if i not in immediate:mismatches.append((i,len(immediate)))
+ if kind=='seekdb':
+  for delay in [0,.01,.05,.10,.25,.50,1,2]:
+   time.sleep(delay)
+   if rows-1 in get(rows-1):
+    lag.append(delay);break
+  print(dict(key_visible=exact,immediate_misses=mismatches[:5],last_seen_at_step=lag),flush=True)
+  c.execute("EXPLAIN SELECT id, l2_distance(embedding,'"+inputs[0]+"') AS dist FROM vbench ORDER BY dist APPROXIMATE LIMIT 8")
+  print(str(c.fetchall())[:550])
  hit=0
  for i in range(queries):
   out=measured('search',lambda:get(i+rows))
   hit+=len(set(out)&truth[i])
- print(json.dumps(dict(engine=kind,rows=rows,queries=queries,immediate_self=visible,recall=hit/960,ms={k:[round(sorted(v)[math.ceil(x*len(v))-1],3) for x in [.5,.95,.99]] for k,v in dur.items()})), flush=True)
+ print(json.dumps(dict(engine=kind,mode=mode,rows=rows,queries=queries,immediate_self=visible,recall=hit/960,ms={k:[round(sorted(v)[math.ceil(x*len(v))-1],3) for x in [.5,.95,.99]] for k,v in dur.items()})), flush=True)
 finally:
  c.close()
  conn.close()

@@ -107,19 +107,24 @@ export function mcpLease(root: string, validate: () => unknown) {
     }
   };
 }
+// A lease only describes a channel. Never reuse it for authorization or across refreshes.
+export function onlineChannels(root: string, names: string[], now: number) {
+  const online = new Set<string>();
+  for (const name of names) {
+    if (!/^mcp-[1-9]\d{0,8}\.lease$/.test(name)) continue;
+    const lease = readSignal(join(root, name));
+    if (typeof lease?.id !== 'string' || !lease.id || online.has(lease.id)) continue;
+    const t = lease.at;
+    if (!Number.isSafeInteger(t) || now < t || now - t >= 30000) continue;
+    try {
+      process.kill(Number(name.slice(4, -6)), 0);
+      online.add(lease.id);
+    } catch {
+      // The process is gone or its existence could not be confirmed.
+    }
+  }
+  return online;
+}
 export function liveMcp(root: string, names: string[], now = Date.now(), id = 'default') {
-  return names
-    .filter((n) => /^mcp-[1-9]\d{0,8}\.lease$/.test(n))
-    .some((n) => {
-      const lease = readSignal(join(root, n));
-      if (lease?.id !== id) return false;
-      const t = lease.at;
-      if (!Number.isSafeInteger(t) || now < t || now - t >= 30000) return false;
-      try {
-        process.kill(Number(n.slice(4, -6)), 0);
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  return onlineChannels(root, names, now).has(id);
 }
