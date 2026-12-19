@@ -21,10 +21,10 @@
 
 | 系统 | 下载安装包 | 启动 |
 | --- | --- | --- |
-| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.1/HeTu-windows-x64.zip) | 双击 HeTu 文件夹中的 `Start.cmd` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.1/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里执行 `sh start.sh` |
+| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-windows-x64.zip) | 双击 HeTu 文件夹中的 `Start.cmd` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里执行 `sh start.sh` |
 
-[v1.1.1 发布说明与校验值](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.1)　·　[从源码启动](#从源码启动)
+[v1.1.2 发布说明与校验值](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2)　·　[从源码启动](#从源码启动)
 
 1. 启动后按 **回车** 打开默认项目。保持终端运行，在本机浏览器打开终端显示的完整网址。网址包含访问凭据，请勿转发。
 2. 在 **项目记忆** 写下「订单导出保留旧字段 total，新增 amount。两列金额已对齐，下一步核对跨月退款。」点 **保存记忆**，再点 **以此创建任务**。
@@ -73,7 +73,7 @@ flowchart TB
 
 ## 从源码启动
 
-下载 [v1.1.1 源码](https://github.com/AutumnRainSong/hetu-memory/archive/refs/tags/v1.1.1.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
+下载 [v1.1.2 源码](https://github.com/AutumnRainSong/hetu-memory/archive/refs/tags/v1.1.2.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
 
 ```sh
 npm install

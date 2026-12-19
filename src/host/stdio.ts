@@ -237,7 +237,7 @@ try {
         reply({
           protocolVersion: '2025-06-18',
           capabilities: { tools: {} },
-          serverInfo: { name: 'hetu-memory', version: '1.1.1' },
+          serverInfo: { name: 'hetu-memory', version: '1.1.2' },
         });
       } else if (msg.method === 'ping') {
         principal();
