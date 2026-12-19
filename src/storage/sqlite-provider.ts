@@ -258,17 +258,20 @@ export class SqliteStorageProvider implements StorageTx {
     // COUNT(len) excludes unindexed/empty documents, just like the old inner join.
     const needles = terms.map(() => '?').join(',');
     const sql = terms.length
-      ? `WITH lengths AS MATERIALIZED (
-          SELECT n.revision_id,
-            (SELECT SUM(tf) FROM search_terms t WHERE t.revision_id=n.revision_id) len ${from}
-          AND EXISTS (SELECT 1 FROM search_terms WHERE term IN (${needles}))
+      ? `WITH visible AS MATERIALIZED (SELECT n.revision_id ${from}),
+        matched AS MATERIALIZED (
+          SELECT t.revision_id,t.tf,COUNT(*) OVER(PARTITION BY term) df
+          FROM search_terms t WHERE t.term IN (${needles})
+          AND t.revision_id IN (SELECT revision_id FROM visible)
+        ),
+        lengths AS MATERIALIZED (
+          SELECT v.revision_id,
+            (SELECT SUM(tf) FROM search_terms t WHERE t.revision_id=v.revision_id) len
+          FROM visible v WHERE EXISTS (SELECT 1 FROM matched)
         ),
         stats AS (SELECT COUNT(len) total, AVG(len) mean FROM lengths),
-        matched AS (SELECT t.revision_id, t.tf, len, COUNT(*) OVER(PARTITION BY term) df
-          FROM search_terms t JOIN lengths USING(revision_id)
-          WHERE term IN (${needles})),
         ranked AS (SELECT revision_id,SUM(ln(1+(total-df+0.5)/(df+0.5))*tf*2.2/(tf+1.2*(0.25+0.75*len/mean))) score
-          FROM matched CROSS JOIN stats GROUP BY revision_id),
+          FROM matched JOIN lengths USING(revision_id) CROSS JOIN stats GROUP BY revision_id),
         best AS MATERIALIZED (SELECT r.revision_id,score,n.content_hash
           FROM ranked r JOIN nodes n USING(revision_id)
           ORDER BY score DESC,n.content_hash,r.revision_id LIMIT 100)
@@ -276,7 +279,7 @@ export class SqliteStorageProvider implements StorageTx {
           LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
           ORDER BY b.score DESC,b.content_hash,b.revision_id`
       : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY n.ingested_at DESC,n.rowid DESC LIMIT 100`;
-    const rows = this.db.prepare(sql).all(...params, ...terms, ...terms) as unknown as (NodeRow & {
+    const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
       score?: number;
     })[];
     return rows

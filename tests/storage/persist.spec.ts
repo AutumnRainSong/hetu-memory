@@ -468,3 +468,41 @@ it('BM25 同分按内容哈希稳定排序，最后才使用随机修订 ID', as
   );
   expect(hashes).toEqual([...hashes].sort());
 });
+
+it('scores only current visible terms, ignores empty documents and observes changes from another connection', async () => {
+  const dbPath = join(root, 'multi.sqlite');
+  const writer = new SqliteStorageProvider({ dbPath, blobRoot: root });
+  const reader = new SqliteStorageProvider({ dbPath, blobRoot: root });
+  try {
+    runMigrations(writer.raw);
+    writer.raw.exec(
+      "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p'),('a','q')",
+    );
+    const read = { ...a, projectIds: ['p'], maxSensitivity: 'normal' as const };
+    const lookup = () => reader.query({ text: 'red red' }, read);
+    const first = await writer.persistMemory(cmd('p', 'red red blue'), principal);
+    await writer.persistMemory(cmd('p', 'blue'), principal);
+    const baseline = await lookup();
+    expect(baseline).toHaveLength(1);
+    expect(baseline[0].score).toBeCloseTo(
+      (Math.log(2) * 4.4) / (2 + 1.2 * (0.25 + (0.75 * 3) / 2)),
+      12,
+    );
+    await writer.persistMemory(cmd('p', '!!!'), principal);
+    await writer.persistMemory(cmd('q', 'red red red red'), principal);
+    await writer.persistMemory({ ...cmd('p', 'red secret'), sensitivity: 'restricted' }, principal);
+    expect(await lookup()).toEqual(baseline);
+    const last = await writer.persistMemory(cmd('p', 'red'), principal);
+    expect(await lookup()).toHaveLength(2);
+    writer.raw.prepare('INSERT INTO invalidated VALUES(?)').run(first.revisionId);
+    expect((await lookup()).map((h) => h.revision_id)).toEqual([last.revisionId]);
+    expect(
+      (await writer.purge(last.nodeId, a, 'user', { expectedRevision: last.revisionId })).ok,
+    ).toBe(true);
+    expect(await lookup()).toEqual([]);
+    expect(await reader.query({ text: 'red' }, a)).toHaveLength(2);
+  } finally {
+    reader.close();
+    writer.close();
+  }
+});
