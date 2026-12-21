@@ -1,4 +1,5 @@
 import type { RevisionId } from '../storage/types.ts';
+import { cut } from './context-output.ts';
 import { safeContext, unavailable } from './guard.ts';
 import { localModel } from './embedding.ts';
 import { hybridRecall } from '../storage/fusion.ts';
@@ -65,11 +66,15 @@ export async function readMemory(
     .readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash)
     .catch((e) => unavailable(e, revisionId));
   if (!text) return null;
-  if (automatic && !safeContext(text.toString('utf8'))) return null;
+  const body = text.toString('utf8');
+  if (automatic && !safeContext(body)) return null;
+  const clipped = cut(body, 4096);
   return {
     nodeId: n.node_id,
     revisionId: n.revision_id,
-    text: text.toString('utf8').slice(0, 4096),
+    text: clipped,
+    ...(clipped !== body ? { sourceClipped: true, truncated: true } : {}),
+    ...(n.scope.visibility === 'shared_list' ? { directed: true } : {}),
 
     agent: n.provenance.agent_id,
     at: n.ingested_at,

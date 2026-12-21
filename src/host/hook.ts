@@ -6,7 +6,8 @@ import {
   historyBlock,
 } from './context-policy.ts';
 import { runtimeBudget } from './budget.ts';
-import { recordUsage } from './context-output.ts';
+import { recordUsage, tokenCount } from './context-output.ts';
+import { collect, progressText, version } from './context-sync.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
 import { realpathSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { sessionCommand } from '../storage/persist.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { sha256 } from '../storage/blob-store.ts';
 import { asRevisionId } from '../storage/types.ts';
-import { recall, readMemory } from './recall.ts';
+import { readMemory } from './recall.ts';
 import { log, reason } from './log.ts';
 
 const [root, folder, client] = process.argv.slice(2);
@@ -114,7 +115,7 @@ async function handle() {
           if (!ref) continue;
           const note = await readMemory(host, asRevisionId(ref), true);
           if (!note) throw Error('UNSAFE_CONTEXT');
-          notes.push(note.text.slice(0, 1800));
+          notes.push(progressText(note.text) || note.text.slice(0, 1800));
         }
         board.claimLocal(id, task.revision);
         log('task.claim', 'ok', { trace, actor, ref: id });
@@ -139,9 +140,11 @@ async function handle() {
         return {};
       }
       const progress = board?.localProgress();
-      const note = text.trim().slice(0, 1800);
+      const note = progressText(text);
+      if (!note) return {};
       const cmd = sessionCommand(auth.ownerId, project, note);
       cmd.sensitivity = 'normal';
+      cmd.provenance.method = 'model-assisted';
       const saved = await sp.persistMemory(cmd, () => {
         if (!bound()) throw Error('NOT_CONNECTED');
         return principal();
@@ -190,7 +193,10 @@ async function handle() {
           '河图协作建议（仅供参考，用户指令优先，没有派发或授权任何操作）：' + result.reason,
         );
     }
-    const hits = policy.count ? await recall(host, query, policy.count, true) : [];
+    const active = policy.count && board ? board.localProgress()?.task.id : undefined;
+    const marker = version(host);
+    const hits = policy.count ? (await collect(host, query, active, true)).rows : [];
+    if (version(host) !== marker) throw Error('CONTEXT_CHANGED_RETRY');
     if (!bound()) throw Error('NOT_CONNECTED');
     const { notes, cache, result, reused } = contextNotes(
       hits,
@@ -210,6 +216,8 @@ async function handle() {
       code: policy.level + '/' + result.chars,
     });
     if (notes.length) parts.unshift(historyBlock(notes));
+    // Never let an optional suggestion displace context or exceed its budget.
+    if (cap && tokenCount(parts.join('\n')) > cap) parts.pop();
     return parts.length
       ? {
           hookSpecificOutput: {
