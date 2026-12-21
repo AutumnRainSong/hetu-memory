@@ -6,8 +6,8 @@ import {
   historyBlock,
 } from './context-policy.ts';
 import { runtimeBudget } from './budget.ts';
-import { recordUsage, tokenCount } from './context-output.ts';
-import { collect, progressText, version } from './context-sync.ts';
+import { recordUsage, tokenCount, progressText } from './context-output.ts';
+import { stableContext } from './context-sync.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
 import { realpathSync } from 'node:fs';
@@ -194,9 +194,7 @@ async function handle() {
         );
     }
     const active = policy.count && board ? board.localProgress()?.task.id : undefined;
-    const marker = version(host);
-    const hits = policy.count ? (await collect(host, query, active, true)).rows : [];
-    if (version(host) !== marker) throw Error('CONTEXT_CHANGED_RETRY');
+    const hits = policy.count ? (await stableContext(host, query, active, true)).snapshot.rows : [];
     if (!bound()) throw Error('NOT_CONNECTED');
     const { notes, cache, result, reused } = contextNotes(
       hits,

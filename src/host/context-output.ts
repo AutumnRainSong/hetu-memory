@@ -9,6 +9,17 @@ export function tokenCount(text: string): number {
     require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
   return countTokens(text, { disallowedSpecial: new Set() });
 }
+// Never treat a long model response as a verified decision. Mark omissions explicitly.
+export function progressText(input: string, limit = 1800) {
+  const text = input.trim();
+  if (/^(好的|谢谢|收到|ok|okay|thanks|thank you)[。.!！]*$/iu.test(text)) return '';
+  if (text.length <= limit) return text;
+  const marker = '\n[…中间已省略…]\n';
+  const tail = Math.floor((limit - marker.length) / 2);
+  return cut(text, limit - marker.length - tail) + marker +
+    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '');
+}
+
 export function cut(text: string, n: number) {
   return text.slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
 }

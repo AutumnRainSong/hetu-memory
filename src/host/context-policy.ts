@@ -6,7 +6,7 @@ import { activeConnection } from './guard.ts';
 import { log } from './log.ts';
 
 import { policies, type Budget, type Mode } from './budget.ts';
-import { excerpt, fit } from './context-output.ts';
+import { excerpt, fit, progressText } from './context-output.ts';
 export { policies, modeOf, type Mode } from './budget.ts';
 type Note = { revisionId: string; agent: string; text: string; at: unknown;
   kind?: string; sourceClipped?: boolean; directed?: boolean };
@@ -71,7 +71,8 @@ export function contextNotes(
   let reused = 0;
   for (const h of hits) {
     if (candidates.length >= p.count) break;
-    const text = excerpt(h.text, p.chars, options.reuse === false ? '' : options.prompt);
+    const text = h.kind === 'checkpoint' ? progressText(h.text, p.chars) || h.text :
+      excerpt(h.text, p.chars, options.reuse === false ? '' : options.prompt);
     const key = hash(JSON.stringify([h.revisionId, h.kind, text]));
     const exact = hash(JSON.stringify([h.agent, h.text]));
     if (
@@ -87,7 +88,7 @@ export function contextNotes(
     distinct.add(exact);
     candidates.push({ time: h.at, author: h.agent, text,
       ...(h.kind ? { kind: h.kind, revisionId: h.revisionId } : {}),
-      ...(h.sourceClipped || text !== h.text ? { truncated: true } : {}) });
+      ...(h.sourceClipped || text !== h.text || text.includes('[…中间已省略…]') ? { truncated: true } : {}) });
     keys.push(key);
   }
   const result = fit(

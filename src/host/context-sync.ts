@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { asRevisionId } from '../storage/types.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { cut, excerpt, tokenCount } from './context-output.ts';
+import { cut, excerpt, progressText, tokenCount } from './context-output.ts';
 import { readMemory, recall } from './recall.ts';
 import { safeContext } from './guard.ts';
 import type { openHost } from './runtime.ts';
@@ -43,17 +43,6 @@ export function parseSync(input: unknown) {
   return { query: query.trim(), taskId, session, known: known as string[], remainingTokens };
 }
 
-// Never treat a long model response as a verified decision. Mark omissions explicitly.
-export function progressText(input: string, limit = 1800) {
-  const text = input.trim();
-  if (/^(好的|谢谢|收到|ok|okay|thanks|thank you)[。.!！]*$/iu.test(text)) return '';
-  if (text.length <= limit) return text;
-  const marker = '\n[…中间已省略…]\n';
-  const tail = Math.floor((limit - marker.length) / 2);
-  return cut(text, limit - marker.length - tail) + marker +
-    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '');
-}
-
 function assigned(host: Host, id: string) {
   const { authContext: a, tasks } = host.principal();
   if (!tasks?.includes('local')) throw Error('TASK_FORBIDDEN');
@@ -84,7 +73,7 @@ export function version(host: Host) {
     String(db.prepare('SELECT total_changes() AS n').get()?.n);
 }
 
-export async function collect(host: Host, query: string, taskId?: string, automatic = false) {
+async function collect(host: Host, query: string, taskId?: string, automatic = false) {
   if (!automatic && !taskId && host.principal().tasks?.includes('local')) {
     const { ownerId, agentId } = host.principal().authContext;
     const pending = host.sp.raw.prepare(
@@ -124,7 +113,7 @@ export async function collect(host: Host, query: string, taskId?: string, automa
   // Interleave recent changes with matching history. A changed requirement may
   // share no search terms with the current question.
   for (let i = 0; i < 8; i++) {
-    for (const note of [recent[i], hits[i]]) {
+    for (const note of [hits[i], recent[i]]) {
       if (!note || seen.has(note.revisionId)) continue;
       const r = host.sp.raw.prepare(
         'SELECT 1 FROM proposals WHERE owner=? AND project=? AND intent=? LIMIT 1',
@@ -166,7 +155,7 @@ export function pack(
       continue;
     }
     const item = { key, kind: row.kind, revisionId: row.revisionId, author: row.agent, text,
-      truncated: !!row.sourceClipped || text !== row.text };
+      truncated: !!row.sourceClipped || text !== row.text || text.includes('[…中间已省略…]') };
     items.push(item);
     if (fits()) continue;
     items.pop();
@@ -184,16 +173,25 @@ export function pack(
   return packet;
 }
 
-export async function syncContext(host: Host, input: unknown) {
-  const request = parseSync(input);
+export async function stableContext(host: Host, query: string, taskId?: string, automatic = false) {
   for (let i = 0; i < 3; i++) {
     const before = version(host);
-    const snapshot = await collect(host, request.query, request.taskId);
-    const { ownerId, agentId } = host.principal().authContext;
-    if (before === version(host))
-      return pack(snapshot, [ownerId, host.project, agentId], request);
+    try {
+      const snapshot = await collect(host, query, taskId, automatic);
+      const { ownerId, agentId } = host.principal().authContext;
+      if (before === version(host))
+        return { snapshot, scope: [ownerId, host.project, agentId] };
+    } catch (error) {
+      if (before === version(host)) throw error;
+    }
   }
   throw Error('CONTEXT_CHANGED_RETRY');
+}
+
+export async function syncContext(host: Host, input: unknown) {
+  const request = parseSync(input);
+  const { snapshot, scope } = await stableContext(host, request.query, request.taskId);
+  return pack(snapshot, scope, request);
 }
 
 export const changesSchema = {
@@ -248,7 +246,7 @@ export async function memoryChanges(host: Host, input: Record<string, unknown>) 
     if (!note || !safeContext(note.text) || (note.sourceClipped && !await readMemory(host, id, true))) continue;
     const text = cut(note.text, policy.excerpt);
     items.push({ revisionId: id, author: note.agent, kind: note.directed ? 'shared' : 'history',
-      text, truncated: !!note.sourceClipped || text !== note.text });
+      text, truncated: !!note.sourceClipped || text !== note.text || text.includes('[…中间已省略…]') });
     if (!fits()) {
       items.pop();
       consumed--;
