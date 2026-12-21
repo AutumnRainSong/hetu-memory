@@ -34,6 +34,9 @@ export const panelStyle = String.raw`
 #panel #modes article:has(input:checked){background:#e9f7ef;border-color:#147057;box-shadow:inset 0 0 0 1px #147057}
 #panel #modes label{margin:0 0 12px;font-weight:650}
 #panel #effect{color:#205946;font-size:14px;margin-top:16px}
+#liveWork article,#pendingWork article{border-left:3px solid #458473;overflow-wrap:anywhere}
+#pendingWork article.conflict{border-color:#b57418}
+#pendingWork p,#liveWork p{white-space:pre-wrap;overflow-wrap:anywhere}
 #panel #links article{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:13px 18px}
 #panel #links article p{font-size:13px;color:#60756f;margin:0}
 #panel #links button{margin-left:auto;padding:6px 12px;font-size:13px}
@@ -54,10 +57,16 @@ export const panelStyle = String.raw`
 `;
 export const panelHtml = String.raw`
 <div id="panel" hidden>
-<aside id="pages"><button data-tab="overview">运行概览</button><button data-tab="connections">Agent 管理</button><button data-tab="exchange">项目与移交</button><button data-tab="options">模型与 Token</button><button data-tab="diagnosis">日志与自检</button></aside>
+<aside id="pages"><button data-tab="overview">运行概览</button><button data-tab="connections">Agent 管理</button><button data-tab="collab">并行协作</button><button data-tab="exchange">项目与移交</button><button data-tab="options">模型与 Token</button><button data-tab="diagnosis">日志与自检</button></aside>
 <div><div id="feedback" role="status"></div>
 <div id="overview"><div id="metrics" class="tiles"></div><article><div class="summaryLine"><b>任务进度</b><small id="completion"></small></div><div class="progress"><progress id="completionBar" aria-label="已完成任务占比" max="100" value="0"></progress></div><div id="totals"></div></article>
 <article><h2>当前项目</h2><p id="locationInfo"></p><button data-go="connections">接入 Agent</button><button data-go="exchange">打开其他项目</button></article></div>
+<div id="collab" hidden>
+<article><div class="summaryLine"><h2>正在协作</h2><button id="reloadWork">刷新</button></div>
+<p class="sub">仅展示主动登记的工作范围，每 3 秒刷新。重叠提示不锁定文件，登记 120 秒未续期会失效。</p>
+<div id="liveWork"></div></article>
+<article><h2>待确认的方案</h2><p class="sub">以下内容由项目成员提交，请核对后再采纳。采纳后仅选中方案进入项目决定，其他候选将撤下。</p>
+<div id="pendingWork"></div></article></div>
 <div id="connections" hidden>
 <article><h2>添加 Agent</h2>
 <select aria-label="接入方式" id="protocol"><option value="mcp">通用 MCP · 标准输入输出</option><option value="claude">Claude Code · 自动接续</option><option value="codex">Codex · 自动接续</option></select>
@@ -101,7 +110,7 @@ export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -129,6 +138,40 @@ $('manage').onclick=()=>{
  for(const id of ['tasks','memory','manage'])$(id).setAttribute('aria-pressed',String(id==='manage'));
  selectPage(page);
 };
+$('reloadWork').onclick=refreshStatus;
+let lastCollaboration='';
+function collaborationCards(d){
+ const model=d.collaboration,stamp=JSON.stringify([d.locked,model]);
+ if(stamp===lastCollaboration)return;
+ lastCollaboration=stamp;
+ const live=$('liveWork'),pending=$('pendingWork');
+ live.replaceChildren();pending.replaceChildren();
+ if(!model.workers.length)add(live,'p','暂无登记。可让助手调用 report_work 填写文件、接口和依赖。');
+ for(const w of model.workers){
+ const card=add(live,'article','');
+ add(card,'b',w.agent+'　');add(card,'small','有效至 '+new Date(w.expires*1000).toLocaleTimeString());
+ for(const [title,names] of [['正在修改',w.workingOn],['提供',w.provides],['依赖',w.dependsOn]])
+ if(names.length)add(card,'p',title+'　'+names.join('、'));
+ for(const item of w.alerts)add(card,'p',(item.kind==='overlap'?'范围重叠':'上游在改')+' · '+item.topic+' · '+item.agent,'badge');
+ }
+ if(!model.groups.length)add(pending,'p','暂无待确认的方案。');
+ for(const g of model.groups){
+ const card=add(pending,'article','',g.conflict?'conflict':'');
+ add(card,'b',g.topic+'　');add(card,'span',g.conflict?'方案有分歧':'待确认','badge');
+ for(const o of g.options){
+ add(card,'p',o.agent+' · '+o.body);
+ add(card,'small','有效至 '+new Date(o.expires*1000).toLocaleString()+'　');
+ const button=add(card,'button','采纳此方案');
+ button.disabled=d.locked;
+ button.onclick=()=>{
+ if(confirm('采纳 '+o.agent+' 的方案并撤下同主题的其他候选？\n'+o.body))
+ run('adoptDraft',{topic:g.topic,stamp:g.stamp,version:o.version});
+ };
+ }
+ const clear=add(card,'button','全部撤下');clear.disabled=d.locked;
+ clear.onclick=()=>{if(confirm('撤下 '+g.topic+' 的全部候选？原有决定会保留。'))run('discardDrafts',{topic:g.topic,stamp:g.stamp})};
+ }
+}
 function statusCards(d){
  $('links').replaceChildren();$('retired').replaceChildren();
  add($('links'),'article',d.base+' · 默认 MCP · '+(d.mcp?'通道在线':'未检测到活跃通道'));
@@ -194,6 +237,7 @@ async function refreshStatus(){
  $('locationInfo').textContent=d.owner+' / '+d.project+' · '+(d.locked?'已移交，只读':'本机项目')+'\n'+d.root+'\n数据库 '+(d.dbSize/1048576).toFixed(2)+' MiB · 上下文 '+d.budget.title;
  $('events').textContent=d.logs.join('\n')||'暂无日志';
  statusCards(d);
+ collaborationCards(d);
  if(d.usage){
  const u=d.usage;
  $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
@@ -210,9 +254,11 @@ async function refreshStatus(){
  for(const id of ['advice','semantic','autoSave','prefixReuse','vectorInt8'])$(id).checked=d[id];
  $('level').value=d.budget.level;$('tokenCap').value=d.tokenCap;showBudget();
  }
- }catch(e){if(seq===statusSeq){$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
+ }catch(e){if(seq===statusSeq){lastCollaboration='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
 }
-setInterval(()=>{if(!document.hidden&&!working&&!$('panel').hidden)refreshStatus()},10000);
+for(const [tab,delay] of [['collab',3000],['other',10000]])setInterval(()=>{
+ if(!document.hidden&&!working&&!$('panel').hidden&&(page==='collab')===(tab==='collab'))refreshStatus();
+},delay);
 $('protocol').onchange=()=>{
  const m=val('protocol')==='mcp';$('dirLabel').hidden=m;
  $('protocolHelp').textContent=m?'为支持 stdio 的 Agent 生成独立配置。调用 my_tasks 查询分配给自己的任务，按需读取、写入和交接。':'只连接可信目录。将写入客户端事件配置，并共享助手回复摘录。标识留空沿用原身份。';

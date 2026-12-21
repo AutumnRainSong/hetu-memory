@@ -38,14 +38,13 @@ export async function recall(
   return result;
 }
 
-export async function readMemory(
-  { sp, principal, project, store }: ReturnType<typeof openHost>,
+export function readSource(
+  { sp, principal, project }: ReturnType<typeof openHost>,
   revisionId: RevisionId,
-  automatic: boolean,
 ) {
   const a = principal().authContext;
   const ref = { kind: 'revision' as const, revisionId: revisionId };
-  const n = await sp.get(ref, a);
+  const n = sp.getVisible(ref, a);
   if (
     !n ||
     n.version_state !== 'CURRENT' ||
@@ -62,8 +61,21 @@ export async function readMemory(
     )
     .get(ownerKeyFor(a.ownerId), n.content_ref, n.content_hash)?.gen;
   if (typeof gen !== 'number') return null;
-  const text = await store
-    .readVerified(BlobStore.genRefFor(n.content_ref, gen), n.content_hash)
+  return { n, gen };
+}
+
+export async function readMemory(
+  host: ReturnType<typeof openHost>,
+  revisionId: RevisionId,
+  automatic: boolean,
+  sources?: Map<RevisionId, string>,
+) {
+  const source = readSource(host, revisionId);
+  if (!source) return null;
+  const { n, gen } = source;
+  sources?.set(revisionId, JSON.stringify(source));
+  const text = await host.store
+    .readVerified(BlobStore.genRefFor(n.content_ref!, gen), n.content_hash)
     .catch((e) => unavailable(e, revisionId));
   if (!text) return null;
   const body = text.toString('utf8');

@@ -148,10 +148,13 @@ async function handle() {
       const saved = await sp.persistMemory(cmd, () => {
         if (!bound()) throw Error('NOT_CONNECTED');
         return principal();
+      }, (revision) => {
+        if (!board || !progress) return;
+        const { task, execution } = progress;
+        board.checkpoint(task.id, task.revision, execution.id, execution.fence, revision, false, true);
       });
       if (board && progress) {
-        const { task, execution } = progress;
-        board.checkpoint(task.id, task.revision, execution.id, execution.fence, saved.revisionId);
+        const { task } = progress;
         log('task.checkpoint', 'ok', { trace, actor, ref: task.id });
       }
       const { cache } = contextNotes([], policy, sid, previous, Date.now(), {

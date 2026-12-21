@@ -23,7 +23,8 @@ import { mainPath, indexText } from './persist.ts';
 import { runMigrations, MIGRATIONS } from './migrate.ts';
 
 const magic = Buffer.from('HETUPM01');
-const schema = MIGRATIONS.at(-1)!.version;
+// Migration 020 adds local, expiring state only. Keep v1.1.2 packages interoperable.
+const schema = 19;
 const tables = [
   'nodes',
   'sensitivity_overlay',

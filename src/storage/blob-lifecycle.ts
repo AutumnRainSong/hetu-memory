@@ -301,6 +301,8 @@ export interface RunCleanupResult {
 }
 
 export interface CleanupOptions {
+  /** A failed publisher may only reclaim its own freshly aborted generation. */
+  aborted?: { seq: number; owner: string; ref: string; gen: number };
   limit?: number;
   batchKey?: string;
   worker?: string;
@@ -361,7 +363,7 @@ export async function runCleanup(
   const worker = opts.worker ?? opts.batchKey ?? PURGE_WORKER;
   const claimToken = randomUUID();
   // Repeated process crashes must consume the retry budget too.
-  db.prepare(
+  if (!opts.aborted) db.prepare(
     `UPDATE blob_cleanup_tasks SET status='failed',dead_letter_at=unixepoch(),last_error='LEASE_EXPIRED',
  next_attempt_at=NULL WHERE job_state='leased' AND attempt_count>=max_attempts
  AND (claimed_at IS NULL OR claimed_at<=unixepoch()-?)`,
@@ -370,14 +372,17 @@ export async function runCleanup(
     .prepare(
       `UPDATE blob_cleanup_tasks SET status='claimed',claim_token=?,claimed_by=?,claimed_at=unixepoch(),
  attempt_count=attempt_count+1,max_attempts=CASE WHEN attempt_count=0 THEN ? ELSE max_attempts END,next_attempt_at=NULL
- WHERE seq IN (SELECT seq FROM blob_cleanup_tasks WHERE job_state='pending'
+ WHERE seq IN (SELECT seq FROM blob_cleanup_tasks WHERE
+ ${opts.aborted ? "seq=? AND owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND job_state='pending'" : `job_state='pending'
  OR (job_state='retry_wait' AND (next_attempt_at IS NULL OR next_attempt_at<=unixepoch()))
  OR (job_state='leased' AND attempt_count<max_attempts AND
-   (claimed_at IS NULL OR (claim_token IS NULL AND claimed_by=?) OR claimed_at<=unixepoch()-?))
+   (claimed_at IS NULL OR (claim_token IS NULL AND claimed_by=?) OR claimed_at<=unixepoch()-?))`}
  ORDER BY seq LIMIT ?)
  RETURNING seq,owner_key,blob_ref,gen,kind,tombstone_state,attempt_count`,
     )
-    .all(claimToken, worker, maxAttempts, worker, CLEANUP_LEASE, limit) as {
+    .all(claimToken, worker, maxAttempts, ...(opts.aborted
+      ? [opts.aborted.seq, opts.aborted.owner, opts.aborted.ref, opts.aborted.gen]
+      : [worker, CLEANUP_LEASE]), limit) as {
     seq: number;
     owner_key: string;
     blob_ref: string;

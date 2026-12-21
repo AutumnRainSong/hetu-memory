@@ -18,6 +18,8 @@ function category(e: unknown) {
       'SESSION_BUSY',
       'TASK_FORBIDDEN',
       'STALE_TASK_REVISION',
+      'CONTEXT_CHANGED_RETRY',
+      'STALE_WORK',
       'NO_CHECKPOINT',
       'UNSAFE_CONTEXT',
       'BLOB_BUSY',

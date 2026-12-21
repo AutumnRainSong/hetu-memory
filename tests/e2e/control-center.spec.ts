@@ -267,6 +267,42 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(usage.measured).toBe(1);
     expect(usage.clipped).toBeGreaterThan(0);
     expect((await b.tool('recall_full', { query: '河图预算' }))[0].text).toBe(body);
+    const topic = 'GET /orders';
+    const workers = await Promise.all(
+      [a, b].map((c) => c.tool('report_work', { provides: [topic] })),
+    );
+    expect((await status()).collaboration.workers).toHaveLength(2);
+    const proposals = await Promise.all(
+      [a, b].map((c, i) =>
+        c.tool('propose_change', { topic, base: '', text: i ? '订单方案乙' : '订单方案甲' }),
+      ),
+    );
+    expect(proposals.every((r) => r.active)).toBe(true);
+    const before = (await status()).collaboration.groups[0];
+    expect(before.conflict).toBe(true);
+    expect(await b.tool('recall', { query: '订单方案' })).toEqual([]);
+    const hint = await b.tool('sync_context', { session: 'check' });
+    expect(hint.collaboration.alerts[0].kind).toBe('conflict');
+    expect(JSON.stringify(hint)).not.toContain('订单方案甲');
+    const winner = before.options.find((r: { agent: string }) => r.agent === a.agent);
+    expect(await a.tool('propose_change', { topic, base: '', text: '过期改写' })).toBeNull();
+    await a.tool('propose_change', {
+      topic,
+      base: '',
+      previous: winner.version,
+      text: '订单方案丙',
+    });
+    await panel('adoptDraft', { topic, stamp: before.stamp, version: winner.version }, 409);
+    const current = (await status()).collaboration.groups[0];
+    const picked = current.options.find((r: { agent: string }) => r.agent === a.agent);
+    await panel('adoptDraft', { topic, stamp: current.stamp, version: picked.version });
+    await panel('adoptDraft', { topic, stamp: current.stamp, version: picked.version }, 409);
+    expect((await status()).collaboration.groups).toEqual([]);
+    expect(await b.tool('propose_change', { topic, base: '', text: '错误基线' })).toBeNull();
+    const decided = await b.tool('sync_context', {});
+    expect(decided.items[0]).toMatchObject({ kind: 'decision', text: topic + ' · 订单方案丙' });
+    expect(JSON.stringify(decided)).not.toContain('订单方案乙');
+    await Promise.all([a, b].map((c, i) => c.tool('finish_work', { version: workers[i].version })));
     const goal = (await post('remember', { text: '核对退款金额' })).id;
     const taskId = (await post('create', { goal, request: randomUUID() })).id;
     const snapshot = () => post('snapshot', { query: '' });
@@ -291,8 +327,43 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(await b.tool('my_tasks', {})).toEqual([]);
     expect(await b.tool('claim_task', { taskId })).toBeNull();
     expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
-    expect(await a.tool('save_progress', { taskId, text: '还剩两笔' })).toBeTruthy();
+    expect((await a.tool('report_work', { taskId, workingOn: ['src/order.ts'] })).active).toBe(
+      true,
+    );
+    const dependency = await b.tool('report_work', { dependsOn: ['src/order.ts'] });
+    const injector = new DatabaseSync(join(root, 'memory.sqlite'));
+    try {
+      // Simulate the execution becoming stale inside the final checkpoint transaction.
+      injector.exec(`CREATE TRIGGER block_checkpoint BEFORE UPDATE OF checkpoint ON tasks
+        BEGIN SELECT RAISE(ABORT,'STALE_EXECUTION_FENCE'); END;`);
+      const rows = () =>
+        injector
+          .prepare(
+            'SELECT (SELECT count(*) FROM nodes) AS nodes, (SELECT count(*) FROM search_terms) AS terms, ' +
+              '(SELECT count(*) FROM blob_refs) AS refs, (SELECT count(*) FROM outbox) AS events, ' +
+              '(SELECT count(*) FROM task_journal) AS journal',
+          )
+          .get();
+      const unchanged = rows();
+      expect(await a.tool('save_progress', { taskId, text: 'rollbackmarkerxyz' })).toBeNull();
+      expect(rows()).toEqual(unchanged);
+      expect(await b.tool('recall', { query: 'rollbackmarkerxyz' })).toEqual([]);
+      injector.exec('DROP TRIGGER block_checkpoint');
+    } finally {
+      injector.close();
+    }
+    const progress = await a.tool('save_progress', { taskId, text: '还剩两笔' });
+    expect(progress.checkpoint).toBeTruthy();
+    expect((await b.tool('sync_context', {})).items).toContainEqual(
+      expect.objectContaining({
+        kind: 'upstream',
+        revisionId: progress.checkpoint,
+        text: '还剩两笔',
+      }),
+    );
+    await b.tool('finish_work', { version: dependency.version });
     await assign(b.agent);
+    expect((await a.tool('work_status', {})).active).toBe(false);
     expect(await a.tool('sync_context', { taskId })).toBeNull();
     const handoff = await b.tool('sync_context', { taskId });
     expect(handoff.task).toMatchObject({ id: taskId, state: 'READY' });

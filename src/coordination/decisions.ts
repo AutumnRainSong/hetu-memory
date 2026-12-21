@@ -23,6 +23,7 @@ export class Decisions {
     private owner: string,
     private project: string,
     private resolve: (agent?: string) => Actor,
+    private readonly nested = false,
   ) {}
   private actor(grant: Grant, id?: string) {
     const { auth, grants } = this.resolve(id);
@@ -41,7 +42,7 @@ export class Decisions {
     return auth;
   }
   private tx<T>(grant: Grant, fn: (a: AuthContext) => T) {
-    this.db.exec('BEGIN IMMEDIATE');
+    this.db.exec(this.nested ? 'SAVEPOINT decision_write' : 'BEGIN IMMEDIATE');
     try {
       const a = this.actor(grant);
       const expired = this.db
@@ -51,10 +52,10 @@ export class Decisions {
         .all(this.owner, this.project);
       for (const p of expired) this.log(String(p.id), a, 'EXPIRED');
       const value = fn(a);
-      this.db.exec('COMMIT');
+      this.db.exec(this.nested ? 'RELEASE decision_write' : 'COMMIT');
       return value;
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      this.db.exec(this.nested ? 'ROLLBACK TO decision_write; RELEASE decision_write' : 'ROLLBACK');
       throw e;
     }
   }

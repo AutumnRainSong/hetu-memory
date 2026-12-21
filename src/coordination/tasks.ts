@@ -49,8 +49,8 @@ export class TaskBoard {
       )
       .get(this.owner, this.project, id);
   }
-  private tx<T>(grant: TaskGrant, action: (a: TaskActor) => T): T {
-    this.db.exec(grant === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
+  private tx<T>(grant: TaskGrant, action: (a: TaskActor) => T, nested = false): T {
+    this.db.exec(nested ? 'SAVEPOINT task_write' : grant === 'read' ? 'BEGIN' : 'BEGIN IMMEDIATE');
     try {
       const a = this.resolve();
       if (
@@ -62,10 +62,10 @@ export class TaskBoard {
       )
         throw Error('TASK_FORBIDDEN');
       const result = action(a);
-      this.db.exec('COMMIT');
+      this.db.exec(nested ? 'RELEASE task_write' : 'COMMIT');
       return result;
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      this.db.exec(nested ? 'ROLLBACK TO task_write; RELEASE task_write' : 'ROLLBACK');
       throw e;
     }
   }
@@ -616,6 +616,7 @@ export class TaskBoard {
     fence: number,
     ref: RevisionId,
     submit = false,
+    nested = false,
   ) {
     return this.tx('execute', (a) => {
       const t = this.load(id, revision);
@@ -654,7 +655,7 @@ export class TaskBoard {
         .prepare('UPDATE tasks SET checkpoint=?,state=?,revision=revision+1 WHERE id=?')
         .run(ref, submit ? 'WAITING' : 'RUNNING', id);
       return this.log(id, a, submit ? 'SUBMITTED' : 'CHECKPOINT');
-    });
+    }, nested);
   }
   finish(id: string, revision: number, action: 'cancel' | 'accept') {
     return this.tx(action, (a) => {

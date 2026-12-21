@@ -94,6 +94,7 @@ import { migration as m016 } from './migrations/016_embedding.ts';
 import { migration as m017 } from './migrations/017_search.ts';
 import { migration as m018 } from './migrations/018_plans.ts';
 import { migration as m019 } from './migrations/019_dispatch.ts';
+import { migration as m020 } from './migrations/020_collaboration.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
   m002 as Migration,
@@ -114,6 +115,7 @@ export const MIGRATIONS: Migration[] = [
   m017,
   m018,
   m019,
+  m020,
 ];
 
 function ensureMetaTable(db: Db): void {

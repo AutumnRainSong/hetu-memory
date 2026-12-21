@@ -179,6 +179,11 @@ export class SqliteStorageProvider implements StorageTx {
     auth: AuthContext,
     _opts: { includeArchived?: boolean } = {},
   ): Promise<MemoryNode | null> {
+    return this.getVisible(ref, auth);
+  }
+
+  // Synchronous for short, read-only revalidation snapshots. Same ACL as get().
+  getVisible(ref: NodeRef, auth: AuthContext): MemoryNode | null {
     const a = assertValidAuth(auth);
     const row = this.loadRow(ref);
     if (!row) return null;
@@ -314,8 +319,10 @@ export class SqliteStorageProvider implements StorageTx {
       }));
   }
 
-  async persistMemory(input: PersistMemoryCommand, resolve: ResolvePrincipal) {
-    return this.publish(input, resolve);
+  // Only trusted, synchronous in-process participants may join the final commit.
+  async persistMemory(input: PersistMemoryCommand, resolve: ResolvePrincipal,
+    commit?: (revision: RevisionId) => undefined) {
+    return this.publish(input, resolve, undefined, commit);
   }
 
   async exportLuoshu(
@@ -571,6 +578,7 @@ export class SqliteStorageProvider implements StorageTx {
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
     event?: DigestBatch,
+    commit?: (revision: RevisionId) => undefined,
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
@@ -670,11 +678,12 @@ export class SqliteStorageProvider implements StorageTx {
         )
           throw Error('BLOB_BUSY');
         indexText(this.db, node.revision_id, text);
+        if (commit && commit(node.revision_id) !== undefined) throw Error('INVALID_COMMIT');
         return { nodeId: node.node_id, revisionId: node.revision_id };
       });
     } catch (error) {
-      if ('reserveToken' in reserved)
-        await this.withTx(() => {
+      if ('reserveToken' in reserved) {
+        const aborted = await this.withTx(() => {
           const owned = this.db
             .prepare(
               "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND gen=? AND state='WRITING' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL",
@@ -687,8 +696,17 @@ export class SqliteStorageProvider implements StorageTx {
               reserved.reserveAt,
               node.content_hash,
             );
-          if (owned) abortReservation(this.db, { ...identity, ...reserved });
+          if (!owned || !abortReservation(this.db, { ...identity, ...reserved }).ok || !commit)
+            return;
+          const job = this.db.prepare(
+            "SELECT seq FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND status='pending' ORDER BY seq DESC LIMIT 1",
+          ).get(owner, ref, reserved.gen);
+          if (job) return { seq: Number(job.seq), owner, ref, gen: reserved.gen };
         });
+        // A stale task or review must not leave the local project blocked for export.
+        // On I/O failure the durable worker ticket remains available for recovery.
+        if (aborted) await runCleanup(this.db, store, { aborted }).catch(() => undefined);
+      }
       throw error;
     }
   }

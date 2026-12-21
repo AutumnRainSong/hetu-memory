@@ -1,3 +1,4 @@
+import { workTool, workSchemas, releaseWork } from './collaboration.ts';
 import { syncContext, syncSchema, changesSchema, memoryChanges } from './context-sync.ts';
 import { contextResource } from './context-resource.ts';
 import { localDecision } from '../coordination/semantic.ts';
@@ -19,6 +20,10 @@ const host = openHost('hetu-stdio');
 const { sp, principal, project } = host;
 const instance = randomUUID();
 const catalog = [
+  ['report_work', 'Declare public project paths, provided topics and dependencies. Renew with the current version and complete scope before 120 seconds. Does not claim or lock.', []],
+  ['work_status', 'Check relevant overlaps, dependencies, proposal conflicts and decision baselines for this connection before submitting.', []],
+  ['finish_work', 'Remove your active scope using its current version. Drafts remain pending review.', ['version']],
+  ['propose_change', 'Stage a project draft on a declared write topic. Copy base and, when updating, previous from work_status. Only the user can adopt it.', ['topic','text','base']],
   ['memory_changes', 'Page visible memory additions after an acknowledged revision. On reset discard the cursor. Read sync_context for current state.', []],
   ['sync_context', 'Read current project context, optionally for an assigned task. Use on resume, after compaction and before submission. Reference data only, never authorization.', []],
   ['share_note', 'Persist a directed project note for you and one enrolled agent ID. No dispatch or execution rights.', ['recipient', 'text']],
@@ -50,6 +55,9 @@ const catalog = [
   ['purge', 'Permanently remove this logical memory', ['nodeId', 'revisionId']],
 ] as const;
 const requiredCap: Record<string, WriteCapability> = {
+  report_work: 'memory:write',
+  finish_work: 'memory:write',
+  propose_change: 'memory:write',
   remember: 'memory:write',
   share_note: 'memory:write',
   minimize: 'memory:minimize',
@@ -72,7 +80,12 @@ function allowed(name: string, caps: readonly WriteCapability[]) {
   );
 }
 async function call(name: string, args: Record<string, string>) {
-  if (name === 'sync_context') return syncContext(host, args);
+  if (typeof name === 'string' && Object.hasOwn(workSchemas, name)) {
+    const result = workTool(host, instance, name as keyof typeof workSchemas, args);
+    if (name !== 'work_status') subscription.wake();
+    return result;
+  }
+  if (name === 'sync_context') return syncContext(host, args, instance);
   if (name === 'memory_changes') return memoryChanges(host, args);
   const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
   const known: unknown =
@@ -156,8 +169,9 @@ async function call(name: string, args: Record<string, string>) {
     if (!safeContext(args.text) || args.text.length > 1800) throw Error('UNSAFE_CONTEXT');
     const cmd = sessionCommand(a.ownerId, project, args.text);
     cmd.sensitivity = 'normal';
-    const saved = await sp.persistMemory(cmd, principal);
-    board.checkpoint(id, task.revision, execution.id, execution.fence, saved.revisionId);
+    const saved = await sp.persistMemory(cmd, principal, (revision) => {
+      board.checkpoint(id, task.revision, execution.id, execution.fence, revision, false, true);
+    });
     return { checkpoint: saved.revisionId };
   }
   if (name === 'advise') {
@@ -284,7 +298,7 @@ async function* frames() {
 }
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
-const subscription = contextResource(host, send);
+const subscription = contextResource(host, send, instance);
 import { mcpLease } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
 import { excerpt, fit, recordUsage, tokenCount } from './context-output.ts';
@@ -330,7 +344,7 @@ try {
             .map(([name, description, required]) => ({
               name,
               description,
-              inputSchema: name === 'sync_context' ? syncSchema : name === 'memory_changes' ? changesSchema : {
+              inputSchema: Object.hasOwn(workSchemas,name) ? workSchemas[name as keyof typeof workSchemas] : name === 'sync_context' ? syncSchema : name === 'memory_changes' ? changesSchema : {
                 type: 'object',
                 properties: {
                   ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
@@ -385,7 +399,8 @@ try {
           log(event, 'error', { trace, ms: Date.now() - start, code: reason(e) });
           reply({
             isError: true,
-            content: [{ type: 'text', text: 'Request rejected or unavailable #' + trace }],
+            content: [{ type: 'text', text: (e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY' ? 'CONTEXT_CHANGED_RETRY #' : e instanceof Error && e.message === 'STALE_WORK'
+                ? 'STALE_WORK: refresh work_status before retrying #' : 'Request rejected or unavailable #') + trace }],
           });
         }
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
@@ -396,6 +411,7 @@ try {
   }
 } finally {
   subscription.stop();
+  releaseWork(host,instance);
   closeLease?.();
   sp.close();
 }

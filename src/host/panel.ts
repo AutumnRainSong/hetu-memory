@@ -1,3 +1,4 @@
+import { overview } from './collaboration.ts';
 import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
 import { fork } from 'node:child_process';
@@ -176,6 +177,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         privateHost: !!(installation && keyPath),
         links,
         agents,
+        collaboration: overview(db, owner, project),
         root,
         base,
         owner,
@@ -309,7 +311,11 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       if (action === 'disconnect') {
         const b = links.find((v) => v.name === str('name') && v.agent === str('agent'));
         if (!b) throw Error('NOT_CONNECTED');
-        if (b.client === 'mcp') revokeMcp(root, b.name, b.agent);
+        if (b.client === 'mcp') {
+          revokeMcp(root, b.name, b.agent);
+          db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=?').run(owner,project,b.agent);
+          db.prepare('DELETE FROM work_drafts WHERE owner=? AND project=? AND agent=?').run(owner,project,b.agent);
+        }
         else {
           const path = b.folder || folder;
           if (

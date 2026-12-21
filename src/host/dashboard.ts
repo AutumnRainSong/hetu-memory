@@ -1,3 +1,4 @@
+import { resolveDraft } from './collaboration.ts';
 import { panel } from './panel.ts';
 import { bindings } from './connections.ts';
 import { dirname } from 'node:path';
@@ -15,7 +16,8 @@ import { view } from './view.ts';
 import { log, reason, lifecycle } from './log.ts';
 import { randomUUID } from 'node:crypto';
 lifecycle('dashboard');
-const { principal, sp, store, project } = openHost('hetu-dashboard');
+const host = openHost('hetu-dashboard');
+const { principal, sp, store, project } = host;
 const background = process.env.HETU_BACKGROUND === '1' && !!process.send;
 const owner = principal().authContext.ownerId;
 const token = randomBytes(32).toString('hex');
@@ -241,7 +243,9 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.url === '/panel' && canManage()) {
       try {
-        const result = await management(input, trace);
+        const result = input.action === 'adoptDraft' || input.action === 'discardDrafts'
+          ? await resolveDraft(host, input)
+          : await management(input, trace);
         if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
         res.end(JSON.stringify(result));
       } catch (e) {
