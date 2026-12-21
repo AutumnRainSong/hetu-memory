@@ -293,6 +293,13 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
     expect(await a.tool('save_progress', { taskId, text: '还剩两笔' })).toBeTruthy();
     await assign(b.agent);
+    expect(await a.tool('sync_context', { taskId })).toBeNull();
+    const handoff = await b.tool('sync_context', { taskId });
+    expect(handoff.task).toMatchObject({ id: taskId, state: 'READY' });
+    expect(handoff.items.slice(0, 2)).toMatchObject([
+      { kind: 'goal', text: '核对退款金额' },
+      { kind: 'checkpoint', text: '还剩两笔' },
+    ]);
     expect(await counts()).toEqual([0, 1]);
     expect((await b.tool('claim_task', { taskId })).untrustedReference).toEqual([
       '核对退款金额',
@@ -303,6 +310,7 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(await b.tool('submit_task', { taskId })).toEqual({ state: 'WAITING' });
     await panel('disconnect', { name: 'binding-mcp-review.json', agent: b.agent });
     expect(await b.tool('remember', { text: '撤销后拒绝' })).toBeNull();
+    expect(await b.tool('sync_context', {})).toBeNull();
     expect((await panel('retire', { agent: b.agent, confirm: b.agent }, 409)).error).toBe(
       'OPEN_TASKS',
     );

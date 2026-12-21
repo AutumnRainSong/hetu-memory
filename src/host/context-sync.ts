@@ -85,6 +85,17 @@ export function version(host: Host) {
 }
 
 export async function collect(host: Host, query: string, taskId?: string, automatic = false) {
+  if (!automatic && !taskId && host.principal().tasks?.includes('local')) {
+    const { ownerId, agentId } = host.principal().authContext;
+    const pending = host.sp.raw.prepare(
+      "SELECT id FROM tasks WHERE owner=? AND project=? AND assigned=? AND state IN ('READY','RUNNING','WAITING') " +
+      "AND request_id LIKE 'dashboard:dashboard-operator:%' AND NOT EXISTS(SELECT 1 FROM work_items WHERE task=tasks.id) LIMIT 2",
+    ).all(ownerId, host.project, agentId);
+    if (pending.length === 1) {
+      try { taskId = assigned(host, String(pending[0].id)).id; }
+      catch { /* An inaccessible task cannot contribute context. */ }
+    }
+  }
   const task = taskId ? assigned(host, taskId) : undefined;
   const rows: Reference[] = [];
   const seen = new Set<string>();
@@ -183,4 +194,71 @@ export async function syncContext(host: Host, input: unknown) {
       return pack(snapshot, [ownerId, host.project, agentId], request);
   }
   throw Error('CONTEXT_CHANGED_RETRY');
+}
+
+export const changesSchema = {
+  type: 'object',
+  properties: {
+    after: { type: 'string', pattern: '^rev_[A-Za-z0-9_-]{1,100}$',
+      description: 'Last committed cursor for this project and reader. Omit to scan from start.' },
+    remainingTokens: syncSchema.properties.remainingTokens,
+  },
+  additionalProperties: false,
+};
+
+// Offline catch-up for additions. Deletes, reassignments and decisions are reconciled
+// with a fresh sync_context. An inaccessible anchor always requires a new baseline.
+export async function memoryChanges(host: Host, input: Record<string, unknown>) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      Object.keys(input).some(k => !Object.hasOwn(changesSchema.properties, k)))
+    throw Error('invalid');
+  const { after, remainingTokens } = input;
+  if (after !== undefined && (typeof after !== 'string' || !/^rev_[A-Za-z0-9_-]{1,100}$/.test(after)))
+    throw Error('invalid');
+  const { policy, cap } = runtimeBudget();
+  const limit = Math.min(parseSync({ remainingTokens }).remainingTokens || Infinity, cap || Infinity);
+  const start = version(host);
+  const { authContext } = host.principal();
+  let hits: Awaited<ReturnType<Host['sp']['query']>>;
+  try {
+    hits = await host.sp.query({ scope: { layer: 'project', project_id: host.project } },
+      authContext, { after: after ? asRevisionId(after) : null });
+  } catch (error) {
+    if (error instanceof Error && error.message === 'RESET_CONTEXT') return { reset: true };
+    throw error;
+  }
+  const items: Omit<Item, 'key'>[] = [];
+  let cursor = typeof after === 'string' ? after : null;
+  let consumed = 0;
+  let blocked = false;
+  const page = () => ({ referenceOnly: warning, items, cursor, more: consumed < hits.length || hits.length === 100,
+    ...(blocked ? { blocked: true } : {}) });
+  const fits = () => !Number.isFinite(limit) || tokenCount(JSON.stringify(page())) <= limit;
+  for (const hit of hits) {
+    if (items.length >= policy.search) break;
+    const id = hit.revision_id;
+    const previous = cursor;
+    const proposal = host.sp.raw.prepare(
+      'SELECT 1 FROM proposals WHERE owner=? AND project=? AND intent=? LIMIT 1',
+    ).get(authContext.ownerId, host.project, id);
+    const note = proposal ? null : await readMemory(host, id, false);
+    if (!proposal && !note) { blocked = true; break; }
+    cursor = id;
+    consumed++;
+    if (!note || !safeContext(note.text) || (note.sourceClipped && !await readMemory(host, id, true))) continue;
+    const text = cut(note.text, policy.excerpt);
+    items.push({ revisionId: id, author: note.agent, kind: note.directed ? 'shared' : 'history',
+      text, truncated: !!note.sourceClipped || text !== note.text });
+    if (!fits()) {
+      items.pop();
+      consumed--;
+      cursor = previous;
+      if (!items.length) return { budgetTooSmall: true, more: true };
+      break;
+    }
+  }
+  host.principal();
+  if (start !== version(host)) throw Error('CONTEXT_CHANGED_RETRY');
+  if (!fits()) return { budgetTooSmall: true, more: true };
+  return page();
 }

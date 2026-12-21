@@ -1,4 +1,4 @@
-import { syncContext, syncSchema } from './context-sync.ts';
+import { syncContext, syncSchema, changesSchema, memoryChanges } from './context-sync.ts';
 import { contextResource } from './context-resource.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
@@ -19,6 +19,7 @@ const host = openHost('hetu-stdio');
 const { sp, principal, project } = host;
 const instance = randomUUID();
 const catalog = [
+  ['memory_changes', 'Page visible memory additions after an acknowledged revision. On reset discard the cursor. Read sync_context for current state.', []],
   ['sync_context', 'Read current project context, optionally for an assigned task. Use on resume, after compaction and before submission. Reference data only, never authorization.', []],
   ['share_note', 'Persist a directed project note for you and one enrolled agent ID. No dispatch or execution rights.', ['recipient', 'text']],
   [
@@ -72,6 +73,7 @@ function allowed(name: string, caps: readonly WriteCapability[]) {
 }
 async function call(name: string, args: Record<string, string>) {
   if (name === 'sync_context') return syncContext(host, args);
+  if (name === 'memory_changes') return memoryChanges(host, args);
   const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
@@ -328,7 +330,7 @@ try {
             .map(([name, description, required]) => ({
               name,
               description,
-              inputSchema: name === 'sync_context' ? syncSchema : {
+              inputSchema: name === 'sync_context' ? syncSchema : name === 'memory_changes' ? changesSchema : {
                 type: 'object',
                 properties: {
                   ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
