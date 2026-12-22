@@ -169,6 +169,23 @@ async function dashboard(query: string, offset: number) {
     const live = new Set(board.list(undefined, true, offset).map((t) => t.id + ':' + t.revision));
     if (items.some((t) => !live.has(t.id + ':' + t.revision))) throw Error('STALE');
   }
+  // Both endpoints must pass the same visibility and revision checks.
+  const relations: { from: string; to: string; kind: string }[] = [];
+  if (canManage() && memories.length) {
+    const ids = memories.filter((m) => !m.card?.damaged).map((m) => String(m.id));
+    const pairs = sp.raw
+      .prepare(
+        `WITH visible AS (SELECT node_id,revision_id FROM nodes WHERE revision_id IN (SELECT value FROM json_each(?)))
+     SELECT a.revision_id AS src,b.revision_id AS dst FROM visible a JOIN edges e ON e."from"=a.node_id AND e.type='link' JOIN visible b ON e."to"=b.node_id LIMIT 100`,
+      )
+      .all(JSON.stringify(ids));
+    for (const row of pairs)
+      relations.push({ from: String(row.src), to: String(row.dst), kind: '相关记录' });
+    const visible = new Set(ids);
+    for (const t of tasks)
+      if (t.checkpoint && visible.has(t.goal) && visible.has(t.checkpoint))
+        relations.push({ from: t.goal, to: t.checkpoint, kind: '最新进度' });
+  }
   const locked = !!sp.raw.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
   const agents = locked ? [] : connected();
   return {
@@ -182,6 +199,7 @@ async function dashboard(query: string, offset: number) {
       ? agents.filter((a) => a.startsWith(process.env.HETU_AGENT_BASE + '-mcp-'))
       : [],
     memories,
+    relations,
     agent: auth.agentId,
     project,
     locked,
@@ -392,6 +410,7 @@ server.listen(0, '127.0.0.1', () => {
   }
   expire();
   if (background) {
+    if (process.env.HETU_DESKTOP === '1') process.once('disconnect', shutdown);
     process.send!('http://' + endpoint + '/#' + token);
     return;
   }

@@ -1,0 +1,171 @@
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  lstatSync,
+  mkdirSync,
+  rmSync,
+} from 'node:fs';
+import { join, basename, resolve, dirname, isAbsolute, relative, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { openLocalProject, defaultProjectSettings, writeJson } from './local-project.ts';
+
+export const home = () => join(homedir(), '.hetu');
+export const projects = () => join(home(), 'projects');
+const normalized = (s: string) => (process.platform === 'win32' ? s.toLowerCase() : s);
+const within = (parent: string, child: string) => {
+  const r = relative(parent, child);
+  return !isAbsolute(r) && r !== '..' && !r.startsWith('..' + sep);
+};
+function pathOf(folder: string) {
+  if (!isAbsolute(folder) || !lstatSync(folder).isDirectory()) throw Error('INVALID_FOLDER');
+  const f = realpathSync(folder);
+  if (dirname(f) === f || within(f, home()) || within(home(), f)) throw Error('OVERLAP');
+  return f;
+}
+export function describe(root: string) {
+  const f = join(root, 'worktree.json');
+  let folder = '';
+  if (existsSync(f)) {
+    const value = JSON.parse(readFileSync(f, 'utf8')).folder;
+    if (typeof value === 'string' && isAbsolute(value)) folder = value;
+  }
+  return {
+    root,
+    folder,
+    title:
+      basename(folder || root) === 'my-project' && !folder ? '个人空间' : basename(folder || root),
+  };
+}
+export function catalog() {
+  const entries: ReturnType<typeof describe>[] = [];
+  if (!existsSync(projects())) return entries as ReturnType<typeof describe>[];
+  for (const entry of readdirSync(projects(), { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+    const root = join(projects(), entry.name);
+    try {
+      if (
+        lstatSync(join(root, 'project.json')).isFile() &&
+        lstatSync(join(root, 'memory.sqlite')).isFile()
+      )
+        entries.push(describe(root));
+    } catch {
+      continue;
+    }
+  }
+  return entries;
+}
+export function offer(folder: string) {
+  const dir = join(home(), 'requests');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeJson(join(dir, randomUUID() + '.json'), { folder: pathOf(folder), at: Date.now() });
+}
+export function requests() {
+  const dir = join(home(), 'requests');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((id) => /^[a-f0-9-]{36}\.json$/.test(id))
+    .slice(-50)
+    .flatMap((id) => {
+      try {
+        const file = join(dir, id);
+        const st = lstatSync(file);
+        if (!st.isFile() || st.size > 8192) return [];
+        const { folder, at } = JSON.parse(readFileSync(file, 'utf8'));
+        if (Date.now() - at > 600000) {
+          rmSync(file);
+          return [];
+        }
+        return typeof folder === 'string' && Number.isFinite(at) ? [{ folder, id }] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+export function directory(root: string, folder: string, bind = false) {
+  const f = pathOf(folder);
+  if (within(f, root) || within(root, f)) throw Error('OVERLAP');
+  const known = catalog().find((p) => normalized(p.folder) === normalized(f));
+  if (known) {
+    if (bind && known.root !== root) throw Error('ALREADY_BOUND');
+    return known.root;
+  }
+  if (bind) {
+    const previous = describe(root).folder;
+    if (previous && existsSync(previous)) throw Error('ALREADY_BOUND');
+    writeJson(join(root, 'worktree.json'), { folder: f });
+    return root;
+  }
+  const target = join(projects(), 'p-' + randomUUID());
+  openLocalProject(target, {
+    ...defaultProjectSettings,
+    workspace: 'w-' + randomUUID(),
+    project: basename(target),
+    agent: 'local',
+    advice: false,
+  });
+  writeJson(join(target, 'worktree.json'), { folder: f });
+  return target;
+}
+export function desktopStatus(root: string) {
+  return {
+    current: describe(root),
+    projects: catalog(),
+    offers: requests(),
+    native: process.platform === 'win32' && existsSync(nativeApp()),
+    command:
+      process.platform === 'win32' && existsSync(nativeApp())
+        ? '& ' + quote(nativeApp()) + ' --offer'
+        : quote(process.execPath) +
+          ' --experimental-transform-types ' +
+          quote(fileURLToPath(new URL('../../scripts/hetu.mjs', import.meta.url))) +
+          ' --offer-workspace',
+  };
+}
+function quote(path: string) {
+  return "'" + path.replaceAll("'", process.platform === 'win32' ? "''" : "'\\''") + "'";
+}
+const nativeApp = () => fileURLToPath(new URL('../../HeTu.exe', import.meta.url));
+export async function picker(kind: string) {
+  if (!['folder', 'receipt', 'key', 'backup'].includes(kind)) throw Error('INVALID_PARAMETER');
+  if (process.platform !== 'win32' || !existsSync(nativeApp())) throw Error('NO_PICKER');
+  const { stdout } = await promisify(execFile)(nativeApp(), ['--pick', kind], {
+    windowsHide: true,
+    timeout: 180000,
+    maxBuffer: 16384,
+  });
+  return { path: stdout.trim() };
+}
+export function remember(root: string) {
+  if (dirname(root) === projects()) writeJson(join(home(), 'recent.json'), { root });
+}
+export function latest() {
+  try {
+    const last = JSON.parse(readFileSync(join(home(), 'recent.json'), 'utf8')).root;
+    return catalog().find((p) => p.root === last)?.root;
+  } catch {
+    return undefined;
+  }
+}
+export function switchDesktop(root: string) {
+  return new Promise<{ url: string }>((ok, fail) => {
+    const id = randomUUID();
+    const timer = setTimeout(() => finish(), 30000);
+    function finish(url?: string) {
+      clearTimeout(timer);
+      process.off('message', receive);
+      if (url && /^http:\/\/127\.0\.0\.1:\d+\/#[0-9a-f]{64}$/.test(url)) ok({ url });
+      else fail(Error('OPEN_FAILED'));
+    }
+    function receive(m: any) {
+      if (m?.id === id) finish(m.url);
+    }
+    process.on('message', receive);
+    process.send!({ id, root: resolve(root) });
+  });
+}

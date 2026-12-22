@@ -1,11 +1,52 @@
-import { createHash } from 'node:crypto';
+import { join, dirname } from 'node:path';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { createCipheriv, createDecipheriv, randomBytes, createHash } from 'node:crypto';
 import type { Db } from '../storage/migrate.ts';
 import type { openHost } from './runtime.ts';
 import { safeContext } from './guard.ts';
 
-export const build = '20261222.1';
+export const build = '20261222.2';
 type Host = ReturnType<typeof openHost>;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+function turnKey(root: string, create = false) {
+  const file = join(root, 'original.key');
+  if (create && !lstatSync(file, { throwIfNoEntry: false })) {
+    try {
+      writeFileSync(file, randomBytes(32), { flag: 'wx', mode: 0o600 });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+    }
+  }
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1 || stat.size !== 32) throw Error('ORIGINAL_KEY_REQUIRED');
+  return readFileSync(file);
+}
+function protect(root: string, text: string, scope: string[]) {
+  const key = turnKey(root, true);
+  try {
+    const iv = randomBytes(12),
+      cipher = createCipheriv('aes-256-gcm', key, iv);
+    cipher.setAAD(Buffer.from(JSON.stringify(scope)));
+    const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+    return 'hetu-gcm1.' + Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+  } finally {
+    key.fill(0);
+  }
+}
+function reveal(root: string, body: string, scope: string[]) {
+  const key = turnKey(root);
+  try {
+    const bytes = Buffer.from(body.slice('hetu-gcm1.'.length), 'base64');
+    const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+    c.setAAD(Buffer.from(JSON.stringify(scope)));
+    c.setAuthTag(bytes.subarray(12, 28));
+    return Buffer.concat([c.update(bytes.subarray(28)), c.final()]).toString('utf8');
+  } catch {
+    throw Error('INVALID_SOURCE');
+  } finally {
+    key.fill(0);
+  }
+}
 export function access(db: Db, owner: string, project: string, agent: string) {
   return (
     db
@@ -63,7 +104,12 @@ export function captureTurn(
         .prepare(
           'INSERT INTO original_turns(owner,project,agent,session,role,hash,body) VALUES(?,?,?,?,?,?,?)',
         )
-        .run(...args, role, hash(text), text).lastInsertRowid;
+        .run(
+          ...args,
+          role,
+          hash(text),
+          protect(dirname(process.env.HETU_DB!), text, [...args, role, hash(text)]),
+        ).lastInsertRowid;
       if (revision) {
         db.prepare('INSERT INTO original_links(turn,revision) VALUES(?,?)').run(id, revision);
         db.prepare(
@@ -85,13 +131,26 @@ export function inspectTurns(
   project: string,
   agent: string,
   before: number,
+  root: string,
 ) {
   const rows = db
     .prepare(
-      `SELECT id,at,role,body,hash,(SELECT group_concat(revision) FROM original_links WHERE turn=t.id) AS revisions
+      `SELECT id,at,role,session,body,hash,(SELECT group_concat(revision) FROM original_links WHERE turn=t.id) AS revisions
  FROM original_turns t WHERE owner=? AND project=? AND agent=? AND id<? ORDER BY id DESC LIMIT 8`,
     )
     .all(owner, project, agent, before);
-  if (rows.some((r) => hash(String(r.body)) !== r.hash)) throw Error('INVALID_SOURCE');
-  return rows;
+  return rows.map(({ session, ...r }) => {
+    const body = String(r.body);
+    if (hash(body) !== r.hash && body.startsWith('hetu-gcm1.'))
+      r.body = reveal(root, body, [
+        owner,
+        project,
+        agent,
+        String(session),
+        String(r.role),
+        String(r.hash),
+      ]);
+    if (hash(String(r.body)) !== r.hash) throw Error('INVALID_SOURCE');
+    return r;
+  });
 }

@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { handoff, receive, snapshotCopy, recoverHandoff } from '../storage/portable.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
-import { scanSource } from './source-package.ts';
+import { authorizedRoot, scanSource } from './source-package.ts';
 
 function trustedFile(path: string, max: number) {
   if (!isAbsolute(path)) throw Error('INVALID_PATH');
@@ -74,12 +74,13 @@ export async function publishProject(
   exclude: string[],
   digest: string,
   confirm: string,
+  outputFolder = '',
 ) {
   const { zip, manifest } = scanSource(folder, root, exclude);
   if (manifest.digest !== digest) throw Error('SOURCE_CHANGED');
   if (kind === 'handoff' && confirm !== '移交 ' + s.project) throw Error('CONFIRM_REQUIRED');
   const id = randomUUID();
-  const out = join(root, 'exports'),
+  const out = outputFolder ? authorizedRoot(outputFolder, root) : join(root, 'exports'),
     keys = join(root, 'transfer-keys');
   for (const d of [out, keys]) {
     if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });
@@ -89,7 +90,7 @@ export async function publishProject(
   mkdirSync(dir, { mode: 0o700 });
   const sourceZip = join(dir, 'source.zip');
   writeFileSync(sourceZip, zip, { flag: 'wx', mode: 0o600 });
-  if (kind === 'clean') return { message: '已导出 ' + sourceZip + ' · ' + digest };
+  if (kind === 'clean') return { dir, message: '已导出 ' + sourceZip + ' · ' + digest };
   const key = randomBytes(32),
     keyPath = join(keys, id + '.key');
   writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
@@ -113,6 +114,8 @@ export async function publishProject(
     });
     writeJson(join(dir, 'receipt.json'), { kind, ...scope, ...result });
     return {
+      dir,
+      keyPath,
       message:
         (kind === 'handoff' ? '原库已只读。' : '原库可继续工作。') +
         '项目包和回执在 ' +

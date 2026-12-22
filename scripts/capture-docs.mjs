@@ -61,6 +61,7 @@ try {
     assert.equal(response.status, 200, path);
     return response.json();
   }
+  await post('panel', { action: 'bind', folder: code });
   async function agent(alias) {
     const { config } = await post('panel', { action: 'enroll', client: 'mcp', alias });
     const name = 'dev-mcp-' + alias;
@@ -147,11 +148,16 @@ try {
     await page.screenshot({ path: file, clip, fullPage: true, animations: 'disabled' });
     assert.ok(existsSync(file));
   }
+  await page.locator('#activeTitle').filter({ hasText: 'shop-src' }).waitFor();
+  await click('#memory');
+  await page.locator('#graph summary').click();
+  await page.locator('#cards article').first().waitFor();
   await click('#tasks');
   assert.equal(await page.locator('#board article').count(), 5);
   await shot('board', '#board');
   await click('#manage');
   await page.locator('#completion').filter({ hasText: '40%' }).waitFor();
+  await page.locator('#metrics .metric').first().waitFor();
   await shot('overview', '#overview');
   // Verify the live view and the human-only resolution path before continuing.
   const topic = 'GET /orders';
@@ -177,7 +183,7 @@ try {
   );
   await tab('connections');
   await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
-  await page.fill('#alias', 'planner');
+  await page.locator('#enroll').waitFor();
   await shot('agents', '#connections');
   const firstRecall = await reviewer.call('recall', { query: '订单', remainingTokens: 512 });
   const prefixRevisionIds = JSON.parse(firstRecall.content[0].text)
@@ -217,6 +223,7 @@ try {
   await page.locator('#budgetValue').filter({ hasText: '自定义' }).waitFor();
   assert.equal(await page.inputValue('#level'), '37');
   await tab('diagnosis');
+  await page.locator('#events .logrow').first().waitFor();
   await click('#check');
   await page.locator('#feedback').filter({ hasText: '外键检查通过' }).waitFor();
   await page.waitForFunction(() => !working);
@@ -246,10 +253,16 @@ try {
   copyFileSync(join(root, 'transfer-keys', id + '.key'), keyPath);
   await page.fill('#receipt', join(inbox, 'receipt.json'));
   await page.fill('#keyPath', keyPath);
+  await page.locator('#importCard summary').click();
   await page.fill('#destination', join(work, 'shop-copy'));
   await shot('import', '#importCard');
   await click('#receive');
   await page.locator('#feedback').filter({ hasText: '已导入' }).waitFor();
+  await page.locator('#received button').waitFor();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await click('#manage');
+  await page.locator('#activeTitle').waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   assert.equal(errors.length, 0);
 } finally {
   for (const child of kids) child.kill();

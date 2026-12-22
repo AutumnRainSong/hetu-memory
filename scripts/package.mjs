@@ -22,6 +22,29 @@ for (const name of [
 ]) {
   cpSync(join(bge, name), join(out, bge, name), { recursive: true });
 }
+if (win) {
+  const compiler = join(
+    process.env.WINDIR,
+    'Microsoft.NET',
+    'Framework64',
+    'v4.0.30319',
+    'csc.exe',
+  );
+  execFileSync(
+    compiler,
+    [
+      '/nologo',
+      '/target:winexe',
+      '/codepage:65001',
+      '/reference:System.Windows.Forms.dll',
+      '/reference:System.Drawing.dll',
+      '/win32icon:' + join('scripts', 'hetu.ico'),
+      '/out:' + join(out, 'HeTu.exe'),
+      join('scripts', 'HeTu.cs'),
+    ],
+    { stdio: 'inherit' },
+  );
+}
 const exe = join(out, 'runtime', win ? 'node.exe' : 'node');
 copyFileSync(process.execPath, exe);
 const license = join(dirname(process.execPath), win ? '.' : '..', 'LICENSE');
