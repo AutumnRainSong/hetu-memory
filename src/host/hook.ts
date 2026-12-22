@@ -1,3 +1,4 @@
+import { captureTurn, seen, modeFor } from './continuity.ts';
 import {
   recordHook,
   readSignal,
@@ -69,6 +70,7 @@ async function handle() {
     const actor = auth.agentId;
     const sid = typeof input.session_id === 'string' ? input.session_id.trim() : '';
     const previous = sessionCache(binding, sid);
+    if (modeFor(host).mode !== 'priority') return {};
     const { policy, reuse, cap } = runtimeBudget();
     recordHook(binding, input.hook_event_name);
     const canWork =
@@ -145,14 +147,28 @@ async function handle() {
       const cmd = sessionCommand(auth.ownerId, project, note);
       cmd.sensitivity = 'normal';
       cmd.provenance.method = 'model-assisted';
-      const saved = await sp.persistMemory(cmd, () => {
-        if (!bound()) throw Error('NOT_CONNECTED');
-        return principal();
-      }, (revision) => {
-        if (!board || !progress) return;
-        const { task, execution } = progress;
-        board.checkpoint(task.id, task.revision, execution.id, execution.fence, revision, false, true);
-      });
+      const saved = await sp.persistMemory(
+        cmd,
+        () => {
+          if (!bound()) throw Error('NOT_CONNECTED');
+          return principal();
+        },
+        (revision) => {
+          captureTurn(host, sid, 'assistant', text, revision);
+          if (!board || !progress) return;
+          const { task, execution } = progress;
+          board.checkpoint(
+            task.id,
+            task.revision,
+            execution.id,
+            execution.fence,
+            revision,
+            false,
+            true,
+          );
+        },
+      );
+      seen(host, 'last_write');
       if (board && progress) {
         const { task } = progress;
         log('task.checkpoint', 'ok', { trace, actor, ref: task.id });
@@ -172,6 +188,7 @@ async function handle() {
       log(event, 'skipped', { trace, actor });
       return {};
     }
+    if (asking && bound()) captureTurn(host, sid, 'user', prompt);
     const query = prompt.slice(0, 512);
     if (
       asking &&
@@ -208,6 +225,8 @@ async function handle() {
       { reuse, cap, prompt },
     );
     recordHook(binding, input.hook_event_name, cache);
+    seen(host, 'last_read');
+    if (!asking) seen(host, 'last_resume');
     recordUsage('auto', result, reused);
     log(event, 'ok', {
       trace,

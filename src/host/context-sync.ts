@@ -1,3 +1,4 @@
+import { outstanding } from '../coordination/basis.ts';
 import { activity, type Activity } from './collaboration.ts';
 import { createHash } from 'node:crypto';
 import { asRevisionId, type RevisionId } from '../storage/types.ts';
@@ -166,6 +167,9 @@ async function collect(
       add(kind, note);
     }
   }
+  const pendingReview = task
+    ? outstanding(host.sp.raw, task.id, host.principal().authContext.ownerId, host.project)
+    : [];
   const decisions = decisionRefs(host, work);
   for (const ref of decisions) {
     const note = await read(ref);
@@ -219,7 +223,14 @@ async function collect(
     throw Error('STALE_TASK_REVISION');
   host.principal();
   return {
-    task: task ? { id: task.id, state: task.state, revision: task.revision } : undefined,
+    task: task
+      ? {
+          id: task.id,
+          state: task.state,
+          revision: task.revision,
+          ...(pendingReview.length ? { pendingReview } : {}),
+        }
+      : undefined,
     rows,
     work,
     sources,
@@ -358,6 +369,11 @@ function current(host: Host, snapshot: Awaited<ReturnType<typeof collect>>, inst
           'SELECT 1 FROM tasks WHERE id=? AND owner=? AND project=? AND assigned=? AND revision=? AND state=?',
         )
         .get(t.id, a.ownerId, host.project, a.agentId, t.revision, t.state)
+    )
+      return false;
+    if (
+      t &&
+      digest(t.pendingReview ?? []) !== digest(outstanding(db, t.id, a.ownerId, host.project))
     )
       return false;
     const work = instance ? activity(host, instance) : undefined;

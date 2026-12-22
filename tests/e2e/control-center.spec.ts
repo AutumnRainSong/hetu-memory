@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   linkSync,
+  cpSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -327,9 +328,10 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(await b.tool('my_tasks', {})).toEqual([]);
     expect(await b.tool('claim_task', { taskId })).toBeNull();
     expect((await a.tool('claim_task', { taskId })).untrustedReference).toEqual(['核对退款金额']);
-    expect((await a.tool('report_work', { taskId, workingOn: ['src/order.ts'] })).active).toBe(
-      true,
-    );
+    expect(
+      (await a.tool('report_work', { taskId, workingOn: ['src/order.ts'], dependsOn: [topic] }))
+        .active,
+    ).toBe(true);
     const dependency = await b.tool('report_work', { dependsOn: ['src/order.ts'] });
     const injector = new DatabaseSync(join(root, 'memory.sqlite'));
     try {
@@ -378,6 +380,27 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     ]);
     expect(await a.tool('submit_task', { taskId })).toBeNull();
     await b.tool('save_progress', { taskId, text: '金额一致' });
+    expect(await b.tool('submit_task', { taskId })).toBeNull();
+    expect(handoff.task.pendingReview).toEqual([topic]);
+    const stale = await b.tool('read_dependency', { taskId, topic });
+    expect(stale.referenceOnly).toContain('订单方案丙');
+    const writer = await a.tool('report_work', { provides: [topic] });
+    await a.tool('propose_change', { topic, base: writer.topics[0].base, text: '新结论改为分' });
+    const replace = (await status()).collaboration.groups[0];
+    await panel('adoptDraft', { topic, stamp: replace.stamp, version: replace.options[0].version });
+    expect(await b.tool('confirm_dependency', { taskId, topic, ticket: stale.ticket })).toBeNull();
+    expect(JSON.stringify(await b.tool('recall', { query: '订单方案丙' }))).not.toContain(
+      '订单方案丙',
+    );
+    const next = await b.tool('read_dependency', { taskId, topic });
+    expect(next.referenceOnly).toContain('新结论改为分');
+    expect(await b.tool('submit_task', { taskId })).toBeNull();
+    expect(await a.tool('confirm_dependency', { taskId, topic, ticket: next.ticket })).toBeNull();
+    expect(await b.tool('confirm_dependency', { taskId, topic, ticket: next.ticket })).toEqual({
+      confirmed: next.revision,
+    });
+    expect(await b.tool('confirm_dependency', { taskId, topic, ticket: next.ticket })).toBeNull();
+    await a.tool('finish_work', { version: writer.version });
     expect(await b.tool('submit_task', { taskId })).toEqual({ state: 'WAITING' });
     await panel('disconnect', { name: 'binding-mcp-review.json', agent: b.agent });
     expect(await b.tool('remember', { text: '撤销后拒绝' })).toBeNull();
@@ -481,10 +504,12 @@ it.runIf(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true')(
         'agents.png',
         'board.png',
         'budget.png',
+        'collaboration.png',
         'export.png',
         'import.png',
         'overview.png',
       ]);
+      cpSync(output, join(process.env.RUNNER_TEMP!, 'hetu-screens'), { recursive: true });
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }

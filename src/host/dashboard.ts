@@ -1,3 +1,7 @@
+import { observe } from './observe.ts';
+import { inferLinks } from './collaboration.ts';
+import { startInference } from '../coordination/semantic.ts';
+import { controller } from '../coordination/inference-bus.ts';
 import { resolveDraft } from './collaboration.ts';
 import { panel } from './panel.ts';
 import { bindings } from './connections.ts';
@@ -243,9 +247,10 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.url === '/panel' && canManage()) {
       try {
-        const result = input.action === 'adoptDraft' || input.action === 'discardDrafts'
-          ? await resolveDraft(host, input)
-          : await management(input, trace);
+        const result =
+          input.action === 'adoptDraft' || input.action === 'discardDrafts'
+            ? await resolveDraft(host, input)
+            : await management(input, trace);
         if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -339,7 +344,28 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 15000;
 server.headersTimeout = 10000;
 server.maxConnections = 32;
+let closeModel: (() => void) | undefined;
+let inferring = false;
+const scan = setInterval(() => {
+  try {
+    if (!server.listening || !canManage()) return;
+    principal();
+    observe(sp.raw, owner, project);
+    if (!inferring && controller(env('DB'))) {
+      inferring = true;
+      void inferLinks(sp.raw, owner, project)
+        .catch(() => {})
+        .finally(() => {
+          inferring = false;
+        });
+    }
+  } catch {
+    /* unavailable worktree or revoked host */
+  }
+}, 3000);
+scan.unref();
 server.listen(0, '127.0.0.1', () => {
+  if (canManage() && process.env.HETU_SEMANTIC !== '0') closeModel = startInference(env('DB'));
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
@@ -359,6 +385,8 @@ server.listen(0, '127.0.0.1', () => {
   console.log('http://' + endpoint + '/#' + token);
 });
 function shutdown() {
+  clearInterval(scan);
+  closeModel?.();
   if (server.listening)
     server.close(() => {
       log('dashboard.stop');

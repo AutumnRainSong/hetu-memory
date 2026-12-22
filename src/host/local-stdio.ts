@@ -20,7 +20,10 @@ try {
     openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias).agentEnv,
   );
   process.env.HETU_LOCAL_MCP = '1';
-  await import('./stdio.ts');
+  if (process.argv[5] === '--event' && alias) {
+    const { bridge } = await import('./bridge.ts');
+    console.log(JSON.stringify(await bridge()));
+  } else await import('./stdio.ts');
 } catch (e) {
   log('mcp.open', 'error', { code: reason(e) });
   console.error('HETU_OPEN_FAILED');

@@ -1,3 +1,4 @@
+import { verifyBasis } from './basis.ts';
 import { tally, type Ballot } from './election.ts';
 import type { Binding } from './adapter.ts';
 import { validatePlan, type Policy, type Step, type Suggestion } from './planner.ts';
@@ -618,50 +619,57 @@ export class TaskBoard {
     submit = false,
     nested = false,
   ) {
-    return this.tx('execute', (a) => {
-      const t = this.load(id, revision);
-      if (
-        t.state !== 'RUNNING' ||
-        fence !== t.fence ||
-        !this.db
-          .prepare(
-            "SELECT 1 FROM executions WHERE id=? AND task=? AND fence=? AND agent=? AND instance=? AND state='RUNNING'",
-          )
-          .get(execution, id, fence, a.auth.agentId, a.instance)
-      )
-        throw Error('STALE_EXECUTION_FENCE');
-      this.ready(t.id, a);
-      this.visible(t.goal, a);
-      this.visible(ref, a);
-      const lane = this.db
-        .prepare(
-          `SELECT i.plan FROM work_items i JOIN work_plans p ON p.id=i.plan WHERE i.task=? AND p.mode='independent'`,
-        )
-        .get(id);
-      if (
-        lane &&
-        (!submit ||
+    return this.tx(
+      'execute',
+      (a) => {
+        const t = this.load(id, revision);
+        if (
+          t.state !== 'RUNNING' ||
+          fence !== t.fence ||
           !this.db
             .prepare(
-              `SELECT 1 FROM rounds r JOIN submissions s ON s.plan=r.plan AND s.id=r.winner
-       JOIN nodes n ON n.content_hash=s.fingerprint WHERE r.plan=? AND r.state='SELECTED' AND s.execution=? AND n.revision_id=?`,
+              "SELECT 1 FROM executions WHERE id=? AND task=? AND fence=? AND agent=? AND instance=? AND state='RUNNING'",
             )
-            .get(lane.plan, execution, ref))
-      )
-        throw Error('WINNER_REQUIRED');
-      if (submit)
-        this.db.prepare("UPDATE executions SET state='SUCCEEDED' WHERE id=?").run(execution);
-      this.db
-        .prepare('UPDATE tasks SET checkpoint=?,state=?,revision=revision+1 WHERE id=?')
-        .run(ref, submit ? 'WAITING' : 'RUNNING', id);
-      return this.log(id, a, submit ? 'SUBMITTED' : 'CHECKPOINT');
-    }, nested);
+            .get(execution, id, fence, a.auth.agentId, a.instance)
+        )
+          throw Error('STALE_EXECUTION_FENCE');
+        this.ready(t.id, a);
+        this.visible(t.goal, a);
+        this.visible(ref, a);
+        const lane = this.db
+          .prepare(
+            `SELECT i.plan FROM work_items i JOIN work_plans p ON p.id=i.plan WHERE i.task=? AND p.mode='independent'`,
+          )
+          .get(id);
+        if (
+          lane &&
+          (!submit ||
+            !this.db
+              .prepare(
+                `SELECT 1 FROM rounds r JOIN submissions s ON s.plan=r.plan AND s.id=r.winner
+       JOIN nodes n ON n.content_hash=s.fingerprint WHERE r.plan=? AND r.state='SELECTED' AND s.execution=? AND n.revision_id=?`,
+              )
+              .get(lane.plan, execution, ref))
+        )
+          throw Error('WINNER_REQUIRED');
+        if (submit)
+          verifyBasis(this.db, id, this.owner, this.project, (ref) => this.visible(ref, a));
+        if (submit)
+          this.db.prepare("UPDATE executions SET state='SUCCEEDED' WHERE id=?").run(execution);
+        this.db
+          .prepare('UPDATE tasks SET checkpoint=?,state=?,revision=revision+1 WHERE id=?')
+          .run(ref, submit ? 'WAITING' : 'RUNNING', id);
+        return this.log(id, a, submit ? 'SUBMITTED' : 'CHECKPOINT');
+      },
+      nested,
+    );
   }
   finish(id: string, revision: number, action: 'cancel' | 'accept') {
     return this.tx(action, (a) => {
       const t = this.load(id, revision);
       if (['CANCELLED', 'COMPLETED'].includes(t.state)) throw Error('TERMINAL');
       if (action === 'accept') {
+        verifyBasis(this.db, id, this.owner, this.project, (ref) => this.visible(ref, a));
         this.ready(t.id, a);
         if (t.state !== 'WAITING' || !t.checkpoint || t.assigned === a.auth.agentId)
           throw Error('INVALID_APPROVAL');

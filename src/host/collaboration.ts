@@ -1,3 +1,6 @@
+import { changes } from './observe.ts';
+import { similarity } from '../coordination/semantic.ts';
+import { trackTopics, latestDecision } from '../coordination/basis.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { readSource } from './recall.ts';
 import { asRevisionId } from '../storage/types.ts';
@@ -141,26 +144,106 @@ function draftGroups(db: Db, owner: string, project: string) {
   return [...groups].map(([topic, options]) => ({
     topic,
     options,
-    conflict: new Set(options.map((x) => x.body)).size > 1,
+    conflict: new Set(options.map((x) => x.body.normalize('NFC').trim())).size > 1,
     stamp: fingerprint(options),
   }));
 }
 function writes(w: Focus) {
   return [...new Set([...w.workingOn, ...w.provides])];
 }
-function related(me: Work, all: Work[], host?: Host) {
+function pairs(a: Work, b: Work) {
+  const candidates = [...new Set([...a.workingOn, ...a.dependsOn])].filter(
+    (t) => !/[\/._]/.test(t),
+  );
+  const right = writes(b).filter((t) => !/[\/._]/.test(t));
+  return candidates
+    .slice(0, 5)
+    .flatMap((x) => right.slice(0, 5).map((y) => ({ x, y, id: fingerprint([x, y]) })));
+}
+// Only public work labels go to the model. At most five unresolved pairs per idle pass.
+export async function inferLinks(db: Db, owner: string, project: string) {
+  if (locked(db) || process.env.HETU_SEMANTIC === '0') return;
+  const work = listWork(db, owner, project).slice(0, 32);
+  let left = 5;
+  const get = db.prepare('SELECT score FROM semantic_hints WHERE owner=? AND project=? AND pair=?');
+  for (const a of work)
+    for (const b of work) {
+      if (
+        a.instance === b.instance ||
+        writes(b).some((t) => writes(a).includes(t) || a.dependsOn.includes(t))
+      )
+        continue;
+      for (const { x, y, id } of pairs(a, b)) {
+        if (x === y || get.get(owner, project, id)) continue;
+        const score = await similarity(x, y);
+        if (score === null) return;
+        db.prepare('INSERT OR REPLACE INTO semantic_hints VALUES(?,?,?,?,unixepoch())').run(
+          owner,
+          project,
+          id,
+          score,
+        );
+        if (--left === 0) return;
+      }
+    }
+  db.prepare('DELETE FROM semantic_hints WHERE owner=? AND project=? AND at<unixepoch()-86400').run(
+    owner,
+    project,
+  );
+}
+function related(me: Work, all: Work[], db: Db, owner: string, project: string, host?: Host) {
   const own = new Set(writes(me));
-  return all.flatMap((peer) => {
-    if (peer.instance === me.instance) return [];
+  const upstream = new Set(
+    all
+      .filter((w) => w.instance !== me.instance && writes(w).some((t) => me.dependsOn.includes(t)))
+      .flatMap((w) => w.dependsOn),
+  );
+  const hint = db.prepare(
+    'SELECT 1 FROM semantic_hints WHERE owner=? AND project=? AND pair=? AND score>=0.84 AND at>unixepoch()-86400',
+  );
+  const alerts: {
+    kind: string;
+    topic: string;
+    agent: string;
+    version: string;
+    checkpoint?: string;
+  }[] = [];
+  for (const peer of all) {
+    if (peer.instance === me.instance) continue;
     const checkpoint =
       host && peer.checkpoint && readSource(host, asRevisionId(peer.checkpoint))
         ? peer.checkpoint
         : undefined;
-    return writes(peer).flatMap((topic) => {
-      const kind = own.has(topic) ? 'overlap' : me.dependsOn.includes(topic) ? 'dependency' : null;
-      return kind ? [{ kind, topic, agent: peer.agent, version: peer.version, checkpoint }] : [];
-    });
-  });
+    const start = alerts.length;
+    for (const topic of writes(peer)) {
+      const kind = own.has(topic)
+        ? 'overlap'
+        : me.dependsOn.includes(topic)
+          ? 'dependency'
+          : upstream.has(topic)
+            ? 'indirect'
+            : null;
+      if (kind)
+        alerts.push({
+          kind,
+          topic,
+          agent: peer.agent,
+          version: peer.version,
+          checkpoint: kind === 'indirect' ? undefined : checkpoint,
+        });
+    }
+    if (alerts.length === start && process.env.HETU_SEMANTIC !== '0') {
+      const link = pairs(me, peer).find((p) => hint.get(owner, project, p.id));
+      if (link)
+        alerts.push({ kind: 'possible', topic: link.y, agent: peer.agent, version: peer.version });
+    }
+  }
+  for (const row of changes(db, owner, project)) {
+    const topic = String(row.topic);
+    if (topic === '.git/HEAD' || own.has(topic) || me.dependsOn.includes(topic))
+      alerts.push({ kind: 'file_changed', topic, agent: '', version: String(row.changed) });
+  }
+  return alerts;
 }
 export function overview(db: Db, owner: string, project: string) {
   if (locked(db)) return { workers: [], groups: [] };
@@ -172,7 +255,7 @@ export function overview(db: Db, owner: string, project: string) {
       provides: w.provides,
       dependsOn: w.dependsOn,
       expires: w.expires,
-      alerts: related(w, all),
+      alerts: related(w, all, db, owner, project),
     })),
     groups: draftGroups(db, owner, project),
   };
@@ -218,7 +301,7 @@ export function activity(host: Host, instance: string) {
         : {}),
     };
   });
-  const alerts = related(me, workers, host);
+  const alerts = related(me, workers, db, owner, project, host);
   return {
     active: true as const,
     version: me.version,
@@ -354,6 +437,7 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
         .get(owner, project, args.taskId, agent, instance);
       if (!e) throw Error('TASK_FORBIDDEN');
       execution = String(e.id);
+      trackTopics(db, args.taskId, owner, project, focus.dependsOn);
     }
     db.prepare(
       `INSERT INTO work_presence(owner,project,agent,instance,version,scope,expires,grant_id,execution)
@@ -363,6 +447,18 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
     ).run(owner, project, agent, instance, next, JSON.stringify(focus), exp, jti, execution);
     return workView(activity(host, instance));
   });
+}
+
+export function renewWork(host: Host, instance: string) {
+  const { authContext: a, jti, exp } = host.principal();
+  if (!a.capabilities.includes('memory:write')) return;
+  host.sp.raw
+    .prepare(
+      `UPDATE work_presence SET expires=min(unixepoch()+120,?)
+ WHERE owner=? AND project=? AND agent=? AND instance=? AND grant_id=?
+ AND expires>unixepoch() AND expires<=unixepoch()+60`,
+    )
+    .run(exp, a.ownerId, host.project, a.agentId, instance, jti);
 }
 
 export function releaseWork(host: Host, instance: string) {
@@ -449,6 +545,7 @@ export async function resolveDraft(host: Host, input: Record<string, unknown>) {
         true,
       );
     }
+    const superseded = latestDecision(db, owner, project, topic);
     const proposal = journal(true).propose(key(topic), revision, 60);
     const decision = journal(false);
     if (
@@ -456,6 +553,17 @@ export async function resolveDraft(host: Host, input: Record<string, unknown>) {
       decision.transition(proposal, 'APPLIED') !== 'APPLIED'
     )
       throw Error('STALE_WORK');
+    if (superseded) {
+      db.prepare(
+        `WITH RECURSIVE stale(id) AS (
+        SELECT revision_id FROM nodes WHERE revision_id=? AND owner_id=? AND project_id=?
+        UNION SELECT target FROM derivations JOIN stale ON source=stale.id)
+        INSERT OR IGNORE INTO invalidated SELECT id FROM stale`,
+      ).run(superseded, owner, project);
+      db.exec(
+        'DELETE FROM search_terms WHERE revision_id IN (SELECT revision_id FROM invalidated)',
+      );
+    }
     clear();
   });
   return { message: '已将选中的方案记为项目决定，其他候选已撤下。' };

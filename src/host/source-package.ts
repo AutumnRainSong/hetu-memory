@@ -50,11 +50,11 @@ function archive(entries: { name: string; bytes: Buffer }[]) {
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...data, ...index, end]);
 }
-const omit =
+export const omit =
   /^\.|[\\:\x00-\x1f<>"/|?*\u202a-\u202e\u2066-\u2069]|[. ]$|^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)|^(?:node_modules|target|out|vendor|dist|build|coverage|venv|__pycache__|logs?|backups?|blobs|agentmemory|runtime|memory|private|secrets?|config|credentials|sessions?|cache|data|models|uploads)(?:$|[._-])|(?:password|apikey|token|auth\.json|secret|credential|\.env|\.mcp\.|\.local\.|\.key\.|\.pem\.|binding-|dashboard\.env)/i;
-const allowed =
+export const allowed =
   /\.(?:[cm]?[jt]sx?|css|scss|html?|vue|svelte|py|go|rs|java|kt|cs|cpp|c|h|hpp|swift|rb|php|dart|md|sh|toml|xml|ya?ml|json)$|^(?:Dockerfile|Makefile|LICENSE|go\.mod)$/i;
-export function scanSource(folder: string, root: string, exclude: string[] = []) {
+export function authorizedRoot(folder:string,root:string){
   if (!isAbsolute(folder) || lstatSync(folder).isSymbolicLink()) throw Error('INVALID_FOLDER');
   const base = realpathSync(folder),
     db = realpathSync(root);
@@ -63,6 +63,11 @@ export function scanSource(folder: string, root: string, exclude: string[] = [])
     return !r || (!isAbsolute(r) && !r.startsWith('..'));
   };
   if (base === parse(base).root || inside(db, base) || inside(base, db)) throw Error('OVERLAP');
+  if(!lstatSync(base).isDirectory())throw Error('INVALID_FOLDER');
+  return base;
+}
+export function scanSource(folder: string, root: string, exclude: string[] = []) {
+  const base=authorizedRoot(folder,root);
   const entries: { name: string; bytes: Buffer }[] = [],
     skipped: string[] = [],
     seen = new Set<string>(),

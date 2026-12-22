@@ -166,6 +166,7 @@ try {
   await tab('collab');
   await page.locator('#liveWork article').nth(1).waitFor();
   await page.locator('#pendingWork .conflict').waitFor();
+  await shot('collaboration', '#collab');
   page.once('dialog', (d) => d.accept());
   await page.locator('#pendingWork button').filter({ hasText: '采纳此方案' }).first().click();
   await page.locator('#pendingWork').filter({ hasText: '暂无待确认' }).waitFor();
