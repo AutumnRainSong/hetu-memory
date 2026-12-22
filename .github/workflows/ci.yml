@@ -161,23 +161,25 @@ jobs:
           unzip -tq HeTu-source.zip
           sha256sum HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
           cat > release-notes.md <<EOF
-          ## 河图记忆 v1.1.2 · 多 Agent 记忆接续
+          ## 河图记忆 v1.1.2 · 桌面工作台与多 Agent 记忆
 
-          **构建 20261222.1** · 数据库 021 · 项目包 019
+          **构建 20261222.2** · 数据库 021 · 项目包 019
 
-          在 **控制中心 → 模型与 Token** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。旧项目首次打开会检查并升级数据库。安装包自带运行环境、离线 BGE 中文模型和图文指南。
+          在 **记忆与性能** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。旧项目首次打开会检查并升级数据库。安装包自带运行环境、离线 BGE 中文模型和图文指南。
 
           | 系统 | 下载并完整解压 | 启动 |
           | --- | --- | --- |
-          | Windows x64 | [HeTu-windows-x64.zip](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-windows-x64.zip) | 双击 Start.cmd |
+          | Windows x64 | [HeTu-windows-x64.zip](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-windows-x64.zip) | 双击 HeTu.exe |
           | Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 在 HeTu 目录运行 sh start.sh |
 
-          首次启动按回车，在本机浏览器打开终端显示的完整地址。进入 **控制中心 → Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
+          Windows 自动打开工作台，关闭网页后通过系统托盘返回。选择业务文件夹，已有记忆请先到「项目管理」找回原库。进入 **Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
 
-          ![并行协作](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/collaboration.png)
+          ![河图工作台](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/overview.png)
 
           ### 这次改了什么
 
+          - 新增 Windows 原生文件选择、工作区请求、自动建库、接入引导和可筛选的诊断日志。
+          - 个人记忆备份支持独立恢复，最多 64 MiB。业务代码和外部私有笔记另行备份。新留存原文加密，旧明文保持原样。
           - 连接多个 Agent 后，可按项目、任务和身份同步当前决定、工作进度和上游变化。收到提醒后按需获取内容。
           - 已登记关键依赖的任务在提交、验收时检查决定版本。变更后可以保存草稿，先读取新决定并确认影响再提交。
           - 在控制中心查看连接的实际读写、恢复记录与待确认方案。可按需开启本地原文留存，通用 MCP 仍需要宿主调用。
@@ -208,7 +210,7 @@ jobs:
           }
           trap restore ERR
           gh release upload v1.1.2 HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
-          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 多 Agent 记忆接续（20261222.1）" --notes-file release-notes.md
+          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 桌面工作台与多 Agent 记忆（20261222.2）" --notes-file release-notes.md
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
           mkdir -p verified
           gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
