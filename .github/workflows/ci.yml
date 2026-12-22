@@ -122,7 +122,10 @@ jobs:
           } finally {app.kill()}
           NODE
       - if: runner.os == 'Windows'
-        run: Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
+        run: |
+          $app = Start-Process -FilePath .\HeTu\HeTu.exe -ArgumentList '--smoke' -PassThru
+          if (-not $app.WaitForExit(45000) -or $app.ExitCode -ne 0) { throw 'Desktop start failed' }
+          Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
       - if: runner.os == 'Linux'
         run: tar -czf HeTu-linux-x64.tar.gz HeTu
       - uses: actions/upload-artifact@v4

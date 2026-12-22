@@ -1,3 +1,4 @@
+import { offer, latest, remember } from '../src/host/workspaces.ts';
 import { fork } from 'node:child_process';
 import { connect } from './connect.mjs';
 import { lifecycle, log, reason } from '../src/host/log.ts';
@@ -216,7 +217,81 @@ async function chooseProject() {
   }
 }
 
+async function desktop() {
+  const children = new Map();
+  const stop = () => {
+    for (const { child } of children.values()) if (child.connected) child.disconnect();
+  };
+  process.stdin.resume();
+  process.stdin.once('end', stop);
+  process.stdin.on('data', stop);
+  function activate(root) {
+    if (children.has(root)) return children.get(root).ready;
+    const env = openLocalProject(root).dashboardEnv;
+    const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: {
+        ...process.env,
+        ...env,
+        HETU_PANEL: '1',
+        HETU_DESKTOP: '1',
+        HETU_BACKGROUND: '1',
+        HETU_PRIVATE_KEY_FILE: undefined,
+        HETU_PRIVATE_INSTALLATION: undefined,
+      },
+    });
+    const ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(Error('OPEN_FAILED'));
+      }, 25000);
+      child.once('error', reject);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        children.delete(root);
+        reject(Error('OPEN_FAILED'));
+        if (!children.size) process.exit(0);
+      });
+      child.on('message', async (m) => {
+        if (typeof m === 'string') {
+          clearTimeout(timer);
+          resolve(m);
+          return;
+        }
+        if (m?.id && m.root) {
+          let url;
+          try {
+            url = await activate(m.root);
+            remember(m.root);
+            console.log(url);
+          } catch {
+            log('desktop.switch', 'error');
+          }
+          if (child.connected) child.send({ id: m.id, url });
+        }
+      });
+    });
+    children.set(root, { child, ready });
+    return ready;
+  }
+  const initial = latest() || openDefault().root;
+  console.log(await activate(initial));
+}
 async function main(args) {
+  if (args[0] === '--offer-workspace') {
+    offer(process.cwd());
+    console.log('已发送工作目录，请在河图首页确认。');
+    return;
+  }
+  if (args[0] === '--desktop') {
+    await desktop();
+    return;
+  }
+  if (args[0] === '--recent') {
+    const last = latest();
+    args = last ? ['--project', last] : ['--default'];
+  }
   if (args.length === 1 && ['-h', '--help'].includes(args[0])) {
     console.log(usage);
     return;
@@ -254,5 +329,6 @@ try {
 } catch (error) {
   log('launcher.open', 'error', { code: reason(error) });
   console.error(error.message);
+  if (process.argv.includes('--desktop')) process.exit(1);
   process.exitCode = 1;
 }

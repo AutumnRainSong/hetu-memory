@@ -392,6 +392,7 @@ server.listen(0, '127.0.0.1', () => {
   }
   expire();
   if (background) {
+    if (process.env.HETU_DESKTOP === '1') process.once('disconnect', shutdown);
     process.send!('http://' + endpoint + '/#' + token);
     return;
   }

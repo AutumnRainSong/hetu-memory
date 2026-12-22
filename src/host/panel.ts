@@ -1,3 +1,15 @@
+import {
+  directory,
+  desktopStatus,
+  picker,
+  switchDesktop,
+  projects,
+  requests,
+  home,
+  remember,
+} from './workspaces.ts';
+import { randomUUID } from 'node:crypto';
+import { rmSync, mkdirSync } from 'node:fs';
 import { build, access, inspectTurns } from './continuity.ts';
 import { modelHealth } from '../coordination/semantic.ts';
 import { authorizeObservation, changes } from './observe.ts';
@@ -20,7 +32,7 @@ import { openLocalProject, writeJson, type LocalProjectSettings } from './local-
 import { budgetAt, projectBudget, policies, modeOf, validCap, validLevel } from './budget.ts';
 import { scanSource } from './source-package.ts';
 import { publishProject, importCopy } from './exchange.ts';
-import { log } from './log.ts';
+import { log, reason } from './log.ts';
 import type { Db } from '../storage/blob-lifecycle.ts';
 // @ts-expect-error shared JavaScript launcher, shipped with the application
 import { connect } from '../../scripts/connect.mjs';
@@ -98,19 +110,15 @@ function logs(root: string) {
           const { time, event, status, trace, code, ms } = JSON.parse(row);
           if (
             !/^[a-zA-Z0-9._-]+$/.test(event) ||
-            ['dashboard.snapshot', 'dashboard.panel'].includes(event)
+            (['dashboard.snapshot', 'dashboard.panel'].includes(event) && status === 'ok')
           )
             return [];
-          return [
-            [time, event, status, code, ms === undefined ? '' : ms + 'ms', trace]
-              .join(' ')
-              .slice(0, 240),
-          ];
+          return [{ time, event, status, code, ms, trace }];
         } catch {
           return [];
         }
       })
-      .slice(0, 25);
+      .slice(0, 100);
   } catch {
     return [];
   }
@@ -177,6 +185,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .all(owner)
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
+        desktop: desktopStatus(root),
         privateHost: !!(installation && keyPath),
         build,
         schema: db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v,
@@ -219,6 +228,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     if (
       typeof action !== 'string' ||
       ![
+        'pick',
+        'workspace',
+        'bind',
+        'dismiss',
         'new',
         'open',
         'preferences',
@@ -239,7 +252,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       ].includes(action)
     )
       throw Error('INVALID_ACTION');
-    if (locked() && !['new', 'open', 'import', 'check'].includes(action))
+    if (
+      locked() &&
+      !['new', 'open', 'pick', 'workspace', 'dismiss', 'import', 'check'].includes(action)
+    )
       throw Error('HANDOFF_READ_ONLY');
     busy = true;
     const event = 'panel.' + action;
@@ -249,6 +265,27 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         alias = str('alias'),
         client = str('client'),
         dest = str('destination');
+      if (action === 'pick') return await picker(str('kind'));
+      if (action === 'dismiss') {
+        const req = requests().find((x) => x.id === str('id'));
+        if (req) rmSync(join(home(), 'requests', req.id), { force: true });
+        return { message: '已移除请求。' };
+      }
+      async function switchTo(target: string) {
+        if (target === root) {
+          remember(root);
+          return { message: '当前项目已就绪。' };
+        }
+        if (process.env.HETU_DESKTOP === '1' && process.send) return switchDesktop(target);
+        const next = openLocalProject(target);
+        const url = await launch(next.dashboardEnv);
+        remember(target);
+        return url;
+      }
+      if (action === 'workspace' || action === 'bind') {
+        const target = directory(root, folder, action === 'bind');
+        return await switchTo(target);
+      }
       if (action === 'watch') {
         authorizeObservation(db, owner, project, root, folder);
         return { message: folder ? '已启用文件变化提醒。' : '已停止观察并清除文件状态。' };
@@ -315,6 +352,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         };
       if (action === 'new' || action === 'open') {
         if (!isAbsolute(dest)) throw Error('INVALID_PATH');
+        if (action === 'open') return await switchTo(dest);
         const next = openLocalProject(
           dest,
           action === 'new'
@@ -329,7 +367,11 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         );
         return await launch(next.dashboardEnv);
       }
-      if (action === 'import') return await importCopy(str('receipt'), str('keyPath'), dest, base);
+      if (action === 'import') {
+        mkdirSync(projects(), { recursive: true, mode: 0o700 });
+        const target = dest || join(projects(), 'received-' + randomUUID());
+        return { ...(await importCopy(str('receipt'), str('keyPath'), target, base)), target };
+      }
       if (action === 'preferences') {
         const mode = modeOf(str('mode'));
         const level =
@@ -367,7 +409,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       if (action === 'enroll') {
         if (client === 'mcp')
           return {
-            config: enrollMcp(root, alias),
+            config: enrollMcp(root, alias || 'agent-' + randomUUID().slice(0, 8)),
             message: '把下方配置添加到本机客户端，重启后检查通道状态。请勿分享配置。',
           };
         if (
@@ -452,6 +494,11 @@ export function panel(root: string, db: Db, owner: string, project: string, base
           str('confirm'),
         );
       throw Error('INVALID_ACTION');
+    } catch (e) {
+      const code =
+        e instanceof Error && /^[A-Z0-9_]{2,60}$/.test(e.message) ? e.message : reason(e);
+      log(event, 'error', { trace, code });
+      throw e;
     } finally {
       busy = false;
     }

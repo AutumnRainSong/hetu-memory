@@ -3,7 +3,7 @@ import type { Db } from '../storage/migrate.ts';
 import type { openHost } from './runtime.ts';
 import { safeContext } from './guard.ts';
 
-export const build = '20261222.1';
+export const build = '20261222.2';
 type Host = ReturnType<typeof openHost>;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export function access(db: Db, owner: string, project: string, agent: string) {

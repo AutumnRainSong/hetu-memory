@@ -89,7 +89,7 @@ export async function publishProject(
   mkdirSync(dir, { mode: 0o700 });
   const sourceZip = join(dir, 'source.zip');
   writeFileSync(sourceZip, zip, { flag: 'wx', mode: 0o600 });
-  if (kind === 'clean') return { message: '已导出 ' + sourceZip + ' · ' + digest };
+  if (kind === 'clean') return { dir, message: '已导出 ' + sourceZip + ' · ' + digest };
   const key = randomBytes(32),
     keyPath = join(keys, id + '.key');
   writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
@@ -113,6 +113,8 @@ export async function publishProject(
     });
     writeJson(join(dir, 'receipt.json'), { kind, ...scope, ...result });
     return {
+      dir,
+      keyPath,
       message:
         (kind === 'handoff' ? '原库已只读。' : '原库可继续工作。') +
         '项目包和回执在 ' +
