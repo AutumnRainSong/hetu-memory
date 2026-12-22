@@ -220,7 +220,11 @@ export function openLocalProject(
     HETU_GRANT: grant(
       'hetu-dashboard',
       dashboardIdentity,
-      settings.canWrite ? ['memory:write'] : [],
+      settings.canWrite
+        ? settings.canCreate
+          ? ['memory:write', 'memory:purge']
+          : ['memory:write']
+        : [],
       settings.canCreate ? ['read', 'create', ...(settings.canWrite ? ['local'] : [])] : ['read'],
     ),
   };

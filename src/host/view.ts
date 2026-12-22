@@ -61,7 +61,7 @@ async function api(path,args){
  if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
 }
 function showLibrary(on){
- $('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
+ closeOriginals();$('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
  lib=on;$('library').hidden=!on;$('work').hidden=on;
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
 }
@@ -69,6 +69,7 @@ function task(root,t){
  const el=add(root,'article','');el.dataset.task=t.id;
  add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
+ if(t.pendingReview?.length)add(el,'p','需复核决定 · '+t.pendingReview.join('、'),'badge');
  add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
  const d=add(el,'details','');add(d,'summary','查看交接信息');
  if(t.recommendation){
@@ -137,6 +138,23 @@ function draw(){
  for(const m of data.memories){
  const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
  add(el,'small',m.id);
+ if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
+ if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
+ const edit=add(el,'button','纠正');
+ edit.onclick=async()=>{
+ const text=prompt('输入完整的新记录。旧内容和相关派生记录会退出正常召回。任务或决定正在引用的记录需单独处理。');
+ if(!text?.trim())return;
+ const keepLinks=confirm('保留旧记录中手动建立和固定的关联？取消会解除旧关联。');
+ if(!confirm('确认用以下内容纠正记录？\n'+text))return;
+ try{const result=await control('correctMemory',{revision:m.id,text,keepLinks});await load();$('notice').textContent=result.message}catch(e){$('notice').textContent=e.message}
+ };
+ const erase=add(el,'button','删除');
+ erase.onclick=async()=>{
+ const value=prompt('删除该项目记忆及其独占来源，相关派生记录会退出召回。外部副本及备份需单独处理。不可撤销，请输入 删除记忆');
+ if(value!=='删除记忆')return;
+ try{const result=await control('purgeMemory',{revision:m.id,confirm:value});await load();$('notice').textContent=result.message}catch(e){$('notice').textContent=e.message}
+ };
+ }
  if(data.create&&!m.card.damaged&&m.card.state==='FULL'){
  const button=add(el,'button','以此创建任务');
  const request=crypto.randomUUID();

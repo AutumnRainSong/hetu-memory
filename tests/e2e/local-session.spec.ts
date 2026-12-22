@@ -63,7 +63,7 @@ it('local user assigns, hands off, verifies the result and disconnects without l
     const call = async (path: string, input: object) =>
       fetch(url.origin + '/' + path, {
         method: 'POST',
-        headers: { authorization: 'Bearer ' + url.hash.slice(1), origin: url.origin },
+        headers: { connection: 'close', authorization: 'Bearer ' + url.hash.slice(1), origin: url.origin },
         body: JSON.stringify(input),
       });
     const get = async () =>

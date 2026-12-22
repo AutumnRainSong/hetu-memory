@@ -1,3 +1,7 @@
+import { build, access, inspectTurns } from './continuity.ts';
+import { modelHealth } from '../coordination/semantic.ts';
+import { authorizeObservation, changes } from './observe.ts';
+import { overview } from './collaboration.ts';
 import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
 import { fork } from 'node:child_process';
@@ -174,8 +178,17 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
         privateHost: !!(installation && keyPath),
-        links,
+        build,
+        schema: db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v,
+        model: modelHealth(),
+        watch:
+          db
+            .prepare('SELECT folder FROM observation WHERE owner=? AND project=?')
+            .get(owner, project)?.folder ?? '',
+        changes: changes(db, owner, project).slice(0, 10),
+        links: links.map((b) => ({ ...b, access: access(db, owner, project, b.agent) })),
         agents,
+        collaboration: overview(db, owner, project),
         root,
         base,
         owner,
@@ -209,6 +222,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         'new',
         'open',
         'preferences',
+        'access',
+        'sources',
+        'eraseTurn',
+        'watch',
         'enroll',
         'disconnect',
         'retire',
@@ -232,6 +249,62 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         alias = str('alias'),
         client = str('client'),
         dest = str('destination');
+      if (action === 'watch') {
+        authorizeObservation(db, owner, project, root, folder);
+        return { message: folder ? '已启用文件变化提醒。' : '已停止观察并清除文件状态。' };
+      }
+      if (['access', 'sources', 'eraseTurn'].includes(action)) {
+        const agent = str('agent'),
+          link = links.find((v) => v.agent === agent);
+        if (!link) throw Error('NOT_CONNECTED');
+        if (action === 'sources')
+          return {
+            rows: inspectTurns(
+              db,
+              owner,
+              project,
+              agent,
+              Number.isSafeInteger(input.before) ? Number(input.before) : Number.MAX_SAFE_INTEGER,
+            ),
+          };
+        if (action === 'eraseTurn') {
+          if (
+            typeof input.id !== 'number' ||
+            !Number.isSafeInteger(input.id) ||
+            str('confirm') !== '删除原文'
+          )
+            throw Error('INVALID_ACTION');
+          if (
+            !db
+              .prepare(
+                'DELETE FROM original_turns WHERE owner=? AND project=? AND agent=? AND id=? AND hash=?',
+              )
+              .run(owner, project, agent, input.id, str('hash')).changes
+          )
+            throw Error('STALE_WORK');
+          return { message: '原文已移除。已保存的共享进度和外部副本需另行处理。' };
+        }
+        const mode = str('mode');
+        if (
+          !['priority', 'compatible', 'exclusive'].includes(mode) ||
+          typeof input.capture !== 'boolean' ||
+          (input.capture && (!s.canWrite || s.autoSave === false))
+        )
+          throw Error('INVALID_ACTION');
+        if (
+          mode === 'exclusive' &&
+          (link.client !== 'mcp' ||
+            !s.canWrite ||
+            s.autoSave === false ||
+            !access(db, owner, project, agent).last_resume ||
+            !access(db, owner, project, agent).last_write)
+        )
+          throw Error('ADAPTER_REQUIRED');
+        db.prepare(
+          'INSERT INTO memory_access(owner,project,agent,mode,capture) VALUES(?,?,?,?,?) ON CONFLICT(owner,project,agent) DO UPDATE SET mode=excluded.mode,capture=excluded.capture',
+        ).run(owner, project, agent, mode, Number(input.capture));
+        return { message: '已保存接入偏好。独占要求宿主确认关闭原生长期记忆。' };
+      }
       if (action === 'check')
         return {
           message:
@@ -309,8 +382,19 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       if (action === 'disconnect') {
         const b = links.find((v) => v.name === str('name') && v.agent === str('agent'));
         if (!b) throw Error('NOT_CONNECTED');
-        if (b.client === 'mcp') revokeMcp(root, b.name, b.agent);
-        else {
+        if (b.client === 'mcp') {
+          revokeMcp(root, b.name, b.agent);
+          db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=?').run(
+            owner,
+            project,
+            b.agent,
+          );
+          db.prepare('DELETE FROM work_drafts WHERE owner=? AND project=? AND agent=?').run(
+            owner,
+            project,
+            b.agent,
+          );
+        } else {
           const path = b.folder || folder;
           if (
             !isAbsolute(path) ||
@@ -319,6 +403,11 @@ export function panel(root: string, db: Db, owner: string, project: string, base
             throw Error('INVALID_FOLDER');
           connect(root, path, b.client, true);
         }
+        db.prepare('DELETE FROM memory_access WHERE owner=? AND project=? AND agent=?').run(
+          owner,
+          project,
+          b.agent,
+        );
         return { message: '连接已撤销。请在客户端移除旧配置并重启。历史和身份保留。' };
       }
       if (action === 'purge') {

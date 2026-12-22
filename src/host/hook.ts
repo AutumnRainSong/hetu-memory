@@ -1,3 +1,6 @@
+import { reviewDependency } from './dependencies.ts';
+import { outstanding } from '../coordination/basis.ts';
+import { captureTurn, seen, modeFor } from './continuity.ts';
 import {
   recordHook,
   readSignal,
@@ -6,7 +9,8 @@ import {
   historyBlock,
 } from './context-policy.ts';
 import { runtimeBudget } from './budget.ts';
-import { recordUsage } from './context-output.ts';
+import { recordUsage, tokenCount, progressText } from './context-output.ts';
+import { stableContext } from './context-sync.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
 import { realpathSync } from 'node:fs';
@@ -18,7 +22,7 @@ import { sessionCommand } from '../storage/persist.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { sha256 } from '../storage/blob-store.ts';
 import { asRevisionId } from '../storage/types.ts';
-import { recall, readMemory } from './recall.ts';
+import { readMemory } from './recall.ts';
 import { log, reason } from './log.ts';
 
 const [root, folder, client] = process.argv.slice(2);
@@ -68,6 +72,7 @@ async function handle() {
     const actor = auth.agentId;
     const sid = typeof input.session_id === 'string' ? input.session_id.trim() : '';
     const previous = sessionCache(binding, sid);
+    if (modeFor(host).mode !== 'priority') return {};
     const { policy, reuse, cap } = runtimeBudget();
     recordHook(binding, input.hook_event_name);
     const canWork =
@@ -87,6 +92,23 @@ async function handle() {
       hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext },
     });
     if (input.hook_event_name === 'UserPromptSubmit' && typeof input.prompt === 'string') {
+      const review = /^(读取依赖|确认依赖)\s+([0-9a-f-]{36})\s+(.+)$/.exec(input.prompt.trim());
+      if (review && board) {
+        const [, op, taskId, body] = review;
+        const current = board.localProgress();
+        if (!current || current.task.id !== taskId) throw Error('TASK_FORBIDDEN');
+        const confirm = op === '确认依赖';
+        const split = confirm ? body.lastIndexOf(' ') : -1;
+        const topic = confirm ? body.slice(0, split) : body,
+          ticket = confirm ? body.slice(split + 1) : '';
+        const result = await reviewDependency(
+          host,
+          sha256(JSON.stringify([binding, sid])),
+          { taskId, topic, ticket },
+          confirm,
+        );
+        return context('河图 · 以下为依赖复核结果，内容仅供参考。\n' + JSON.stringify(result));
+      }
       const command = /^(接手任务|提交任务)\s+([0-9a-f-]{36})$/.exec(input.prompt.trim());
       if (command) {
         if (!board) throw Error('TASK_FORBIDDEN');
@@ -96,6 +118,12 @@ async function handle() {
           if (!progress?.canSubmit || progress.task.id !== id || !progress.task.checkpoint)
             throw Error('NO_CHECKPOINT');
           const { task, execution } = progress;
+          const pending = outstanding(sp.raw, id, auth.ownerId, project);
+          if (pending.length)
+            return context(
+              '提交已暂停，进度已保留。请先读取并核对变化，再确认依赖。主题 ' +
+                JSON.stringify(pending),
+            );
           board.checkpoint(
             id,
             task.revision,
@@ -114,7 +142,7 @@ async function handle() {
           if (!ref) continue;
           const note = await readMemory(host, asRevisionId(ref), true);
           if (!note) throw Error('UNSAFE_CONTEXT');
-          notes.push(note.text.slice(0, 1800));
+          notes.push(progressText(note.text) || note.text.slice(0, 1800));
         }
         board.claimLocal(id, task.revision);
         log('task.claim', 'ok', { trace, actor, ref: id });
@@ -139,16 +167,35 @@ async function handle() {
         return {};
       }
       const progress = board?.localProgress();
-      const note = text.trim().slice(0, 1800);
+      const note = progressText(text);
+      if (!note) return {};
       const cmd = sessionCommand(auth.ownerId, project, note);
       cmd.sensitivity = 'normal';
-      const saved = await sp.persistMemory(cmd, () => {
-        if (!bound()) throw Error('NOT_CONNECTED');
-        return principal();
-      });
+      cmd.provenance.method = 'model-assisted';
+      const saved = await sp.persistMemory(
+        cmd,
+        () => {
+          if (!bound()) throw Error('NOT_CONNECTED');
+          return principal();
+        },
+        (revision) => {
+          captureTurn(host, sid, 'assistant', text, revision);
+          if (!board || !progress) return;
+          const { task, execution } = progress;
+          board.checkpoint(
+            task.id,
+            task.revision,
+            execution.id,
+            execution.fence,
+            revision,
+            false,
+            true,
+          );
+        },
+      );
+      seen(host, 'last_write');
       if (board && progress) {
-        const { task, execution } = progress;
-        board.checkpoint(task.id, task.revision, execution.id, execution.fence, saved.revisionId);
+        const { task } = progress;
         log('task.checkpoint', 'ok', { trace, actor, ref: task.id });
       }
       const { cache } = contextNotes([], policy, sid, previous, Date.now(), {
@@ -166,6 +213,7 @@ async function handle() {
       log(event, 'skipped', { trace, actor });
       return {};
     }
+    if (asking && bound()) captureTurn(host, sid, 'user', prompt);
     const query = prompt.slice(0, 512);
     if (
       asking &&
@@ -190,7 +238,8 @@ async function handle() {
           '河图协作建议（仅供参考，用户指令优先，没有派发或授权任何操作）：' + result.reason,
         );
     }
-    const hits = policy.count ? await recall(host, query, policy.count, true) : [];
+    const active = policy.count && board ? board.localProgress()?.task.id : undefined;
+    const hits = policy.count ? (await stableContext(host, query, active, true)).snapshot.rows : [];
     if (!bound()) throw Error('NOT_CONNECTED');
     const { notes, cache, result, reused } = contextNotes(
       hits,
@@ -201,6 +250,8 @@ async function handle() {
       { reuse, cap, prompt },
     );
     recordHook(binding, input.hook_event_name, cache);
+    seen(host, 'last_read');
+    if (!asking) seen(host, 'last_resume');
     recordUsage('auto', result, reused);
     log(event, 'ok', {
       trace,
@@ -210,6 +261,8 @@ async function handle() {
       code: policy.level + '/' + result.chars,
     });
     if (notes.length) parts.unshift(historyBlock(notes));
+    // Never let an optional suggestion displace context or exceed its budget.
+    if (cap && tokenCount(parts.join('\n')) > cap) parts.pop();
     return parts.length
       ? {
           hookSpecificOutput: {

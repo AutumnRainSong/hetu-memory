@@ -1,3 +1,10 @@
+import { repair } from './repair.ts';
+import { outstanding } from '../coordination/basis.ts';
+import { observe } from './observe.ts';
+import { inferLinks } from './collaboration.ts';
+import { startInference } from '../coordination/semantic.ts';
+import { controller } from '../coordination/inference-bus.ts';
+import { resolveDraft } from './collaboration.ts';
 import { panel } from './panel.ts';
 import { bindings } from './connections.ts';
 import { dirname } from 'node:path';
@@ -15,7 +22,8 @@ import { view } from './view.ts';
 import { log, reason, lifecycle } from './log.ts';
 import { randomUUID } from 'node:crypto';
 lifecycle('dashboard');
-const { principal, sp, store, project } = openHost('hetu-dashboard');
+const host = openHost('hetu-dashboard');
+const { principal, sp, store, project } = host;
 const background = process.env.HETU_BACKGROUND === '1' && !!process.send;
 const owner = principal().authContext.ownerId;
 const token = randomBytes(32).toString('hex');
@@ -135,12 +143,20 @@ async function dashboard(query: string, offset: number) {
   const enableLocal = localEnabled();
   const tasks = items.map((t) => ({
     ...t,
+    pendingReview: outstanding(sp.raw, t.id, owner, project),
     card: cards.get(t.goal),
     progress: t.checkpoint ? cards.get(t.checkpoint) : undefined,
     local: enableLocal && board.isLocal(t.id),
     recommendation: !t.mode && t.state === 'READY' ? (recommendations.get(t.goal) ?? null) : null,
   }));
-  const memories = hits.map((h) => ({ id: h.revision_id, card: cards.get(h.revision_id) }));
+  const adopted = sp.raw.prepare(
+    'SELECT 1 FROM proposals WHERE intent=? AND owner=? AND project=?',
+  );
+  const memories = hits.map((h) => ({
+    id: h.revision_id,
+    card: cards.get(h.revision_id),
+    ...(adopted.get(h.revision_id, owner, project) ? { decision: true } : {}),
+  }));
   for (const [ref, card] of cards) {
     const n = await sp.get(
       { kind: 'revision', revisionId: asRevisionId(ref) },
@@ -241,7 +257,12 @@ const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.url === '/panel' && canManage()) {
       try {
-        const result = await management(input, trace);
+        const result =
+          input.action === 'correctMemory' || input.action === 'purgeMemory'
+            ? await repair(host, input)
+            : input.action === 'adoptDraft' || input.action === 'discardDrafts'
+              ? await resolveDraft(host, input)
+              : await management(input, trace);
         if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -319,6 +340,8 @@ const server = createServer(async (req, res) => {
       /^[a-f0-9-]{36}$/.test(input.request) &&
       grants().includes('read')
     ) {
+      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=?').get(input.goal))
+        throw Error('LINKED_MEMORY');
       if ((await preview(input.goal, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       const t = board.create(
         'dashboard:' + principal().authContext.agentId + ':' + input.request,
@@ -335,7 +358,28 @@ const server = createServer(async (req, res) => {
 server.requestTimeout = 15000;
 server.headersTimeout = 10000;
 server.maxConnections = 32;
+let closeModel: (() => void) | undefined;
+let inferring = false;
+const scan = setInterval(() => {
+  try {
+    if (!server.listening || !canManage()) return;
+    principal();
+    observe(sp.raw, owner, project);
+    if (!inferring && controller(env('DB'))) {
+      inferring = true;
+      void inferLinks(sp.raw, owner, project)
+        .catch(() => {})
+        .finally(() => {
+          inferring = false;
+        });
+    }
+  } catch {
+    /* unavailable worktree or revoked host */
+  }
+}, 3000);
+scan.unref();
 server.listen(0, '127.0.0.1', () => {
+  if (canManage() && process.env.HETU_SEMANTIC !== '0') closeModel = startInference(env('DB'));
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
@@ -355,6 +399,8 @@ server.listen(0, '127.0.0.1', () => {
   console.log('http://' + endpoint + '/#' + token);
 });
 function shutdown() {
+  clearInterval(scan);
+  closeModel?.();
   if (server.listening)
     server.close(() => {
       log('dashboard.stop');

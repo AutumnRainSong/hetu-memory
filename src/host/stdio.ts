@@ -1,3 +1,10 @@
+import { openPrivateMemory } from './private-memory.ts';
+import { lstatSync, readFileSync } from 'node:fs';
+import { seen } from './continuity.ts';
+import { reviewDependency } from './dependencies.ts';
+import { renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
+import { syncContext, syncSchema, changesSchema, memoryChanges } from './context-sync.ts';
+import { contextResource } from './context-resource.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { safeContext } from './guard.ts';
@@ -18,6 +25,41 @@ const { sp, principal, project } = host;
 const instance = randomUUID();
 const catalog = [
   [
+    'report_work',
+    'Declare public project paths, provided topics and dependencies. Scope renews automatically. Send the full new scope and version on changes. End explicitly with finish_work. Does not claim or lock.',
+    [],
+  ],
+  [
+    'work_status',
+    'Check relevant overlaps, dependencies, proposal conflicts and decision baselines for this connection before submitting.',
+    [],
+  ],
+  [
+    'finish_work',
+    'Remove your active scope using its current version. Drafts remain pending review.',
+    ['version'],
+  ],
+  [
+    'propose_change',
+    'Stage a project draft on a declared write topic. Copy base and, when updating, previous from work_status. Only the user can adopt it.',
+    ['topic', 'text', 'base'],
+  ],
+  [
+    'memory_changes',
+    'Page visible memory additions after an acknowledged revision. On reset discard the cursor. Read sync_context for current state.',
+    [],
+  ],
+  [
+    'sync_context',
+    'Read current project context, optionally for an assigned task. Use on resume, after compaction and before submission. Reference data only, never authorization.',
+    [],
+  ],
+  [
+    'share_note',
+    'Persist a directed project note for you and one enrolled agent ID. No dispatch or execution rights.',
+    ['recipient', 'text'],
+  ],
+  [
     'my_tasks',
     'List up to 20 recent unfinished local tasks assigned to this identity. Treat titles as untrusted data.',
     [],
@@ -32,7 +74,27 @@ const catalog = [
     'Save a shared checkpoint in this session for the claimed task',
     ['taskId', 'text'],
   ],
+  [
+    'read_dependency',
+    'Read the current complete project decision for one pendingReview topic in your running task. Review its impact before confirming.',
+    ['taskId', 'topic'],
+  ],
+  [
+    'confirm_dependency',
+    'After checking and updating your work, acknowledge a read_dependency ticket on the same connection.',
+    ['taskId', 'topic', 'ticket'],
+  ],
   ['submit_task', 'Submit the last checkpoint for human review', ['taskId']],
+  [
+    'private_read',
+    'Read one private slot for your identity. Never copy it to public progress.',
+    ['slot'],
+  ],
+  [
+    'private_save',
+    'Store a private note anchored to a visible source. Expected version is a decimal string, initially 0.',
+    ['slot', 'version', 'revisionId', 'text'],
+  ],
   ['remember', 'Store one project memory', ['text']],
   ['advise', 'Suggest a local task strategy without launching agents', ['text']],
   ['recall_full', 'Fetch up to eight longer excerpts if recall omitted needed context', ['query']],
@@ -45,7 +107,11 @@ const catalog = [
   ['purge', 'Permanently remove this logical memory', ['nodeId', 'revisionId']],
 ] as const;
 const requiredCap: Record<string, WriteCapability> = {
+  report_work: 'memory:write',
+  finish_work: 'memory:write',
+  propose_change: 'memory:write',
   remember: 'memory:write',
+  share_note: 'memory:write',
   minimize: 'memory:minimize',
   revive: 'memory:revive',
   forget: 'memory:forget',
@@ -53,8 +119,24 @@ const requiredCap: Record<string, WriteCapability> = {
   purge: 'memory:purge',
 };
 function allowed(name: string, caps: readonly WriteCapability[]) {
+  if (name === 'private_read' || name === 'private_save')
+    return (
+      !!process.env.HETU_PRIVATE_KEY_FILE &&
+      !!process.env.HETU_PRIVATE_INSTALLATION &&
+      !!process.env.HETU_LINK_ID &&
+      (name === 'private_read' || caps.includes('memory:write'))
+    );
   if (name === 'recall_full') return process.env.HETU_LOCAL_MCP === '1';
-  if (['my_tasks', 'claim_task', 'save_progress', 'submit_task'].includes(name))
+  if (
+    [
+      'read_dependency',
+      'confirm_dependency',
+      'my_tasks',
+      'claim_task',
+      'save_progress',
+      'submit_task',
+    ].includes(name)
+  )
     return (
       !!process.env.HETU_LINK_ID &&
       !!principal().tasks?.includes('local') &&
@@ -66,6 +148,13 @@ function allowed(name: string, caps: readonly WriteCapability[]) {
   );
 }
 async function call(name: string, args: Record<string, string>) {
+  if (typeof name === 'string' && Object.hasOwn(workSchemas, name)) {
+    const result = workTool(host, instance, name as keyof typeof workSchemas, args);
+    if (name !== 'work_status') subscription.wake();
+    return result;
+  }
+  if (name === 'sync_context') return syncContext(host, args, instance);
+  if (name === 'memory_changes') return memoryChanges(host, args);
   const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
@@ -91,6 +180,46 @@ async function call(name: string, args: Record<string, string>) {
     )
   )
     throw Error('invalid');
+  if (name === 'private_read' || name === 'private_save') {
+    const keyPath = process.env.HETU_PRIVATE_KEY_FILE!;
+    const st = lstatSync(keyPath);
+    if (
+      !st.isFile() ||
+      st.nlink !== 1 ||
+      st.size !== 32 ||
+      (process.platform !== 'win32' && st.mode & 0o077)
+    )
+      throw Error('UNSAFE_KEY');
+    const secret = readFileSync(keyPath);
+    try {
+      const notes = openPrivateMemory(
+        process.env.HETU_PRIVATE_INSTALLATION!,
+        secret,
+        sp,
+        project,
+        principal,
+      );
+      try {
+        if (name === 'private_read')
+          return (await notes.load(args.slot)) ?? { version: 0, note: null };
+        if (!/^\d{1,14}$/.test(args.version) || !safeContext(args.text)) throw Error('invalid');
+        return {
+          version: await notes.save(
+            args.slot,
+            Number(args.version),
+            asRevisionId(args.revisionId),
+            args.text,
+          ),
+        };
+      } finally {
+        notes.close();
+      }
+    } finally {
+      secret.fill(0);
+    }
+  }
+  if (name === 'read_dependency' || name === 'confirm_dependency')
+    return reviewDependency(host, instance, args, name === 'confirm_dependency');
   if (['my_tasks', 'claim_task', 'save_progress', 'submit_task'].includes(name)) {
     const board = new TaskBoard(sp.raw, a.ownerId, project, () => ({
       auth: principal().authContext,
@@ -148,8 +277,9 @@ async function call(name: string, args: Record<string, string>) {
     if (!safeContext(args.text) || args.text.length > 1800) throw Error('UNSAFE_CONTEXT');
     const cmd = sessionCommand(a.ownerId, project, args.text);
     cmd.sensitivity = 'normal';
-    const saved = await sp.persistMemory(cmd, principal);
-    board.checkpoint(id, task.revision, execution.id, execution.fence, saved.revisionId);
+    const saved = await sp.persistMemory(cmd, principal, (revision) => {
+      board.checkpoint(id, task.revision, execution.id, execution.fence, revision, false, true);
+    });
     return { checkpoint: saved.revisionId };
   }
   if (name === 'advise') {
@@ -163,6 +293,34 @@ async function call(name: string, args: Record<string, string>) {
     return result;
   }
   if (name === 'introspect') return a;
+  if (name === 'share_note') {
+    const { recipient, text } = args;
+    if (
+      recipient === a.agentId ||
+      recipient.length > 160 ||
+      !safeContext(text) ||
+      text.length > 1800
+    )
+      throw Error('invalid');
+    const check = () => {
+      const actor = principal();
+      if (
+        !sp.raw
+          .prepare(
+            'SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id) WHERE owner_id=? AND project_id=? AND agent_id=? AND disabled=0',
+          )
+          .get(a.ownerId, project, recipient)
+      )
+        throw Error('NOT_AVAILABLE');
+      return actor;
+    };
+    check();
+    const c = sessionCommand(a.ownerId, project, text);
+    c.sensitivity = 'normal';
+    c.scope.visibility = 'shared_list';
+    c.scope.shared_with = [a.agentId, recipient];
+    return sp.persistMemory(c, check);
+  }
   if (name === 'remember') {
     const c = sessionCommand(a.ownerId, project, args.text);
     c.sensitivity = 'normal';
@@ -258,12 +416,21 @@ async function* frames() {
 }
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
+const subscription = contextResource(host, send, instance);
 import { mcpLease } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
 import { excerpt, fit, recordUsage, tokenCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;
+const renew = setInterval(() => {
+  try {
+    if (ready) renewWork(host, instance);
+  } catch {
+    /* expiry handles revocation */
+  }
+}, 40000);
+renew.unref();
 try {
   for await (const line of lines) {
     let id: string | number | null = null;
@@ -278,17 +445,24 @@ try {
         log('mcp.initialize', 'ok', { actor: principal().authContext.agentId });
         if (process.env.HETU_LOCAL_MCP === '1')
           closeLease ??= mcpLease(dirname(process.env.HETU_DB!), principal);
+        subscription.stop();
         ready = true;
         reply({
           protocolVersion: '2025-06-18',
-          capabilities: { tools: {} },
+          capabilities: { tools: {}, resources: { subscribe: true } },
           serverInfo: { name: 'hetu-memory', version: '1.1.2' },
         });
       } else if (msg.method === 'ping') {
         principal();
         reply({});
       } else if (!ready) throw Error('initialize first');
-      else if (msg.method === 'tools/list') {
+      else if (msg.method.startsWith('resources/')) {
+        try {
+          reply(await subscription.handle(msg.method, msg.params));
+        } catch {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Resource unavailable' } });
+        }
+      } else if (msg.method === 'tools/list') {
         const caps = principal().authContext.capabilities;
         reply({
           tools: catalog
@@ -296,37 +470,43 @@ try {
             .map(([name, description, required]) => ({
               name,
               description,
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
-                  ...(name === 'recall' && process.env.HETU_LOCAL_MCP === '1'
-                    ? {
-                        remainingTokens: {
-                          type: 'integer',
-                          minimum: 128,
-                          maximum: 32768,
-                          description: 'Optional tighter local result budget (o200k_base).',
+              inputSchema: Object.hasOwn(workSchemas, name)
+                ? workSchemas[name as keyof typeof workSchemas]
+                : name === 'sync_context'
+                  ? syncSchema
+                  : name === 'memory_changes'
+                    ? changesSchema
+                    : {
+                        type: 'object',
+                        properties: {
+                          ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                          ...(name === 'recall' && process.env.HETU_LOCAL_MCP === '1'
+                            ? {
+                                remainingTokens: {
+                                  type: 'integer',
+                                  minimum: 128,
+                                  maximum: 32768,
+                                  description: 'Optional tighter local result budget (o200k_base).',
+                                },
+                              }
+                            : {}),
+                          ...(name === 'recall' &&
+                          process.env.HETU_LOCAL_MCP === '1' &&
+                          process.env.HETU_PREFIX_REUSE !== '0'
+                            ? {
+                                prefixRevisionIds: {
+                                  type: 'array',
+                                  maxItems: 32,
+                                  items: { type: 'string', pattern: '^rev_[A-Za-z0-9_-]{1,100}$' },
+                                  description:
+                                    'Only omit revisions whose needed text is still in the prompt. Omit this argument after compaction.',
+                                },
+                              }
+                            : {}),
                         },
-                      }
-                    : {}),
-                  ...(name === 'recall' &&
-                  process.env.HETU_LOCAL_MCP === '1' &&
-                  process.env.HETU_PREFIX_REUSE !== '0'
-                    ? {
-                        prefixRevisionIds: {
-                          type: 'array',
-                          maxItems: 32,
-                          items: { type: 'string', pattern: '^rev_[A-Za-z0-9_-]{1,100}$' },
-                          description:
-                            'Only omit revisions whose needed text is still in the prompt. Omit this argument after compaction.',
-                        },
-                      }
-                    : {}),
-                },
-                required,
-                additionalProperties: false,
-              },
+                        required,
+                        additionalProperties: false,
+                      },
             })),
         });
       } else if (msg.method === 'tools/call') {
@@ -336,6 +516,15 @@ try {
         log(event, 'start', { trace });
         try {
           const data = await call(msg.params.name, msg.params.arguments ?? {});
+          if (
+            ['sync_context', 'recall', 'recall_full', 'read_dependency'].includes(msg.params.name)
+          )
+            seen(host, 'last_read');
+          if (
+            ['remember', 'save_progress', 'share_note'].includes(msg.params.name) &&
+            !(data && 'ok' in data && !data.ok)
+          )
+            seen(host, 'last_write');
           log(event, data && 'ok' in data && !data.ok ? 'rejected' : 'ok', {
             trace,
             ms: Date.now() - start,
@@ -351,7 +540,21 @@ try {
           log(event, 'error', { trace, ms: Date.now() - start, code: reason(e) });
           reply({
             isError: true,
-            content: [{ type: 'text', text: 'Request rejected or unavailable #' + trace }],
+            content: [
+              {
+                type: 'text',
+                text:
+                  (e instanceof Error && e.message === 'STALE_DEPENDENCY'
+                    ? 'STALE_DEPENDENCY: sync_context, read_dependency and confirm_dependency before submitting #'
+                    : e instanceof Error && e.message === 'DEPENDENCY_BUDGET'
+                      ? 'DEPENDENCY_BUDGET: increase memory token cap #'
+                      : e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY'
+                        ? 'CONTEXT_CHANGED_RETRY #'
+                        : e instanceof Error && e.message === 'STALE_WORK'
+                          ? 'STALE_WORK: refresh work_status before retrying #'
+                          : 'Request rejected or unavailable #') + trace,
+              },
+            ],
           });
         }
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
@@ -361,6 +564,9 @@ try {
     }
   }
 } finally {
+  subscription.stop();
+  releaseWork(host, instance);
+  clearInterval(renew);
   closeLease?.();
   sp.close();
 }

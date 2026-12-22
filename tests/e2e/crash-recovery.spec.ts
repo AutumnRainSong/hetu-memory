@@ -55,7 +55,7 @@ it('真实子进程在 rename 后、isolated 提交前中断，重启更换租�
     const tomb = join(root, ref + '.del-' + task.seq + '-' + task.tombstone_token);
     expect(existsSync(tomb)).toBe(true);
     expect(() => rollbackTo(db, 8)).toThrow('unresolved cleanup');
-    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(19);
+    expect(db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v).toBe(21);
     runMigrations(db);
     db.exec('UPDATE blob_cleanup_tasks SET claimed_at=0');
     expect((await runCleanup(db, store, { worker: 'second' })).removed).toBe(1);
@@ -99,5 +99,41 @@ it('queues only expired unreferenced main writes, and cleans exactly the abandon
   } finally {
     db.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('does not consume a different pending cleanup when rolling back a checkpoint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hetu-abort-scope-'));
+  const db = new DatabaseSync(join(root, 'db'));
+  try {
+    runMigrations(db);
+    const store = new BlobStore(root);
+    const owner = ownerKeyFor('scope');
+    const jobs = [];
+    for (const name of ['other', 'checkpoint']) {
+      const hash = sha256(name),
+        ref = BlobStore.mainRefFor('scope', hash);
+      db.prepare(
+        "INSERT INTO blob_objects(owner_key,blob_ref,kind,state,content_hash,gen) VALUES(?,?,'main','DELETING',?,1)",
+      ).run(owner, ref, hash);
+      const seq = Number(
+        db
+          .prepare(
+            "INSERT INTO blob_cleanup_tasks(owner_key,blob_ref,kind,status,gen) VALUES(?,?,'main','pending',1)",
+          )
+          .run(owner, ref).lastInsertRowid,
+      );
+      await store.write(BlobStore.genRefFor(ref, 1), name);
+      jobs.push({ seq, owner, ref, gen: 1 });
+    }
+    expect((await runCleanup(db, store, { aborted: { ...jobs[1], gen: 2 } })).attempted).toBe(0);
+    expect((await runCleanup(db, store, { aborted: jobs[1] })).removed).toBe(1);
+    expect(existsSync(join(root, BlobStore.genRefFor(jobs[0].ref, 1)))).toBe(true);
+    expect(db.prepare("SELECT seq FROM blob_cleanup_tasks WHERE status='pending'").all()).toEqual([
+      { seq: jobs[0].seq },
+    ]);
+  } finally {
+    db.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   }
 });

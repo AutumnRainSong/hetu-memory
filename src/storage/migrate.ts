@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { existsSync, readFileSync, statfsSync, mkdtempSync, chmodSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 /** Migration 运行器：按版本号顺序回放（幂等），支持 up/down 函数形式与目标版本。
  *
@@ -94,6 +95,8 @@ import { migration as m016 } from './migrations/016_embedding.ts';
 import { migration as m017 } from './migrations/017_search.ts';
 import { migration as m018 } from './migrations/018_plans.ts';
 import { migration as m019 } from './migrations/019_dispatch.ts';
+import { migration as m020 } from './migrations/020_collaboration.ts';
+import { migration as m021 } from './migrations/021_continuity.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
   m002 as Migration,
@@ -114,6 +117,8 @@ export const MIGRATIONS: Migration[] = [
   m017,
   m018,
   m019,
+  m020,
+  m021,
 ];
 
 function ensureMetaTable(db: Db): void {
@@ -135,6 +140,43 @@ declare global {
   }
 }
 
+function checkDatabase(db: Db) {
+  if (
+    db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok' ||
+    db.prepare('PRAGMA foreign_key_check').get()
+  )
+    throw Error('INVALID_DATABASE');
+}
+// Called under a reserved write lock. A second reader sees the last committed WAL snapshot.
+function snapshotBeforeUpgrade(db: Db, from: number) {
+  checkDatabase(db);
+  const file = String(
+    db.prepare("SELECT file FROM pragma_database_list WHERE name='main'").get()?.file ?? '',
+  );
+  if (!file) return;
+  const free = statfsSync(dirname(file));
+  const bytes =
+    Number(db.prepare('PRAGMA page_count').get()?.page_count) *
+    Number(db.prepare('PRAGMA page_size').get()?.page_size);
+  if (free.bavail * free.bsize < bytes * 2 + 8 * 1024 * 1024) throw Error('UPGRADE_DISK_SPACE');
+  const dir = mkdtempSync(join(dirname(file), '.hetu-before-' + from + '-'));
+  const path = join(dir, 'memory.sqlite');
+  const reader = new DatabaseSync(file);
+  try {
+    reader.prepare('VACUUM INTO ?').run(path);
+  } finally {
+    reader.close();
+  }
+  chmodSync(path, 0o600);
+  const copy = new DatabaseSync(path, { readOnly: true });
+  try {
+    checkDatabase(copy);
+    if (!appliedVersions(copy).has(from)) throw Error('INVALID_BACKUP');
+  } finally {
+    copy.close();
+  }
+}
+
 /** 运行未应用的 migration；target 用于测试（只升级到指定版本）。 */
 export function runMigrations(
   db: Db,
@@ -149,7 +191,34 @@ export function runMigrations(
   // ── A6：迁移写事务使用 BEGIN IMMEDIATE + busy_timeout，取得写锁后重读版本，防双进程重复 ──
   db.exec('PRAGMA busy_timeout=5000;');
   const applied = appliedVersions(db);
+  if ([...applied].some((v) => !MIGRATIONS.some((m) => m.version === v)))
+    throw Error('NEWER_SCHEMA');
   const ran: number[] = [];
+  if (applied.has(19) && !applied.has(21) && (opts.target ?? 21) >= 21) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const seen = appliedVersions(db);
+      if (!seen.has(21)) {
+        snapshotBeforeUpgrade(db, seen.has(20) ? 20 : 19);
+        for (const m of [m020, m021]) {
+          if (seen.has(m.version)) continue;
+          if (typeof m.up === 'function') m.up(db, opts);
+          else db.exec(m.up);
+          db.prepare('INSERT INTO schema_migrations(version,name) VALUES(?,?)').run(
+            m.version,
+            m.name,
+          );
+          ran.push(m.version);
+        }
+        checkDatabase(db);
+      }
+      db.exec('COMMIT');
+      return { applied: ran };
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+  }
   for (const m of MIGRATIONS) {
     if (applied.has(m.version)) continue;
     if (opts.target !== undefined && m.version > opts.target) break;

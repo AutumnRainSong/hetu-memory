@@ -24,7 +24,7 @@ const session = await ort.InferenceSession.create(verified('model.onnx'), {
   interOpNumThreads: 1,
 });
 
-export async function classify(text) {
+async function embed(text) {
   const { ids } = tokenizer.encode(text);
   if (ids.length > 128) return null;
   const tensor = (data) =>
@@ -36,10 +36,15 @@ export async function classify(text) {
   });
   const cls = output.last_hidden_state.data.subarray(0, 512);
   const norm = Math.hypot(...cls);
+  return norm > 0 ? Array.from(cls, (v) => v / norm) : null;
+}
+export async function classify(text) {
+  const cls = await embed(text);
+  if (!cls) return null;
   const ranked = head.weights
     .map((row, i) => ({
       mode: head.modes[i],
-      score: head.bias[i] + row.reduce((sum, value, j) => sum + value * cls[j], 0) / norm,
+      score: head.bias[i] + row.reduce((sum, value, j) => sum + value * cls[j], 0),
     }))
     .sort((a, b) => b.score - a.score);
   const margin = ranked[0].score - ranked[1].score;
@@ -52,11 +57,18 @@ export async function classify(text) {
 }
 
 if (parentPort) {
-  parentPort.on('message', async ({ id, text }) => {
-    try {
-      parentPort.postMessage({ id, result: await classify(text) });
-    } catch {
-      parentPort.postMessage({ id, result: null });
-    }
+  let queue = Promise.resolve();
+  parentPort.on('message', ({ id, text, peer }) => {
+    queue = queue.then(async () => {
+      try {
+        if (peer === undefined) return parentPort.postMessage({ id, result: await classify(text) });
+        const a = await embed(text),
+          b = await embed(peer);
+        const similarity = a && b ? a.reduce((sum, x, i) => sum + x * b[i], 0) : null;
+        parentPort.postMessage({ id, result: similarity });
+      } catch {
+        parentPort.postMessage({ id, result: null });
+      }
+    });
   });
 }

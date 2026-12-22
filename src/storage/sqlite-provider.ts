@@ -179,6 +179,11 @@ export class SqliteStorageProvider implements StorageTx {
     auth: AuthContext,
     _opts: { includeArchived?: boolean } = {},
   ): Promise<MemoryNode | null> {
+    return this.getVisible(ref, auth);
+  }
+
+  // Synchronous for short, read-only revalidation snapshots. Same ACL as get().
+  getVisible(ref: NodeRef, auth: AuthContext): MemoryNode | null {
     const a = assertValidAuth(auth);
     const row = this.loadRow(ref);
     if (!row) return null;
@@ -200,7 +205,12 @@ export class SqliteStorageProvider implements StorageTx {
     return node;
   }
 
-  async query(q: { text?: string; scope?: Partial<Scope> }, auth: AuthContext): Promise<Hit[]> {
+  async query(
+    q: { text?: string; scope?: Partial<Scope> },
+    auth: AuthContext,
+    // Internal forward scan. An anchor is a visible revision, never a client row number.
+    changes?: { after: RevisionId | null },
+  ): Promise<Hit[]> {
     const a = assertValidAuth(auth);
 
     // 权限 + 敏感级在 SQL 层前置过滤（P0-A5）
@@ -254,6 +264,18 @@ export class SqliteStorageProvider implements StorageTx {
       params.push(sc.agent_id);
     }
 
+    if (changes) {
+      if (q.text || sc.layer !== 'project' || !sc.project_id) throw Error('INVALID_SCAN');
+      where.push("n.content_state='FULL'");
+      if (changes.after) {
+        const anchor = await this.get({ kind: 'revision', revisionId: changes.after }, a);
+        if (!anchor || anchor.scope.layer !== 'project' || anchor.scope.project_id !== sc.project_id ||
+            anchor.version_state !== 'CURRENT' || anchor.content_state !== 'FULL')
+          throw Error('RESET_CONTEXT');
+        where.push('n.rowid > (SELECT rowid FROM nodes WHERE revision_id=?)');
+        params.push(changes.after);
+      }
+    }
     const terms = [...new Set(tokens(q.text ?? ''))].slice(0, 8);
     const from = `FROM nodes n LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
       WHERE ${where.join(' AND ')}`;
@@ -282,7 +304,7 @@ export class SqliteStorageProvider implements StorageTx {
         SELECT n.*,so.value AS sensitivity_value,b.score FROM best b JOIN nodes n USING(revision_id)
           LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
           ORDER BY b.score DESC,b.content_hash,b.revision_id`
-      : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY n.ingested_at DESC,n.rowid DESC LIMIT 100`;
+      : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY ${changes ? 'n.rowid ASC' : 'n.ingested_at DESC,n.rowid DESC'} LIMIT 100`;
     const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
       score?: number;
     })[];
@@ -297,8 +319,10 @@ export class SqliteStorageProvider implements StorageTx {
       }));
   }
 
-  async persistMemory(input: PersistMemoryCommand, resolve: ResolvePrincipal) {
-    return this.publish(input, resolve);
+  // Only trusted, synchronous in-process participants may join the final commit.
+  async persistMemory(input: PersistMemoryCommand, resolve: ResolvePrincipal,
+    commit?: (revision: RevisionId) => undefined) {
+    return this.publish(input, resolve, undefined, commit);
   }
 
   async exportLuoshu(
@@ -554,6 +578,7 @@ export class SqliteStorageProvider implements StorageTx {
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
     event?: DigestBatch,
+    commit?: (revision: RevisionId) => undefined,
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
@@ -653,11 +678,12 @@ export class SqliteStorageProvider implements StorageTx {
         )
           throw Error('BLOB_BUSY');
         indexText(this.db, node.revision_id, text);
+        if (commit && commit(node.revision_id) !== undefined) throw Error('INVALID_COMMIT');
         return { nodeId: node.node_id, revisionId: node.revision_id };
       });
     } catch (error) {
-      if ('reserveToken' in reserved)
-        await this.withTx(() => {
+      if ('reserveToken' in reserved) {
+        const aborted = await this.withTx(() => {
           const owned = this.db
             .prepare(
               "SELECT 1 FROM blob_objects WHERE owner_key=? AND blob_ref=? AND kind='main' AND gen=? AND state='WRITING' AND reserve_token=? AND reserve_at=? AND content_hash=? AND quarantine_reason IS NULL",
@@ -670,8 +696,17 @@ export class SqliteStorageProvider implements StorageTx {
               reserved.reserveAt,
               node.content_hash,
             );
-          if (owned) abortReservation(this.db, { ...identity, ...reserved });
+          if (!owned || !abortReservation(this.db, { ...identity, ...reserved }).ok || !commit)
+            return;
+          const job = this.db.prepare(
+            "SELECT seq FROM blob_cleanup_tasks WHERE owner_key=? AND blob_ref=? AND gen=? AND kind='main' AND status='pending' ORDER BY seq DESC LIMIT 1",
+          ).get(owner, ref, reserved.gen);
+          if (job) return { seq: Number(job.seq), owner, ref, gen: reserved.gen };
         });
+        // A stale task or review must not leave the local project blocked for export.
+        // On I/O failure the durable worker ticket remains available for recovery.
+        if (aborted) await runCleanup(this.db, store, { aborted }).catch(() => undefined);
+      }
       throw error;
     }
   }
@@ -1533,6 +1568,7 @@ export class SqliteStorageProvider implements StorageTx {
     auth: AuthContext,
     reasonCategory: string,
     cas: Cas,
+    authorizeCommit?: () => void,
   ): Promise<PurgeResult> {
     try {
       const a = assertValidAuth(auth);
@@ -1544,6 +1580,7 @@ export class SqliteStorageProvider implements StorageTx {
         | { ok: false; error: ErrorCodeName; currentRevision?: RevisionId }
         | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge>; jobs: number[] }
       >(() => {
+        authorizeCommit?.();
         const row = this.db
           .prepare(
             "SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'",

@@ -153,6 +153,28 @@ try {
   await click('#manage');
   await page.locator('#completion').filter({ hasText: '40%' }).waitFor();
   await shot('overview', '#overview');
+  // Verify the live view and the human-only resolution path before continuing.
+  const topic = 'GET /orders';
+  const reports = await Promise.all(
+    [writer, reviewer].map((c) => c.call('report_work', { provides: [topic] })),
+  );
+  await Promise.all(
+    [writer, reviewer].map((c, i) =>
+      c.call('propose_change', { topic, base: '', text: i ? '新字段' : '保留原字段' }),
+    ),
+  );
+  await tab('collab');
+  await page.locator('#liveWork article').nth(1).waitFor();
+  await page.locator('#pendingWork .conflict').waitFor();
+  await shot('collaboration', '#collab');
+  page.once('dialog', (d) => d.accept());
+  await page.locator('#pendingWork button').filter({ hasText: '采纳此方案' }).first().click();
+  await page.locator('#pendingWork').filter({ hasText: '暂无待确认' }).waitFor();
+  await Promise.all(
+    [writer, reviewer].map((c, i) =>
+      c.call('finish_work', { version: JSON.parse(reports[i].content[0].text).version }),
+    ),
+  );
   await tab('connections');
   await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
   await page.fill('#alias', 'planner');
