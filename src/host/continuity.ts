@@ -69,8 +69,8 @@ export function captureTurn(
         db.prepare(
           `INSERT OR IGNORE INTO original_links(turn,revision)
  SELECT id,? FROM original_turns WHERE owner=? AND project=? AND agent=? AND session=? AND role='user'
- AND id>coalesce((SELECT max(id) FROM original_turns WHERE owner=? AND project=? AND agent=? AND session=? AND role='assistant'),0)`,
-        ).run(revision, ...args, ...args);
+ AND id>coalesce((SELECT max(id) FROM original_turns WHERE owner=? AND project=? AND agent=? AND session=? AND role='assistant' AND id<?),0)`,
+        ).run(revision, ...args, ...args, id);
       }
     }
     db.exec('RELEASE capture_turn');

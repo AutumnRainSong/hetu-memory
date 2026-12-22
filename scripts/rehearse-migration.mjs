@@ -1,7 +1,8 @@
 // Snapshot the source through SQLite (including committed WAL pages), upgrade only the copy.
 import { BlobStore, ownerKeyFor } from '../src/storage/blob-store.ts';
 import { lstatSync } from 'node:fs';
-import { backup, DatabaseSync } from 'node:sqlite';
+import { backup } from 'node:sqlite';
+import { DatabaseSync } from '../src/storage/sqlite.ts';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

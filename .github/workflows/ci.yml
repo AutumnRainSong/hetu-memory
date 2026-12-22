@@ -34,7 +34,13 @@ jobs:
         run: npm run typecheck
       - name: Prepare isolated Chrome driver for the live dashboard test
         if: runner.os == 'Linux'
-        run: npm install --prefix "$RUNNER_TEMP/hetu-browser" --no-save --ignore-scripts --no-audit playwright-core@1.56.1
+        run: |
+          if ! fc-list :lang=zh | grep -q .; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          test -n "$(fc-list :lang=zh)"
+          npm install --prefix "$RUNNER_TEMP/hetu-browser" --no-save --ignore-scripts --no-audit playwright-core@1.56.1
       # R4 严格门禁：R4_QA_STRICT=1 使 gapOrSkip 直接失败，消除 Fail-open；
       # 未执行/跳过/前置不足的用例不得计为通过。
       - name: Tests (R4 strict QA gate)
@@ -75,7 +81,7 @@ jobs:
           runtime/node --experimental-transform-types --input-type=module <<'NODE'
           import {spawn} from 'node:child_process';
           import {createInterface} from 'node:readline';
-          import {localDecision} from './src/coordination/semantic.ts';
+          import {localDecision,similarity} from './src/coordination/semantic.ts';
           import {tokenCount} from './src/host/context-output.ts';
           import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';
           import {join} from 'node:path';
@@ -85,6 +91,7 @@ jobs:
           const result = await localDecision(task);
           assert.equal(result.semantic, 'adjusted');
           assert.equal(result.mode, 'single');
+          assert.ok(await similarity('订单金额', '订单金额') > 0.99);
           assert.equal((await localDecision('[分工] ' + task)).mode, 'collaborative');
           process.env.HETU_SEMANTIC = '0';
           assert.equal((await localDecision(task)).semantic, undefined);
