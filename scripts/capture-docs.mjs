@@ -152,6 +152,7 @@ try {
   await shot('board', '#board');
   await click('#manage');
   await page.locator('#completion').filter({ hasText: '40%' }).waitFor();
+  await page.locator('#metrics .metric').first().waitFor();
   await shot('overview', '#overview');
   // Verify the live view and the human-only resolution path before continuing.
   const topic = 'GET /orders';
@@ -177,7 +178,7 @@ try {
   );
   await tab('connections');
   await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
-  await page.fill('#alias', 'planner');
+  await page.locator('#enroll').waitFor();
   await shot('agents', '#connections');
   const firstRecall = await reviewer.call('recall', { query: '订单', remainingTokens: 512 });
   const prefixRevisionIds = JSON.parse(firstRecall.content[0].text)
@@ -246,6 +247,7 @@ try {
   copyFileSync(join(root, 'transfer-keys', id + '.key'), keyPath);
   await page.fill('#receipt', join(inbox, 'receipt.json'));
   await page.fill('#keyPath', keyPath);
+  await page.locator('#importCard summary').click();
   await page.fill('#destination', join(work, 'shop-copy'));
   await shot('import', '#importCard');
   await click('#receive');

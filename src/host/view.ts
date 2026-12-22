@@ -1,3 +1,4 @@
+import { studioStyle, studioScript } from './studio.ts';
 import { panelStyle, panelHtml, panelScript } from './panel-view.ts';
 export const view = String.raw`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -39,15 +40,18 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 @media(max-width:980px){#board{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){#board{grid-template-columns:1fr}header>div{padding:14px 5%;gap:8px}header small{display:none}h1{font-size:24px}main{padding-top:20px}.push{margin-left:0}}
 ${panelStyle}
+${studioStyle}
 </style></head>
-<body><header><div><svg viewBox="0 0 40 40" aria-hidden="true"><path stroke="#9bcebb" fill="none" stroke-width="2" d="M20 4 36 20 20 36 4 20Z M4 20H36 M20 4V36"/><g fill="#f4dd9e"><circle cx="20" cy="4" r="4"/><circle cx="20" cy="36" r="4"/><circle cx="4" cy="20" r="4"/><circle cx="36" cy="20" r="4"/></g><circle cx="20" cy="20" r="5" fill="#fff"/></svg>
-<b>河图</b><small>HETU MEMORY</small><span class="push" id="who"></span></div></header>
-<main><div class="line"><div><small>当前项目</small><h1 id="project">正在连接</h1></div><button class="push" id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
-<nav><button id="tasks" aria-pressed="true">任务看板</button><button id="memory" aria-pressed="false">项目记忆</button><button id="manage" hidden aria-pressed="false">控制中心</button></nav>
+<body><nav id="rail"><div class="brand"><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 14 20 5 37 14 20 23Z M3 20 20 29 37 20 M3 26 20 35 37 26"/></svg><b>河图</b><small>HETU</small></div>
+<button id="manage" data-tab="overview" hidden>工作台</button>
+<div id="navigation"></div>
+<button id="memory" aria-pressed="false">记忆中心</button><button id="tasks" aria-pressed="false">任务看板</button>
+<div class="foot"><i></i><span id="who">连接中</span><small id="version"></small></div></nav>
+<main><div class="line top"><h1 id="heading">工作台</h1><button id="project" class="push">正在连接</button><button id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
 <p role="status" id="notice"></p>
-<div id="work"><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
+<div id="work"><p class="hint">这里记录河图内的交接任务。可从记忆中心创建任务，接入的 Agent 主动领取后才能推进。其他工具的待办不会自动出现在这里。</p><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
-<div id="library" hidden><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存记忆</button></form><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">检索</button><button type="button" id="reset">清空</button></form>
+<div id="library" hidden><article><h2>补充项目知识</h2><p class="sub">写下需要长期保留的决定、要求或经验。保存后，本项目有权限的 Agent 都能读取。</p><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存到项目</button></form></article><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">搜索</button><button type="button" id="reset">清空</button></form>
 <div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
 const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
@@ -61,7 +65,7 @@ async function api(path,args){
  if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
 }
 function showLibrary(on){
- closeOriginals();$('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
+ selectNav(on?'memory':'tasks');closeOriginals();$('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
  lib=on;$('library').hidden=!on;$('work').hidden=on;
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
 }
@@ -119,11 +123,11 @@ function task(root,t){
 function draw(){
  const expanded=new Set([...document.querySelectorAll('[data-task] details[open]')].map(x=>x.parentElement.dataset.task+'|'+x.firstChild.textContent));
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
- $('manage').hidden=!data?.manage;
+ for(const [k,b] of Object.entries(route))if(!['memory','tasks'].includes(k))b.hidden=!data?.manage;
  if(!data?.manage)$('panel').hidden=true;
- if(!data){$('write').hidden=true;return;}
+ if(!data){$('who').textContent='未连接';$('write').hidden=true;return;}
  $('write').hidden=!data.write;$('stop').hidden=!data.background;
- $('project').textContent=data.project;$('who').textContent='当前身份 · '+data.agent;
+ if(!info)$('project').textContent=data.project;$('who').textContent='本机已连接';
  const list=data.tasks;$('prev').disabled=!data.offset;$('next').disabled=!data.more;
  $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 第 '+(data.offset/100+1)+' 页 · 本地决策建议'+(data.advice?'已开启':'已关闭');
  for(const [state,label] of [['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']]){
@@ -137,7 +141,7 @@ function draw(){
  if(!data.memories.length)add($('cards'),'p','没有匹配的可见记忆','empty');
  for(const m of data.memories){
  const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
- add(el,'small',m.id);
+ const meta=add(el,'details','');add(meta,'summary','查看记录编号');add(meta,'small',m.id);
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
  const edit=add(el,'button','纠正');
@@ -190,5 +194,6 @@ $('stop').onclick=async()=>{
  catch(err){$('notice').textContent='停止结果未确认。追踪号 '+err.message;}
 };
 ${panelScript}
-showLibrary(true);load();setInterval(()=>{if(!document.hidden)load()},30000);
+${studioScript}
+showLibrary(true);load().then(()=>{if(data?.manage)$('manage').click()});setInterval(()=>{if(!document.hidden)load()},30000);
 </script></body></html>`;

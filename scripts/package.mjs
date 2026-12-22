@@ -38,9 +38,9 @@ if (win) {
       '/codepage:65001',
       '/reference:System.Windows.Forms.dll',
       '/reference:System.Drawing.dll',
-      '/win32icon:'+join('scripts','hetu.ico'),
-      '/out:'+join(out,'HeTu.exe'),
-      join('scripts','HeTu.cs'),
+      '/win32icon:' + join('scripts', 'hetu.ico'),
+      '/out:' + join(out, 'HeTu.exe'),
+      join('scripts', 'HeTu.cs'),
     ],
     { stdio: 'inherit' },
   );
