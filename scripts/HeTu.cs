@@ -34,7 +34,7 @@ class HeTu {
          if(d.ShowDialog(owner)==DialogResult.OK) result=d.SelectedPath;
        }
      }else{
-       using(var d=new OpenFileDialog{Filter=kind=="key"?"传输密钥 (*.key)|*.key":"项目回执 (receipt.json)|receipt.json",RestoreDirectory=true}){
+       using(var d=new OpenFileDialog{Filter=kind=="key"?"密钥 (*.key)|*.key":kind=="backup"?"河图个人备份 (*.hetubak)|*.hetubak":"项目回执 (receipt.json)|receipt.json",RestoreDirectory=true}){
          if(d.ShowDialog(owner)==DialogResult.OK) result=d.FileName;
        }
      }

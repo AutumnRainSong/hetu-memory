@@ -1,3 +1,4 @@
+import { savePersonal, restorePersonal } from './personal-backup.ts';
 import {
   directory,
   desktopStatus,
@@ -228,6 +229,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     if (
       typeof action !== 'string' ||
       ![
+        'savePersonal',
+        'restorePersonal',
         'pick',
         'workspace',
         'bind',
@@ -265,6 +268,12 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         alias = str('alias'),
         client = str('client'),
         dest = str('destination');
+      if (action === 'savePersonal' || action === 'restorePersonal') {
+        if (!s.canCreate || !s.canWrite || str('confirm') !== '仅限本人') throw Error('DENIED');
+        return action === 'savePersonal'
+          ? savePersonal(db, root, folder)
+          : restorePersonal(str('file'), str('keyPath'));
+      }
       if (action === 'pick') return await picker(str('kind'));
       if (action === 'dismiss') {
         const req = requests().find((x) => x.id === str('id'));
@@ -284,7 +293,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       }
       if (action === 'workspace' || action === 'bind') {
         const target = directory(root, folder, action === 'bind');
-        return await switchTo(target);
+        const result = await switchTo(target);
+        const request = requests().find((r) => r.id === str('id') && r.folder === folder);
+        if (request) rmSync(join(home(), 'requests', request.id), { force: true });
+        return result;
       }
       if (action === 'watch') {
         authorizeObservation(db, owner, project, root, folder);
@@ -302,6 +314,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
               project,
               agent,
               Number.isSafeInteger(input.before) ? Number(input.before) : Number.MAX_SAFE_INTEGER,
+              root,
             ),
           };
         if (action === 'eraseTurn') {
@@ -492,6 +505,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
           exclude,
           str('digest'),
           str('confirm'),
+          str('output'),
         );
       throw Error('INVALID_ACTION');
     } catch (e) {

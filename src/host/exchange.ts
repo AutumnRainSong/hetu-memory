@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { handoff, receive, snapshotCopy, recoverHandoff } from '../storage/portable.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
-import { scanSource } from './source-package.ts';
+import { authorizedRoot, scanSource } from './source-package.ts';
 
 function trustedFile(path: string, max: number) {
   if (!isAbsolute(path)) throw Error('INVALID_PATH');
@@ -74,12 +74,13 @@ export async function publishProject(
   exclude: string[],
   digest: string,
   confirm: string,
+  outputFolder = '',
 ) {
   const { zip, manifest } = scanSource(folder, root, exclude);
   if (manifest.digest !== digest) throw Error('SOURCE_CHANGED');
   if (kind === 'handoff' && confirm !== '移交 ' + s.project) throw Error('CONFIRM_REQUIRED');
   const id = randomUUID();
-  const out = join(root, 'exports'),
+  const out = outputFolder ? authorizedRoot(outputFolder, root) : join(root, 'exports'),
     keys = join(root, 'transfer-keys');
   for (const d of [out, keys]) {
     if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });

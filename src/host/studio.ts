@@ -58,6 +58,7 @@ button.primary{background:#10675f;color:white;border-color:#10675f}button.primar
 #panel #usage,#meter,#engine{color:#0e635d;font-weight:600}
 #panel #links .access details>div{display:flex;flex-wrap:wrap;gap:8px}
 #work section{padding:9px}#work article{padding:14px}#work article button{font-size:12px;padding:6px}
+.relation{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center}.relation b{color:var(--teal)}#graph summary{padding:10px 0}
 #cards article{gap:11px}#cards p{font-weight:400}#cards details{max-width:100%}
 @media(max-width:1100px){.duo{grid-template-columns:1fr;gap:0}#metrics{grid-template-columns:repeat(2,1fr)}.heroBody{max-width:76%}.scene{opacity:.65}.steps{grid-template-columns:1fr;gap:0}}
 @media(max-width:800px){#rail{position:static;width:100%;display:flex;flex-direction:row;align-items:center;gap:5px;padding:10px;overflow:auto}.brand{margin:0 8px}.brand b,.brand small,.foot{display:none}#rail button{white-space:nowrap;padding:9px;gap:6px}#rail [data-tab=options]{margin-top:0}main{margin:0;padding:0 15px 34px}.top{padding:19px 0}.top h1{font-size:20px}.scene{opacity:.32;width:100%}.heroBody{max-width:none;padding:23px}#panel .hero h2{font-size:26px}#panel article{padding:18px}.logrow{grid-template-columns:1fr 65px}.top button{font-size:12px;padding:8px}#panel #metrics article:nth-child(n){padding:12px}#panel .field{flex-wrap:wrap}#panel .field input{min-width:150px}}
@@ -103,7 +104,7 @@ async function pick(kind,done){
  try{const r=await control('pick',{kind});if(r.path)done(r.path)}
  catch(e){say(e.message,true)}
 }
-for(const [id,kind] of [['target','folder'],['sourceDir','folder'],['receipt','receipt'],['keyPath','key'],['destination','folder']]){
+for(const [id,kind] of [['outputDir','folder'],['target','folder'],['sourceDir','folder'],['receipt','receipt'],['keyPath','key'],['destination','folder']]){
  const field=$(id),wrap=document.createElement('div');wrap.className='field';field.before(wrap);wrap.append(field);
  const btn=add(wrap,'button',id==='destination'?'选择父目录':'浏览');
  btn.type='button';btn.onclick=e=>{e.preventDefault();pick(kind,value=>{
@@ -116,6 +117,15 @@ $('bind').onclick=()=>pick('folder',folder=>{if(confirm('将当前记忆关联�
 $('openProject').onclick=()=>run('open',{destination:val('target')},go);
 $('seeMemory').onclick=()=>$('memory').click();
 $('project').onclick=()=>{if(data?.manage)selectPage('exchange')};
+$('personalSave').onclick=()=>pick('folder',folder=>{
+ if(confirm('仅为本人备份。包含所有项目成员在此库留存的原文与历史。已获授权且已暂停写入？'))run('savePersonal',{folder,confirm:'仅限本人'},r=>{
+ const box=$('personalResult');box.replaceChildren();add(box,'p',r.message);add(box,'p','个人备份　'+r.file);add(box,'p','恢复密钥　'+r.keyPath);
+ add(box,'button','复制备份路径').onclick=()=>copy(r.file);add(box,'button','复制密钥路径').onclick=()=>copy(r.keyPath);
+ })
+});
+$('personalLoad').onclick=()=>{if(confirm('仅恢复本人创建且已核对的最新备份。历史备份可能包含已删除的记录。将新建独立库，不覆盖当前项目。请依次选择 .hetubak 文件和配套的 .key 密钥。'))pick('backup',file=>pick('key',keyPath=>run('restorePersonal',{file,keyPath,confirm:'仅限本人'},r=>{
+ const box=$('personalResult');box.replaceChildren();add(box,'p',r.message);add(box,'button','进入恢复的项目').onclick=()=>run('open',{destination:r.target},go)
+})))};
 function delivery(r){
  const el=$('delivered');el.replaceChildren();add(el,'b','导出完成');
  add(el,'p',r.keyPath?'项目包 project.pm 与回执 receipt.json':'仅源码 source.zip · 无需密钥');
@@ -144,10 +154,10 @@ function logRows(){
  }
 }
 $('logQuery').oninput=logRows;$('severity').onchange=logRows;$('copyLogs').onclick=()=>copy(JSON.stringify(filtered,null,2));
-function renderStudio(d){
+let lastRecent='';function renderStudio(d){
  const x=d.desktop,c=x.current;
  $('version').textContent='v1.1.2  ·  '+d.build;
- $('project').textContent=c.title+'  ▾';
+ $('bind').textContent=c.folder?'工作目录已移动？重新关联':'为当前记忆关联工作目录';$('project').textContent=c.title+'  ▾';
  $('contextName').textContent=d.locked?'已移交 · 只读':c.folder?'当前项目':'本机记忆空间';
  $('activeTitle').textContent=c.title;
  $('activePath').textContent=c.folder||'选择一个工作目录，或连接 Agent，接续你的项目记忆。';
@@ -161,19 +171,20 @@ function renderStudio(d){
  const latest=$('latest');latest.replaceChildren();
  if(!data?.memories.length)add(latest,'p','暂无可显示的记录。打开记忆中心，写下第一条项目决定。','empty');
  for(const m of (data?.memories||[]).slice(0,4)){
- const row=add(latest,'div','');add(row,'p',m.card.text);add(row,'small',(m.decision?'项目决定':'项目记录')+' · '+m.card.agent)
+ const row=add(latest,'div','');add(row,'p',m.card.text);add(row,'small',(m.decision?'项目决定':'项目记录')+' · '+friendly(m.card.agent))
  }
- const recent=$('recent');recent.replaceChildren();
+ const stamp=JSON.stringify([c,x.projects]);if(stamp!==lastRecent){lastRecent=stamp;const recent=$('recent');recent.replaceChildren();
  for(const p of [c,...x.projects.filter(v=>v.root!==c.root)]){
  const row=add(recent,'div','','record');
  if(p.root!==c.root)add(row,'button','打开').onclick=()=>run('open',{destination:p.root},go);
  add(row,'b',p.title+(p.root===c.root?'　·　当前项目':''));add(row,'p',p.folder||'未关联工作目录','sub');
  const path=add(row,'details','');add(path,'summary','查看记忆存放位置');add(path,'p',p.root);
  }
+ }
  const offers=$('offers');offers.replaceChildren();
  for(const o of x.offers){
  const box=add(offers,'article','');add(box,'b','本机工作区请求');add(box,'p',o.folder);
- add(box,'button','确认并打开项目').onclick=()=>openFolder(o.folder);
+ add(box,'button','确认并打开项目').onclick=()=>run('workspace',{folder:o.folder,id:o.id},go);
  add(box,'button','忽略').onclick=()=>run('dismiss',{id:o.id});
  }
  $('engine').textContent=$('modelHealth').textContent;

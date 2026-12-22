@@ -85,8 +85,10 @@ export const panelHtml = String.raw`
 <div id="recent"></div>
 <button id="bind">为当前记忆关联工作目录</button>
 <details><summary>找回旧版项目</summary><p>选择原来存放 memory.sqlite 和 project.json 的目录。</p><input id="target" type="text" placeholder="选择旧版记忆目录"><button id="openProject">打开旧记忆库</button></details></article>
+<article><h2>个人记忆备份</h2><p class="sub">仅限本人换机或恢复。包含本项目数据库、附件和留存原文，最多 64 MiB。请先暂停写入，单独备份业务文件和外部私有笔记。给同事使用请选下方的协作副本。</p><button id="personalSave">选择位置并备份</button><button id="personalLoad">从个人备份恢复</button><div id="personalResult"></div></article>
 <article id="exportCard"><h2>导出项目</h2>
 <label>业务代码目录<input type="text" id="sourceDir" placeholder="例如 D:\work\shop，不能包含河图数据目录"></label>
+<label>保存到<input type="text" id="outputDir" placeholder="默认保存在本机项目库的 exports 文件夹"></label>
 <select id="kind" aria-label="导出方式"><option value="clean">干净源码 · ZIP</option><option value="copy">协作副本 · 加密包</option><option value="handoff">正式移交 · 原库变只读</option></select>
 <p id="scope"></p><p class="sub">仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
 <button id="review">预览文件</button><div id="manifest"></div>
@@ -118,7 +120,7 @@ export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -156,7 +158,7 @@ function collaborationCards(d){
  if(!model.workers.length)add(live,'p','暂无登记。可让助手调用 report_work 填写文件、接口和依赖。');
  for(const w of model.workers){
  const card=add(live,'article','');
- add(card,'b',w.agent+'　');add(card,'small','有效至 '+new Date(w.expires*1000).toLocaleTimeString());
+ add(card,'b',friendly(w.agent)+'　');add(card,'small','有效至 '+new Date(w.expires*1000).toLocaleTimeString());
  for(const [title,names] of [['正在修改',w.workingOn],['提供',w.provides],['依赖',w.dependsOn]])
  if(names.length)add(card,'p',title+'　'+names.join('、'));
  for(const item of w.alerts)add(card,'p',({overlap:'范围重叠',dependency:'上游在改',indirect:'间接依赖',possible:'可能相关',file_changed:'文件状态变化'}[item.kind]||'提示')+' · '+item.topic+' · '+item.agent,'badge');
@@ -208,12 +210,13 @@ async function showSources(agent,before){
  $('originals').scrollIntoView({block:'nearest'});
  }catch(e){say(e.message,true)}
 }
-function statusCards(d){
+let connectionStamp='';function statusCards(d){
+ const key=JSON.stringify([d.locked,d.mcp,d.links,d.agents,d.privateHost]);if(key===connectionStamp)return;connectionStamp=key;
  $('links').replaceChildren();$('retired').replaceChildren();
  if(d.mcp)add($('links'),'article',d.base+' · 默认 MCP · '+(d.mcp?'通道在线':'未检测到活跃通道'));
  for(const b of d.links){
  const card=add($('links'),'article','');
- add(card,'b',b.agent+'　');add(card,'span',b.status,'badge');
+ add(card,'b',friendly(b.agent)+'　');add(card,'span',b.status,'badge');
  add(card,'p',b.folder||b.client.toUpperCase());
  if(b.at)add(card,'small',b.event+' · '+new Date(b.at).toLocaleString());
  const m=b.access,when=v=>v?new Date(v*1000).toLocaleString():'暂无';
@@ -232,7 +235,7 @@ function statusCards(d){
  }
  const capture=add(choices,'button',m.capture?'停止留存':'留存原文');capture.disabled=d.locked;
  capture.onclick=()=>{
- if(!m.capture&&!confirm('仅在获得参与者授权后开启。符合条件的输入和回复将以明文保存在本机项目库，控制中心可查看。不会补录旧对话。'))return;
+ if(!m.capture&&!confirm('仅在获得参与者授权后开启。符合条件的输入和回复将加密保存在本机项目库。密钥保存在同目录，旧原文仍可能为明文，控制中心可查看。不会补录旧对话。'))return;
  run('access',{agent:b.agent,mode:m.mode,capture:!m.capture});
  };
  add(choices,'button','回查原文').onclick=()=>showSources(b.agent);
@@ -317,7 +320,7 @@ async function refreshStatus(){
  for(const id of ['advice','semantic','autoSave','prefixReuse','vectorInt8'])$(id).checked=d[id];
  $('level').value=d.budget.level;$('tokenCap').value=d.tokenCap;showBudget();
  }
- }catch(e){if(seq===statusSeq){lastCollaboration='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
+ }catch(e){if(seq===statusSeq){lastCollaboration='';connectionStamp='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
 }
 for(const [tab,delay] of [['collab',3000],['other',10000]])setInterval(()=>{
  if(!document.hidden&&!working&&!$('panel').hidden&&(page==='collab')===(tab==='collab'))refreshStatus();
@@ -351,7 +354,7 @@ $('publish').onclick=()=>{
  const kind=val('kind');if(!reviewed||!confirm($('scope').textContent+' 确认已检查文件清单和敏感内容？'))return;
  const check=kind==='handoff'?prompt('不可逆。请输入 移交 '+info.project):'';
  if(kind==='handoff'&&check!=='移交 '+info.project)return;
- run(kind,{...selection(),digest:reviewed,confirm:check},delivery);invalidate();
+ run(kind,{...selection(),output:val('outputDir'),digest:reviewed,confirm:check},delivery);invalidate();
 };
 $('receive').onclick=()=>{if(confirm('确认已从可信渠道核对回执，且不是过时的副本？'))run('import',{receipt:val('receipt'),keyPath:val('keyPath'),destination:val('destination')},received)};
 `;

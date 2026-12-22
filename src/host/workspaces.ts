@@ -132,7 +132,7 @@ function quote(path: string) {
 }
 const nativeApp = () => fileURLToPath(new URL('../../HeTu.exe', import.meta.url));
 export async function picker(kind: string) {
-  if (!['folder', 'receipt', 'key'].includes(kind)) throw Error('INVALID_PARAMETER');
+  if (!['folder', 'receipt', 'key', 'backup'].includes(kind)) throw Error('INVALID_PARAMETER');
   if (process.platform !== 'win32' || !existsSync(nativeApp())) throw Error('NO_PICKER');
   const { stdout } = await promisify(execFile)(nativeApp(), ['--pick', kind], {
     windowsHide: true,

@@ -123,6 +123,13 @@ it('switches hosts across compaction, scopes transcript access and checks exclus
     expect(result.shared).toBe(true);
     const rows = (await run('sources')).rows;
     expect(rows).toHaveLength(2);
+    expect(rows.some((r: { body: string }) => r.body === 'private source')).toBe(true);
+    expect(
+      db
+        .prepare('SELECT body FROM original_turns')
+        .all()
+        .every((r) => String(r.body).startsWith('hetu-gcm1.')),
+    ).toBe(true);
     expect(rows.every((r: { revisions: string }) => r.revisions === result.revisionId)).toBe(true);
     expect(JSON.stringify(event('after_compact'))).toContain('order checkpoint');
     const restore = JSON.stringify(event('session_start', {}, true));

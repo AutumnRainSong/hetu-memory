@@ -52,7 +52,7 @@ ${studioStyle}
 <div id="work"><p class="hint">这里记录河图内的交接任务。可从记忆中心创建任务，接入的 Agent 主动领取后才能推进。其他工具的待办不会自动出现在这里。</p><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
 <div id="library" hidden><article><h2>补充项目知识</h2><p class="sub">写下需要长期保留的决定、要求或经验。保存后，本项目有权限的 Agent 都能读取。</p><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存到项目</button></form></article><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">搜索</button><button type="button" id="reset">清空</button></form>
-<div id="cards"></div></div>${panelHtml}</main>
+<details id="graph"><summary>查看当前结果中的记忆关系</summary><div id="edges"></div></details><div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
 const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
 if(token)sessionStorage.setItem('access',token);
@@ -65,6 +65,7 @@ async function api(path,args){
  if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
 }
 function showLibrary(on){
+ clearConfig();
  selectNav(on?'memory':'tasks');closeOriginals();$('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
  lib=on;$('library').hidden=!on;$('work').hidden=on;
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
@@ -120,6 +121,7 @@ function task(root,t){
  add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
+function friendly(name){return name==='dashboard-operator'?'我':name?.startsWith('local-mcp-agent-')?'助手 '+name.slice(-8):name||'本机'}
 function draw(){
  const expanded=new Set([...document.querySelectorAll('[data-task] details[open]')].map(x=>x.parentElement.dataset.task+'|'+x.firstChild.textContent));
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
@@ -138,9 +140,15 @@ function draw(){
  }
  const old=list.filter(t=>t.state==='CANCELLED');$('cancelled').hidden=!old.length;old.forEach(t=>task($('old'),t));
  for(const detail of document.querySelectorAll('[data-task] details'))if(expanded.has(detail.parentElement.dataset.task+'|'+detail.firstChild.textContent))detail.open=true;
+ $('edges').replaceChildren();$('graph').hidden=!data.manage;
+ const lookup=new Map(data.memories.map(m=>[m.id,m.card.text]));
+ if(!data.relations?.length)add($('edges'),'p','当前记录间没有已确认的关联。关联记录和任务进度同时出现时，会显示在这里。','sub');
+ for(const link of data.relations||[]){
+ const r=add($('edges'),'article','','relation');add(r,'span',lookup.get(link.from));add(r,'b',link.kind+' →');add(r,'span',lookup.get(link.to));
+ }
  if(!data.memories.length)add($('cards'),'p','没有匹配的可见记忆','empty');
  for(const m of data.memories){
- const el=add($('cards'),'article','');add(el,'small',m.card.agent+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
+ const el=add($('cards'),'article','');add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
  const meta=add(el,'details','');add(meta,'summary','查看记录编号');add(meta,'small',m.id);
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
