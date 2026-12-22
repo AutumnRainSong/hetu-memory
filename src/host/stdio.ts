@@ -1,3 +1,5 @@
+import { openPrivateMemory } from './private-memory.ts';
+import { lstatSync, readFileSync } from 'node:fs';
 import { seen } from './continuity.ts';
 import { reviewDependency } from './dependencies.ts';
 import { renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
@@ -24,7 +26,7 @@ const instance = randomUUID();
 const catalog = [
   [
     'report_work',
-    'Declare public project paths, provided topics and dependencies. Renew with the current version and complete scope before 120 seconds. Does not claim or lock.',
+    'Declare public project paths, provided topics and dependencies. Scope renews automatically. Send the full new scope and version on changes. End explicitly with finish_work. Does not claim or lock.',
     [],
   ],
   [
@@ -83,6 +85,16 @@ const catalog = [
     ['taskId', 'topic', 'ticket'],
   ],
   ['submit_task', 'Submit the last checkpoint for human review', ['taskId']],
+  [
+    'private_read',
+    'Read one private slot for your identity. Never copy it to public progress.',
+    ['slot'],
+  ],
+  [
+    'private_save',
+    'Store a private note anchored to a visible source. Expected version is a decimal string, initially 0.',
+    ['slot', 'version', 'revisionId', 'text'],
+  ],
   ['remember', 'Store one project memory', ['text']],
   ['advise', 'Suggest a local task strategy without launching agents', ['text']],
   ['recall_full', 'Fetch up to eight longer excerpts if recall omitted needed context', ['query']],
@@ -107,6 +119,13 @@ const requiredCap: Record<string, WriteCapability> = {
   purge: 'memory:purge',
 };
 function allowed(name: string, caps: readonly WriteCapability[]) {
+  if (name === 'private_read' || name === 'private_save')
+    return (
+      !!process.env.HETU_PRIVATE_KEY_FILE &&
+      !!process.env.HETU_PRIVATE_INSTALLATION &&
+      !!process.env.HETU_LINK_ID &&
+      (name === 'private_read' || caps.includes('memory:write'))
+    );
   if (name === 'recall_full') return process.env.HETU_LOCAL_MCP === '1';
   if (
     [
@@ -161,6 +180,44 @@ async function call(name: string, args: Record<string, string>) {
     )
   )
     throw Error('invalid');
+  if (name === 'private_read' || name === 'private_save') {
+    const keyPath = process.env.HETU_PRIVATE_KEY_FILE!;
+    const st = lstatSync(keyPath);
+    if (
+      !st.isFile() ||
+      st.nlink !== 1 ||
+      st.size !== 32 ||
+      (process.platform !== 'win32' && st.mode & 0o077)
+    )
+      throw Error('UNSAFE_KEY');
+    const secret = readFileSync(keyPath);
+    try {
+      const notes = openPrivateMemory(
+        process.env.HETU_PRIVATE_INSTALLATION!,
+        secret,
+        sp,
+        project,
+        principal,
+      );
+      try {
+        if (name === 'private_read')
+          return (await notes.load(args.slot)) ?? { version: 0, note: null };
+        if (!/^\d{1,14}$/.test(args.version) || !safeContext(args.text)) throw Error('invalid');
+        return {
+          version: await notes.save(
+            args.slot,
+            Number(args.version),
+            asRevisionId(args.revisionId),
+            args.text,
+          ),
+        };
+      } finally {
+        notes.close();
+      }
+    } finally {
+      secret.fill(0);
+    }
+  }
   if (name === 'read_dependency' || name === 'confirm_dependency')
     return reviewDependency(host, instance, args, name === 'confirm_dependency');
   if (['my_tasks', 'claim_task', 'save_progress', 'submit_task'].includes(name)) {

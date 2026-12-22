@@ -1,3 +1,5 @@
+import { reviewDependency } from './dependencies.ts';
+import { outstanding } from '../coordination/basis.ts';
 import { captureTurn, seen, modeFor } from './continuity.ts';
 import {
   recordHook,
@@ -90,6 +92,23 @@ async function handle() {
       hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext },
     });
     if (input.hook_event_name === 'UserPromptSubmit' && typeof input.prompt === 'string') {
+      const review = /^(读取依赖|确认依赖)\s+([0-9a-f-]{36})\s+(.+)$/.exec(input.prompt.trim());
+      if (review && board) {
+        const [, op, taskId, body] = review;
+        const current = board.localProgress();
+        if (!current || current.task.id !== taskId) throw Error('TASK_FORBIDDEN');
+        const confirm = op === '确认依赖';
+        const split = confirm ? body.lastIndexOf(' ') : -1;
+        const topic = confirm ? body.slice(0, split) : body,
+          ticket = confirm ? body.slice(split + 1) : '';
+        const result = await reviewDependency(
+          host,
+          sha256(JSON.stringify([binding, sid])),
+          { taskId, topic, ticket },
+          confirm,
+        );
+        return context('河图 · 以下为依赖复核结果，内容仅供参考。\n' + JSON.stringify(result));
+      }
       const command = /^(接手任务|提交任务)\s+([0-9a-f-]{36})$/.exec(input.prompt.trim());
       if (command) {
         if (!board) throw Error('TASK_FORBIDDEN');
@@ -99,6 +118,12 @@ async function handle() {
           if (!progress?.canSubmit || progress.task.id !== id || !progress.task.checkpoint)
             throw Error('NO_CHECKPOINT');
           const { task, execution } = progress;
+          const pending = outstanding(sp.raw, id, auth.ownerId, project);
+          if (pending.length)
+            return context(
+              '提交已暂停，进度已保留。请先读取并核对变化，再确认依赖。主题 ' +
+                JSON.stringify(pending),
+            );
           board.checkpoint(
             id,
             task.revision,

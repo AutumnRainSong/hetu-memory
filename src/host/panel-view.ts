@@ -112,7 +112,7 @@ export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -251,7 +251,7 @@ function statusCards(d){
  }
  const btn=add(card,'button','注销身份');
  btn.disabled=d.locked||a.pending>0||d.links.some(b=>b.agent===a.agent_id);
- btn.onclick=()=>{const check=prompt('永久注销，请输入 '+a.agent_id);if(check===a.agent_id)run('retire',{agent:check,confirm:check})};
+ btn.onclick=()=>{const check=prompt('永久注销会删除该身份在本机留存的原文。请输入 '+a.agent_id);if(check===a.agent_id)run('retire',{agent:check,confirm:check})};
  }
 }
 const budgetLevels=${JSON.stringify(

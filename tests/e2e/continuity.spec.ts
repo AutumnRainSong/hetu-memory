@@ -139,8 +139,52 @@ it('switches hosts across compaction, scopes transcript access and checks exclus
     await run('eraseTurn', { id: rows[0].id, hash: rows[0].hash, confirm: '删除原文' });
     expect((await run('sources')).rows).toHaveLength(1);
     expect(readFileSync(join(root, 'project.json'), 'utf8')).not.toContain('private source');
+    const config = join(root, 'project.json');
+    writeFileSync(
+      config,
+      JSON.stringify({ ...JSON.parse(readFileSync(config, 'utf8')), contextLevel: 0 }),
+    );
+    expect(event('session_start', {}, true)).toMatchObject({ automatic: false, context: null });
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 60000);
+
+it('shares a controller across local clients and degrades on controller exit', async () => {
+  const { shareModel, controller } = await import('../../src/coordination/inference-bus.ts');
+  const root = mkdtempSync(join(tmpdir(), 'hetu-inference-')),
+    file = join(root, 'workspace');
+  const close = shareModel(file, async (text) => ({ size: text.length }));
+  try {
+    for (let i = 0; i < 100 && !controller(file); i++) await new Promise((r) => setTimeout(r, 10));
+    expect(controller(file)).toBe(true);
+    const { promisify } = await import('node:util');
+    const { execFile } = await import('node:child_process');
+    const call = async () =>
+      JSON.parse(
+        (
+          await promisify(execFile)(
+            process.execPath,
+            [
+              '--experimental-transform-types',
+              '--input-type=module',
+              '-e',
+              `
+ import {requestPrediction} from './src/coordination/inference-bus.ts';
+ console.log(JSON.stringify(await requestPrediction(process.argv[1],'sample')));
+ `,
+              file,
+            ],
+            { timeout: 15000 },
+          )
+        ).stdout,
+      );
+    expect(await Promise.all([call(), call()])).toEqual([{ size: 6 }, { size: 6 }]);
+    close();
+    expect(await call()).toBeNull();
+  } finally {
+    close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 40000);

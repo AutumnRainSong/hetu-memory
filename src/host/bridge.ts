@@ -1,5 +1,6 @@
 import { openHost } from './runtime.ts';
 import { syncContext } from './context-sync.ts';
+import { runtimeBudget } from './budget.ts';
 import { captureTurn, seen, modeFor } from './continuity.ts';
 import { safeContext } from './guard.ts';
 import { progressText } from './context-output.ts';
@@ -31,11 +32,20 @@ export async function bridge() {
     if (mode === 'exclusive' && (nativeMemory !== 'disabled' || !writable))
       throw Error('NATIVE_MEMORY_UNVERIFIED');
     if (['session_start', 'after_compact', 'prompt'].includes(event)) {
-      const context = await syncContext(host, {
-        taskId,
-        session,
-        query: event === 'prompt' ? text.slice(0, 512) : '',
-      });
+      if (!runtimeBudget().policy.count) {
+        if (event === 'prompt') captureTurn(host, session, 'user', text);
+        return { mode, automatic: false, context: null };
+      }
+      const context = await syncContext(
+        host,
+        {
+          taskId,
+          session,
+          query: event === 'prompt' ? text.slice(0, 512) : '',
+        },
+        undefined,
+        true,
+      );
       if (event === 'prompt') captureTurn(host, session, 'user', text);
       seen(host, 'last_read');
       if (event !== 'prompt') seen(host, 'last_resume');

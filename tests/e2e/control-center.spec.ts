@@ -268,6 +268,20 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(usage.measured).toBe(1);
     expect(usage.clipped).toBeGreaterThan(0);
     expect((await b.tool('recall_full', { query: '河图预算' }))[0].text).toBe(body);
+    const obsolete = (await post('remember', { text: '旧说明按旧价结算' })).id;
+    await panel('correctMemory', { revision: obsolete, text: '按最新价结算', keepLinks: false });
+    expect(await a.tool('recall', { query: '旧说明按旧价结算' })).not.toContainEqual(
+      expect.objectContaining({ revisionId: obsolete }),
+    );
+    await panel('correctMemory', { revision: obsolete, text: '再次覆盖' }, 409);
+    const corrected = (await a.tool('recall', { query: '按最新价结算' })).find(
+      (r: { text: string }) => r.text === '按最新价结算',
+    );
+    expect(corrected).toBeDefined();
+    await panel('purgeMemory', { revision: corrected.revisionId, confirm: '删除记忆' });
+    expect(JSON.stringify(await a.tool('recall', { query: '按最新价结算' }))).not.toContain(
+      '按最新价结算',
+    );
     const topic = 'GET /orders';
     const workers = await Promise.all(
       [a, b].map((c) => c.tool('report_work', { provides: [topic] })),

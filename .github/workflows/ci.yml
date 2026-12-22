@@ -74,8 +74,9 @@ jobs:
         shell: bash
         run: |
           cd HeTu
-          for image in overview agents board export import budget; do test -s "docs/images/$image.png"; done
+          for image in overview agents board export import budget collaboration; do test -s "docs/images/$image.png"; done
           runtime/node -e "require('node:assert/strict').equal(require('./package.json').version, '1.1.2')"
+          test -s docs/CONTINUITY.md
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
           runtime/node --experimental-transform-types --input-type=module <<'NODE'
@@ -170,7 +171,7 @@ jobs:
 
           首次启动按回车，在本机浏览器打开终端显示的完整地址。进入 **控制中心 → Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
 
-          ![模型与 Token](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/budget.png)
+          ![并行协作](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/collaboration.png)
 
           ### 这次改了什么
 

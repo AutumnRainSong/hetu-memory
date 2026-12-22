@@ -1,3 +1,5 @@
+import { repair } from './repair.ts';
+import { outstanding } from '../coordination/basis.ts';
 import { observe } from './observe.ts';
 import { inferLinks } from './collaboration.ts';
 import { startInference } from '../coordination/semantic.ts';
@@ -141,12 +143,20 @@ async function dashboard(query: string, offset: number) {
   const enableLocal = localEnabled();
   const tasks = items.map((t) => ({
     ...t,
+    pendingReview: outstanding(sp.raw, t.id, owner, project),
     card: cards.get(t.goal),
     progress: t.checkpoint ? cards.get(t.checkpoint) : undefined,
     local: enableLocal && board.isLocal(t.id),
     recommendation: !t.mode && t.state === 'READY' ? (recommendations.get(t.goal) ?? null) : null,
   }));
-  const memories = hits.map((h) => ({ id: h.revision_id, card: cards.get(h.revision_id) }));
+  const adopted = sp.raw.prepare(
+    'SELECT 1 FROM proposals WHERE intent=? AND owner=? AND project=?',
+  );
+  const memories = hits.map((h) => ({
+    id: h.revision_id,
+    card: cards.get(h.revision_id),
+    ...(adopted.get(h.revision_id, owner, project) ? { decision: true } : {}),
+  }));
   for (const [ref, card] of cards) {
     const n = await sp.get(
       { kind: 'revision', revisionId: asRevisionId(ref) },
@@ -248,9 +258,11 @@ const server = createServer(async (req, res) => {
     if (req.url === '/panel' && canManage()) {
       try {
         const result =
-          input.action === 'adoptDraft' || input.action === 'discardDrafts'
-            ? await resolveDraft(host, input)
-            : await management(input, trace);
+          input.action === 'correctMemory' || input.action === 'purgeMemory'
+            ? await repair(host, input)
+            : input.action === 'adoptDraft' || input.action === 'discardDrafts'
+              ? await resolveDraft(host, input)
+              : await management(input, trace);
         if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
         res.end(JSON.stringify(result));
       } catch (e) {
@@ -328,6 +340,8 @@ const server = createServer(async (req, res) => {
       /^[a-f0-9-]{36}$/.test(input.request) &&
       grants().includes('read')
     ) {
+      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=?').get(input.goal))
+        throw Error('LINKED_MEMORY');
       if ((await preview(input.goal, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       const t = board.create(
         'dashboard:' + principal().authContext.agentId + ':' + input.request,

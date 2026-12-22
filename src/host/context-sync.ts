@@ -421,13 +421,18 @@ export async function stableContext(
   throw Error('CONTEXT_CHANGED_RETRY');
 }
 
-export async function syncContext(host: Host, input: unknown, instance?: string) {
+export async function syncContext(
+  host: Host,
+  input: unknown,
+  instance?: string,
+  automatic = false,
+) {
   const request = parseSync(input);
   const { snapshot, scope } = await stableContext(
     host,
     request.query,
     request.taskId,
-    false,
+    automatic,
     instance,
   );
   return pack(snapshot, scope, request);

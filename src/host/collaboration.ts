@@ -1,3 +1,4 @@
+import {retract} from './repair.ts';
 import { changes } from './observe.ts';
 import { similarity } from '../coordination/semantic.ts';
 import { trackTopics, latestDecision } from '../coordination/basis.ts';
@@ -553,17 +554,7 @@ export async function resolveDraft(host: Host, input: Record<string, unknown>) {
       decision.transition(proposal, 'APPLIED') !== 'APPLIED'
     )
       throw Error('STALE_WORK');
-    if (superseded) {
-      db.prepare(
-        `WITH RECURSIVE stale(id) AS (
-        SELECT revision_id FROM nodes WHERE revision_id=? AND owner_id=? AND project_id=?
-        UNION SELECT target FROM derivations JOIN stale ON source=stale.id)
-        INSERT OR IGNORE INTO invalidated SELECT id FROM stale`,
-      ).run(superseded, owner, project);
-      db.exec(
-        'DELETE FROM search_terms WHERE revision_id IN (SELECT revision_id FROM invalidated)',
-      );
-    }
+    if (superseded)retract(db,owner,project,superseded);
     clear();
   });
   return { message: '已将选中的方案记为项目决定，其他候选已撤下。' };

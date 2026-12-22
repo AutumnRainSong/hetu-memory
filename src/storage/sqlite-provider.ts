@@ -1568,6 +1568,7 @@ export class SqliteStorageProvider implements StorageTx {
     auth: AuthContext,
     reasonCategory: string,
     cas: Cas,
+    authorizeCommit?: () => void,
   ): Promise<PurgeResult> {
     try {
       const a = assertValidAuth(auth);
@@ -1579,6 +1580,7 @@ export class SqliteStorageProvider implements StorageTx {
         | { ok: false; error: ErrorCodeName; currentRevision?: RevisionId }
         | { ok: true; revisionId: RevisionId; plan: ReturnType<typeof planPurge>; jobs: number[] }
       >(() => {
+        authorizeCommit?.();
         const row = this.db
           .prepare(
             "SELECT n.*, (SELECT value FROM sensitivity_overlay so WHERE so.node_id=n.node_id) sensitivity_value FROM nodes n WHERE node_id=? AND version_state='CURRENT'",
