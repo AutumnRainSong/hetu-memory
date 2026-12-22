@@ -21,11 +21,11 @@ it('upgrades a v19 project without changing portable records or dropping a live 
     db.exec(
       "INSERT INTO agent_state(agent_id,owner_id) VALUES('a','o');INSERT INTO agent_membership VALUES('a','p')",
     );
-    expect(runMigrations(db)).toEqual({ applied: [20] });
+    expect(runMigrations(db)).toEqual({ applied: [20, 21] });
     db.exec("INSERT INTO work_presence VALUES('o','p','a','i','v','{}',unixepoch()+120,'g',NULL)");
     expect(() => rollbackTo(db, 19)).toThrow('unresolved collaboration');
     db.exec("UPDATE agent_state SET disabled=1 WHERE agent_id='a'");
-    expect(rollbackTo(db, 19)).toEqual({ rolledBack: [20] });
+    expect(rollbackTo(db, 19)).toEqual({ rolledBack: [21, 20] });
     expect(db.prepare('SELECT agent_id FROM agent_state').get()?.agent_id).toBe('a');
   } finally {
     db.close();

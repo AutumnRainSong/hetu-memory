@@ -144,9 +144,11 @@ jobs:
           unzip -tq HeTu-source.zip
           sha256sum HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
           cat > release-notes.md <<EOF
-          ## 河图记忆 · 提示词复用与召回调节
+          ## 河图记忆 v1.1.2 · 多 Agent 记忆接续
 
-          在 **控制中心 → 模型与 Token** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。沿用现有 SQLite 数据库和项目目录，无需转换数据或安装额外服务。安装包自带运行环境、离线 BGE 中文模型和图文指南。
+          **构建 20261222.1** · 数据库 021 · 项目包 019
+
+          在 **控制中心 → 模型与 Token** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。旧项目首次打开会检查并升级数据库。安装包自带运行环境、离线 BGE 中文模型和图文指南。
 
           | 系统 | 下载并完整解压 | 启动 |
           | --- | --- | --- |
@@ -159,14 +161,13 @@ jobs:
 
           ### 这次改了什么
 
-          - 自动接续会短期跳过同一会话里已有的回复。支持 MCP 的客户端可以标记已读版本，按需获取增量。
-          - 可以为单次记忆设置 Token 上限，查看最近用量。需要更多细节时仍可用 recall_full 展开。
-          - 已有向量索引的项目可以试用 Int8 预筛选，默认关闭。预筛选保留原向量算分，不直接改变 Token 数。
-          - 关键词搜索先确定可见范围，命中后再计算相关度。保留原分词、排序与权限检查。
-          - 向量检索减少数据复制，建索引时减少重复排序。默认的自动接续仍使用关键词检索。
-          - 控制中心每次刷新只检查一轮本机通道，按 Agent 汇总待办。接手、改派和验收规则保持不变。
+          - 连接多个 Agent 后，可按项目、任务和身份同步当前决定、工作进度和上游变化。收到提醒后按需获取内容。
+          - 已登记关键依赖的任务在提交、验收时检查决定版本。变更后可以保存草稿，先读取新决定并确认影响再提交。
+          - 在控制中心查看连接的实际读写、恢复记录与待确认方案。可按需开启本地原文留存，通用 MCP 仍需要宿主调用。
+          - 升级 019 或 020 前检查空间和数据库，保留本地数据库快照。数据库写入保护会阻止旧版直接修改新库。
+          - 延续 0 到 100 的召回调节、提示词复用及可选 Int8 预筛选。
 
-          [查看性能对比及复现步骤](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ARCHITECTURE.md#检索与多-agent-性能)。合成项目的测试结果仅用于比较相同环境下的两个版本。
+          [查看接续、复核与升级指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/CONTINUITY.md) · [查看性能对比及复现步骤](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ARCHITECTURE.md#检索与多-agent-性能)。合成项目的测试结果仅用于比较相同环境下的两个版本。
 
           **从旧版升级**　先断开旧连接、退出程序并备份数据目录，再解压到新程序目录，重新连接 Agent。不要覆盖数据目录。
 
@@ -190,7 +191,7 @@ jobs:
           }
           trap restore ERR
           gh release upload v1.1.2 HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
-          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 提示词复用与召回调节" --notes-file release-notes.md
+          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 多 Agent 记忆接续（20261222.1）" --notes-file release-notes.md
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
           mkdir -p verified
           gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS

@@ -3,4 +3,10 @@
  */
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-export const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
+const { DatabaseSync: Native } = require('node:sqlite') as typeof import('node:sqlite');
+export class DatabaseSync extends Native {
+  constructor(...options: ConstructorParameters<typeof Native>) {
+    super(...options);
+    this.function('hetu_writer21', () => 21);
+  }
+}
