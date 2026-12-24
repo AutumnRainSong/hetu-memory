@@ -326,7 +326,17 @@ try {
   // A real read must change the matching connection, not the other Agent.
   await page.waitForFunction(() => !working);
   await tab('connections');
+  const getReads = async () => {
+    const { links } = await post('panel', { action: 'status' });
+    return Object.fromEntries(links.map((b) => [b.agent, b.access.last_read]));
+  };
+  const beforeRead = await getReads();
+  assert.ok(beforeRead[reviewer.name]);
+  assert.ok(!beforeRead[writer.name]);
   await writer.call('sync_context', {});
+  const afterRead = await getReads();
+  assert.ok(afterRead[writer.name]);
+  assert.equal(afterRead[reviewer.name], beforeRead[reviewer.name]);
   await click('#checkLinks');
   await page
     .locator('#links article')
