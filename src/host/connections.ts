@@ -7,7 +7,9 @@ import { openLocalProject, writeJson } from './local-project.ts';
 import { activeConnection, connectionFile } from './guard.ts';
 import type { Db } from '../storage/blob-lifecycle.ts';
 export const aliasPattern = /^[a-z][a-z0-9-]{0,31}$/;
-export function enrollMcp(root: string, alias: string) {
+const labelPattern = /^[\p{L}\p{N} ._-]{1,24}$/u;
+export function enrollMcp(root: string, alias: string, label = '') {
+  if (label && !labelPattern.test(label)) throw Error('INVALID_LABEL');
   if (!aliasPattern.test(alias)) throw Error('INVALID_ALIAS');
   const file = join(root, 'binding-mcp-' + alias + '.json');
   if (activeConnection(file)) throw Error('ALREADY_CONNECTED');
@@ -16,7 +18,7 @@ export function enrollMcp(root: string, alias: string) {
   const agent = settings.agent + '-mcp-' + alias;
   const config = clientConfig(root, agent, alias, id);
   writeJson(join(root, agent + '.mcp.json'), config);
-  writeJson(file, { id, alias, client: 'mcp' });
+  writeJson(file, { id, alias, client: 'mcp', ...(label ? { label } : {}) });
   return config;
 }
 // Reconstruct only from an existing binding. Never read or execute a client-supplied command.
@@ -94,7 +96,20 @@ export function bindings(root: string, base: string, snapshot = connectionSnapsh
         : recent
           ? '近期有事件'
           : '在线状态未知';
-    return [{ name, agent, client, folder, status, at, event: pulse?.event ?? '' }];
+    const label =
+      client === 'mcp' && typeof v.label === 'string' && labelPattern.test(v.label) ? v.label : '';
+    return [
+      {
+        name,
+        agent,
+        client,
+        folder,
+        status,
+        at,
+        event: pulse?.event ?? '',
+        ...(label ? { label } : {}),
+      },
+    ];
   });
 }
 export function retire(

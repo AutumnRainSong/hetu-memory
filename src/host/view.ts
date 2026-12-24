@@ -79,7 +79,7 @@ function task(root,t){
  add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
  if(t.pendingReview?.length)add(el,'p','需复核决定 · '+t.pendingReview.join('、'),'badge');
- add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
+ add(el,'small',(t.assigned?friendly(t.assigned):'未分配')+' · 修订 '+t.revision);
  const d=add(el,'details','');add(d,'summary','查看交接信息');
  if(t.recommendation){
   const r=t.recommendation;
@@ -87,7 +87,7 @@ function task(root,t){
   add(el,'div',r.reason,'sub');
  }
  if(t.progress){
-  add(el,'small','最近进度 · '+t.progress.agent);
+  add(el,'small','最近进度 · '+friendly(t.progress.agent));
   add(el,'p',t.progress.text);
  }
  if(t.local&&!data.locked&&['READY','RUNNING','WAITING'].includes(t.state)){
@@ -104,8 +104,8 @@ function task(root,t){
    };
   }
   if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
-   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+a,'assign',a);
-   if(!data.agents.length)add(el,'small',data.autoSave?'在控制中心接入 Agent 后即可分配。':'自动保存已关，无法接手任务。');
+   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+friendly(a),'assign',a);
+   if(!data.agents.length)add(el,'small',data.autoSave?'在「Agent 管理」中添加后即可分配。':'自动保存已关，无法接手任务。');
    if(t.assigned){
     if(!data.mcpAgents?.includes(t.assigned))add(actions,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
     if(data.mcpAgents?.includes(t.assigned)){
@@ -125,10 +125,20 @@ function task(root,t){
  add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
-function friendly(name){return name==='dashboard-operator'?'我':name?.startsWith('local-mcp-agent-')?'助手 '+name.slice(-8):name||'本机'}
+function friendly(name){
+ if(name==='dashboard-operator')return '我';
+ const label=info?.links?.find(b=>b.agent===name)?.label;
+ if(label)return label+' · '+name.slice(-6);
+ return /-mcp-agent-[0-9a-f]{8}$/.test(name)?'助手 '+name.slice(-8):name||'本机';
+}
+function dateOf(m){
+ const at=new Date(m.card.at);
+ return Number.isFinite(at.getTime())?'　·　'+at.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+}
 function draw(){
  const expanded=new Set([...document.querySelectorAll('[data-task] details[open]')].map(x=>x.parentElement.dataset.task+'|'+x.firstChild.textContent));
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
+ for(const c of document.querySelectorAll('.caption'))c.hidden=!data?.manage;
  for(const [k,b] of Object.entries(route))if(!['memory','tasks'].includes(k))b.hidden=!data?.manage;
  if(!data?.manage){lastOffers='';$('panel').hidden=true;clearConfig();$('offers').replaceChildren();$('chooser').close()}
  if(!data){$('who').textContent='未连接';$('write').hidden=true;return;}
@@ -152,7 +162,7 @@ function draw(){
  }
  if(!data.memories.length)add($('cards'),'p',$('query').value?'没有找到这些关键词。换一个词或清空搜索。':'这里还没有记忆。可以先记下一条项目约定。','empty');
  for(const m of data.memories){
- const el=add($('cards'),'article','');el.dataset.memory=m.id;add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
+ const el=add($('cards'),'article','');el.dataset.memory=m.id;add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要')+dateOf(m));add(el,'p',m.card.text);
  const meta=add(el,'details','');add(meta,'summary','管理记录');add(meta,'small',m.id);
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){

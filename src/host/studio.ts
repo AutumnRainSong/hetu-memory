@@ -105,7 +105,22 @@ button.plain:hover,summary:hover{text-decoration:underline;text-underline-offset
 #panel #metrics .metric{font:600 16px/1.4 Georgia,serif;margin:0}#metrics .metric:empty{display:none}
 .duo{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:5%}
 .sideNotes{border-left:1px solid var(--line);padding-left:12%}
-.sideNotes>h2{margin:28px 0 8px}
+#panel .sideNotes>h2{margin:28px 0 8px;padding-top:19px;border-top:1px solid var(--line)}
+#totals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 17px}
+#totals span{display:flex;align-items:center;justify-content:space-between;gap:4px}
+#totals b{font-size:15px;color:var(--ink)}
+#addForm{display:block}#grantScope{white-space:pre-wrap;overflow-wrap:anywhere}
+#addForm .line{margin-top:18px;gap:7px}
+#panel #recent .record .plain{float:none;padding:0}
+#panel #connections #links article{padding-inline:0}
+#panel .place{gap:0 6px}
+#panel #links .access details{min-width:0}
+#panel #links .access details button{margin-left:0}
+#panel #links article button.plain{margin-left:auto}
+#panel #links article small{overflow-wrap:anywhere}
+#panel #modes article:has(input:checked){box-shadow:none}
+#links details>summary{color:#47645d}
+
 #panel .entry{display:flex;align-items:center;gap:15px;width:100%;border:0;border-bottom:1px solid var(--line);padding:17px 4px;border-radius:0;background:transparent;text-align:left;box-shadow:none;margin:0}
 #panel .entry:hover{background:#f8f7f2}.entry>svg{width:18px;color:#817668;flex:none}
 .entry>span:nth-child(2){flex:1;min-width:0}.entry>span:first-of-type>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;overflow-wrap:anywhere}.entry small{display:block;margin-top:5px}
@@ -198,6 +213,7 @@ function updateSetup(d){
  if(!connecting)return;
  const b=d.links.find(l=>l.agent===connecting);
  if(!b||d.locked){clearConfig();return}
+ $('setupTitle').textContent=friendly(connecting);
  const live=b.status==='MCP 通道在线';
  $('installStep').hidden=live;
  $('verifyStep').hidden=!live;
@@ -205,7 +221,7 @@ function updateSetup(d){
  if(live&&checking&&read>readBefore){
  clearConfig();say(friendly(b.agent)+' 已成功读取项目记忆。');return;
  }
- $('setupStep').textContent=!live?'配置已生成，等待客户端连接。':read?'通道在线。上次读取于 '+new Date(read*1000).toLocaleString()+'，可以再次验证。':'已经连通，还没有读取记忆。';
+ $('setupStep').textContent=live&&checking?'已复制验证指令。发给这个 Agent 后，等待新的读取记录。':!live?'配置已生成，等待客户端连接。':read?'通道在线。上次读取于 '+new Date(read*1000).toLocaleString()+'，可以再次验证。':'已经连通，还没有读取记忆。';
 }
 $('retrySetup').onclick=$('checkLinks').onclick=refreshStatus;
 $('hideConfig').onclick=clearConfig;
@@ -327,13 +343,13 @@ function renderOffers(x){
  }
 }
 function homeNotes(){
- const el=$('latest'),notes=(data?.memories||[]).slice(0,5),stamp=JSON.stringify(notes);
+ const el=$('latest'),notes=(data?.memories||[]).slice(0,5),stamp=JSON.stringify([notes,info?.links?.map(b=>b.label)]);
  if(lastHome===stamp)return;lastHome=stamp;el.replaceChildren();
  if(!notes.length)add(el,'p','还没有项目记忆。可以先写一条重要约定，下一位接手的人也能查到。','empty');
  for(const m of notes){
  const row=add(el,'button','','entry');
  glyph(row,'memory');const body=add(row,'span','');add(body,'span',m.card.text);
- add(body,'small',(m.decision?'已采纳的决定':'项目记录')+'　·　'+friendly(m.card.agent));add(row,'span','›');
+ add(body,'small',(m.decision?'已采纳的决定':'项目记录')+'　·　'+friendly(m.card.agent)+dateOf(m));add(row,'span','›');
  row.onclick=()=>{showLibrary(true);const target=[...$('cards').children].find(a=>a.dataset.memory===m.id);if(target){target.tabIndex=-1;target.focus();target.scrollIntoView({block:'center'})}};
  }
 }
@@ -346,7 +362,7 @@ function renderStudio(d){
  $('version').textContent='v1.1.2  ·  '+d.build;
  $('bind').textContent=c.folder?'工作目录已移动？重新关联':'将这份记忆关联到工作文件夹';
  $('project').textContent=c.title+'  ▾';
- $('contextName').textContent=d.locked?'已移交 · 只读':first?'初次使用':'当前项目';
+ $('contextName').textContent=d.locked?'已移交 · 只读':first?'开始使用':'当前项目';
  $('activeTitle').textContent=first?'从一个文件夹开始':c.title;
  $('activePath').textContent=first?'选择你正在工作的文件夹，河图会为它单独保存记忆。不会扫描或更改里面的文件。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
  $('choose').textContent=first?'打开项目文件夹':data?.write?'写一条记忆':'查看记忆';

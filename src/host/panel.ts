@@ -443,7 +443,11 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       if (action === 'enroll') {
         if (client === 'mcp')
           return {
-            config: enrollMcp(root, alias || 'agent-' + randomUUID().slice(0, 8)),
+            config: enrollMcp(
+              root,
+              alias || 'agent-' + randomUUID().slice(0, 8),
+              str('label').trim(),
+            ),
             message: '把下方配置添加到本机客户端，重启后检查通道状态。请勿分享配置。',
           };
         if (

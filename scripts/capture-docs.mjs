@@ -29,8 +29,9 @@ openLocalProject(root, {
   agent: 'dev',
 });
 const kids = [];
-function start(cmd, args) {
+function start(cmd, args, cwd = process.cwd()) {
   const child = spawn(cmd, args, {
+    cwd,
     env: { ...process.env, HOME: work, USERPROFILE: work },
     timeout: 120000,
   });
@@ -61,9 +62,84 @@ try {
     assert.equal(response.status, 200, path);
     return response.json();
   }
+  browser = await chromium.launch({
+    executablePath: process.env.HETU_CHROME || '/usr/bin/google-chrome',
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 900 },
+    deviceScaleFactor: 1.25,
+    locale: 'zh-CN',
+  });
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  await page.goto(url.href).catch(() => {
+    throw Error('DASHBOARD_NOT_AVAILABLE');
+  });
+  await page.locator('#manage').waitFor();
+  const click = (id) => page.locator(id).click();
+  const tab = (name) => click('[data-tab="' + name + '"]');
+  async function shot(name, selector) {
+    const file = join(out, name + '.png');
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const rect = await page.locator(selector).boundingBox();
+    const clip = selector.includes('Card')
+      ? {
+          x: rect.x - 10,
+          y: rect.y - 10 + (await page.evaluate(() => scrollY)),
+          width: rect.width + 20,
+          height: rect.height + 20,
+        }
+      : { x: 0, y: 0, width: 1280, height: rect.y + rect.height + 25 };
+    await page.screenshot({ path: file, clip, fullPage: true, animations: 'disabled' });
+    assert.ok(existsSync(file));
+  }
+  await page.locator('#intro').waitFor();
+  await shot('welcome', '#overview');
+  await click('#alternate');
+  await page.locator('#offerCopy').waitFor();
   await post('panel', { action: 'bind', folder: code });
+  const incoming = start(
+    process.execPath,
+    [
+      '--experimental-transform-types',
+      join(process.cwd(), 'scripts/hetu.mjs'),
+      '--offer-workspace',
+    ],
+    code,
+  );
+  // A directory recommendation alone cannot authorize an Agent.
+  await new Promise((resolve, reject) =>
+    incoming.once('exit', (n) => (n === 0 ? resolve() : reject(Error('offer failed')))),
+  );
+  await click('#refresh');
+  await page.locator('#offers article').waitFor();
+  assert.equal((await post('panel', { action: 'status' })).links.length, 0);
+  await page.locator('#offers button').first().click();
+  await page.waitForFunction(() => !working && !document.querySelector('#offers article'));
+  await click('#enroll');
+  await page.fill('#label', '复核助手');
+  await click('#grantLink');
+  await page.locator('#copyConfig').waitFor();
+  await page.waitForFunction(() => !working);
+  await shot('setup', '#connections');
+  await click('#hideConfig');
+  await page.locator('#links button').filter({ hasText: '继续连接' }).first().click();
+  await page.locator('#copyConfig').waitFor();
+  await page.waitForFunction(() => !working);
+  const setup = await post('panel', { action: 'status' });
+  assert.equal(setup.links.length, 1);
+  assert.equal(setup.links[0].label, '复核助手');
+  const { agent: temporary, name: binding } = setup.links[0];
+  await post('panel', { action: 'disconnect', agent: temporary, name: binding });
   async function agent(alias) {
-    const { config } = await post('panel', { action: 'enroll', client: 'mcp', alias });
+    const { config } = await post('panel', {
+      action: 'enroll',
+      client: 'mcp',
+      alias,
+      label: alias === 'writer' ? '开发助手' : '复核助手',
+    });
     const name = 'dev-mcp-' + alias;
     const { command, args } = config.mcpServers[name];
     const child = start(command, args);
@@ -115,39 +191,7 @@ try {
     '两列金额已对齐，还需要核对跨月退款。',
   );
   await task('整理下次发布的升级说明');
-  browser = await chromium.launch({
-    executablePath: process.env.HETU_CHROME || '/usr/bin/google-chrome',
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 900 },
-    deviceScaleFactor: 1.25,
-    locale: 'zh-CN',
-  });
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  page.setDefaultTimeout(12000);
-  await page.goto(url.href).catch(() => {
-    throw Error('DASHBOARD_NOT_AVAILABLE');
-  });
-  await page.locator('#manage').waitFor();
-  const click = (id) => page.locator(id).click();
-  const tab = (name) => click('[data-tab="' + name + '"]');
-  async function shot(name, selector) {
-    const file = join(out, name + '.png');
-    await page.evaluate(() => document.fonts.ready);
-    await page.evaluate(() => window.scrollTo(0, 0));
-    const rect = await page.locator(selector).boundingBox();
-    const clip = selector.includes('Card')
-      ? {
-          x: rect.x - 10,
-          y: rect.y - 10 + (await page.evaluate(() => scrollY)),
-          width: rect.width + 20,
-          height: rect.height + 20,
-        }
-      : { x: 0, y: 0, width: 1280, height: rect.y + rect.height + 25 };
-    await page.screenshot({ path: file, clip, fullPage: true, animations: 'disabled' });
-    assert.ok(existsSync(file));
-  }
+  await page.reload();
   await page.locator('#activeTitle').filter({ hasText: 'shop-src' }).waitFor();
   await click('#memory');
   await page.locator('#graph summary').click();

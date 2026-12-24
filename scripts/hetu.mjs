@@ -281,7 +281,7 @@ async function desktop() {
 async function main(args) {
   if (args[0] === '--offer-workspace') {
     offer(process.cwd());
-    console.log('已发送工作目录，请在河图首页确认。');
+    console.log('已发送工作目录。请回到河图确认路径，再添加 Agent。');
     return;
   }
   if (args[0] === '--desktop') {

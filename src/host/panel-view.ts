@@ -80,6 +80,7 @@ export const panelHtml = String.raw`
 <div id="connections" hidden>
 <div class="summaryLine"><h2 id="connectTitle">连接到当前项目</h2><button id="enroll" class="primary push">添加 Agent</button></div>
 <p id="connectScope" class="sub"></p>
+<dialog id="addLink"><form id="addForm"><h2>添加 Agent</h2><p id="grantScope"></p><label>助手备注（选填）<input type="text" id="label" maxlength="24" placeholder="例如，开发助手、代码复核"></label><small>只用来区分助手。身份由河图自动分配，备注不会改变权限。</small><div class="line"><button class="push" type="button" id="skipAdd">取消</button><button class="primary" id="grantLink">允许并生成配置</button></div></form></dialog>
 <input type="hidden" id="protocol" value="mcp">
 <article id="configBox" hidden><div class="summaryLine"><h2 id="setupTitle">添加到客户端</h2><button id="hideConfig" class="push plain">稍后继续</button></div>
 <p id="setupStep" role="status"></p>
@@ -132,8 +133,8 @@ export const panelHtml = String.raw`
 export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
-const say=(message,error=false)=>{ $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const say=(message,error=false)=>{ if($('panel').hidden){$('notice').textContent=message;return} $('feedback').className=error?'error':'';$('feedback').textContent=message };
+const errors={INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -314,8 +315,8 @@ async function refreshStatus(){
  const total=counts.reduce((sum,n)=>sum+n,0),pct=total?Math.floor(100*counts[3]/total):0;
  $('completion').textContent=total?'完成 '+counts[3]+' / '+total+' 项 · '+pct+'%':'暂无任务';
  $('completionBar').value=pct;
- $('totals').textContent=stages.map(([,label],i)=>label+' '+counts[i]).join('　 · 　');
- $('watchInfo').textContent=d.watch||'尚未授权';
+ $('totals').replaceChildren();stages.forEach(([,label],i)=>{const cell=add($('totals'),'span',label);add(cell,'b',counts[i])});
+ $('watchInfo').textContent=d.watch||'尚未授权';$('saveOptions').disabled=d.locked;
  $('watchStop').disabled=d.locked||!d.watch;
  $('watchStart').disabled=d.locked;
  $('changedFiles').replaceChildren();
@@ -345,7 +346,16 @@ async function refreshStatus(){
 for(const [tab,delay] of [['collab',3000],['other',10000]])setInterval(()=>{
  if(!document.hidden&&!working&&!$('panel').hidden&&(['connections','collab'].includes(page)||$('requestHelp').open)===(tab==='collab'))refreshStatus();
 },delay);
-$('enroll').onclick=()=>{if(info&&confirm('允许新 Agent 读写「'+info.desktop.current.title+'」的共享记忆？\n'+(info.desktop.current.folder||info.root)+'\n请为每个 Agent 单独添加一次。'))run('enroll',{client:'mcp'},presentConfig)};
+$('enroll').onclick=()=>{
+ if(!info||working)return;
+ $('grantScope').textContent='允许这个 Agent 读写「'+info.desktop.current.title+'」的共享记忆？\n'+(info.desktop.current.folder||info.root);
+ $('label').value='';$('addLink').showModal();
+};
+$('skipAdd').onclick=()=>$('addLink').close();
+$('addForm').onsubmit=e=>{
+ e.preventDefault();if(working)return;
+ $('addLink').close();run('enroll',{client:'mcp',label:val('label')},presentConfig);
+};
 $('saveOptions').onclick=()=>{
  const cap=$('tokenCap'),n=Number(cap.value);
  if(!cap.reportValidity())return;
