@@ -28,7 +28,7 @@ partial class Workspace {
  static string S(D d,string k){return Convert.ToString(V(d,k))??"";}
  static bool B(D d,string k){return V(d,k) is bool&&(bool)V(d,k);}
  static int N(D d,string k){return Convert.ToInt32(V(d,k)??0);}
- static object[] A(D d,string k){return V(d,k) as object[]??new object[0];}
+ static object[] A(D d,string k){var v=V(d,k) as System.Collections.IList;return v==null?new object[0]:v.Cast<object>().ToArray();}
  static IEnumerable<D> Rows(D d,string k){return A(d,k).OfType<D>();}
  static string Join(D d,string k){return string.Join("、",A(d,k));}
  static string Date(object at){
@@ -61,7 +61,7 @@ partial class Workspace {
      var bytes=Encoding.UTF8.GetBytes(json.Serialize(request));req.ContentLength=bytes.Length;
      try{
        using(var stream=req.GetRequestStream())stream.Write(bytes,0,bytes.Length);
-       using(var res=req.GetResponse())using(var sr=new StreamReader(res.GetResponseStream()))return json.Deserialize<D>(sr.ReadToEnd());
+       using(var res=req.GetResponse())using(var sr=new StreamReader(res.GetResponseStream()))return (D)json.DeserializeObject(sr.ReadToEnd());
      }catch(WebException e){
        using(var res=e.Response){
          if(res==null)throw new Exception("无法连接本机服务，请重启河图。若刚才正在保存，请先核对结果。");
@@ -578,7 +578,7 @@ partial class Workspace {
      await Call("remember",new{text="新版书单先在杭州门店试用，收集反馈后再推广。"});
      await PanelCall(new{action="enroll",client="mcp",alias="editor",label="开发助手"});
      await Load(1,false);
-     if(!Rows(doc,"memories").Any())throw new Exception("Missing saved note");
+     if(Rows(doc,"memories").Count()!=3||!Rows(state,"links").Any())throw new Exception("Missing saved note in snapshot "+(V(doc,"memories")==null?"absent":V(doc,"memories").GetType().Name)+"");
      await Call("create",new{goal=S(Rows(doc,"memories").First(),"id"),request=Guid.NewGuid().ToString()});
      int i=0;foreach(var shot in new[]{"home","memory","projects","agents","activity","board","options","diagnosis"}){
       await Load(i++,false);await Capture(shot);
