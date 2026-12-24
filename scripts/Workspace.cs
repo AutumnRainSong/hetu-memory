@@ -122,7 +122,7 @@ partial class Workspace {
    body.Children.Clear();title.Text=pages[page];
    project.Content=S(current,"title")+"   ▾";project.ToolTip="打开或切换项目";
    footer.Text="v1.1.2  ·  "+S(state,"build");
-   for(int i=0;i<menu.Count;i++){menu[i].Background=i==page?Blend("#F8FFFFFF","#9DD2F5F2"):Brushes.Transparent;menu[i].BorderBrush=i==page?Brushes.White:Brushes.Transparent;}
+   for(int i=0;i<menu.Count;i++){menu[i].Background=i==page?(Brush)Blend("#F8FFFFFF","#9DD2F5F2"):Brushes.Transparent;menu[i].BorderBrush=i==page?Brushes.White:Brushes.Transparent;}
    if(B(state,"locked"))Say(body,"已移交   ·   当前记忆库仅可读取",15,Rust,true);
    foreach(var offer in Rows(O(state,"desktop"),"offers")){
     var req=Card(body,"收到一个工作目录");Say(req,S(offer,"folder"));Say(req,"确认目录后还需单独授权 Agent。");
