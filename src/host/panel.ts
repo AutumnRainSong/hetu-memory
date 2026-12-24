@@ -28,7 +28,14 @@ import {
   lstatSync,
   statfsSync,
 } from 'node:fs';
-import { bindings, connectionSnapshot, enrollMcp, retire, revokeMcp } from './connections.ts';
+import {
+  bindings,
+  connectionSnapshot,
+  enrollMcp,
+  resumeMcp,
+  retire,
+  revokeMcp,
+} from './connections.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
 import { budgetAt, projectBudget, policies, modeOf, validCap, validLevel } from './budget.ts';
 import { scanSource } from './source-package.ts';
@@ -188,6 +195,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       return {
         desktop: desktopStatus(root),
         privateHost: !!(installation && keyPath),
+        privateLocation: installation && keyPath ? join(installation, 'AgentMemory') : undefined,
         build,
         schema: db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v,
         model: modelHealth(),
@@ -243,6 +251,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         'eraseTurn',
         'watch',
         'enroll',
+        'resumeMcp',
         'disconnect',
         'retire',
         'purge',
@@ -292,9 +301,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         return url;
       }
       if (action === 'workspace' || action === 'bind') {
+        const request = requests().find((r) => r.id === str('id') && r.folder === folder);
+        if (str('id') && !request) throw Error('REQUEST_EXPIRED');
         const target = directory(root, folder, action === 'bind');
         const result = await switchTo(target);
-        const request = requests().find((r) => r.id === str('id') && r.folder === folder);
         if (request) rmSync(join(home(), 'requests', request.id), { force: true });
         return result;
       }
@@ -419,10 +429,25 @@ export function panel(root: string, db: Db, owner: string, project: string, base
           process.env['HETU_' + name] = input[k] ? '1' : '0';
         return { message: '已保存。下次事件即生效。已连接的 MCP 客户端和其他工作台需重启。' };
       }
+      if (action === 'resumeMcp') {
+        const agent = str('agent');
+        if (
+          !links.some((b) => b.client === 'mcp' && b.agent === agent) ||
+          !db
+            .prepare('SELECT 1 FROM agent_state WHERE agent_id=? AND owner_id=? AND disabled=0')
+            .get(agent, owner)
+        )
+          throw Error('NOT_CONNECTED');
+        return { config: resumeMcp(root, base, agent) };
+      }
       if (action === 'enroll') {
         if (client === 'mcp')
           return {
-            config: enrollMcp(root, alias || 'agent-' + randomUUID().slice(0, 8)),
+            config: enrollMcp(
+              root,
+              alias || 'agent-' + randomUUID().slice(0, 8),
+              str('label').trim(),
+            ),
             message: '把下方配置添加到本机客户端，重启后检查通道状态。请勿分享配置。',
           };
         if (

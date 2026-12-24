@@ -90,6 +90,8 @@ export function requests() {
 export function directory(root: string, folder: string, bind = false) {
   const f = pathOf(folder);
   if (within(f, root) || within(root, f)) throw Error('OVERLAP');
+  // Custom and restored libraries may be outside the default catalog.
+  if (normalized(describe(root).folder) === normalized(f)) return root;
   const known = catalog().find((p) => normalized(p.folder) === normalized(f));
   if (known) {
     if (bind && known.root !== root) throw Error('ALREADY_BOUND');
@@ -120,7 +122,9 @@ export function desktopStatus(root: string) {
     native: process.platform === 'win32' && existsSync(nativeApp()),
     command:
       process.platform === 'win32' && existsSync(nativeApp())
-        ? '& ' + quote(nativeApp()) + ' --offer'
+        ? '$hetuRequest = Start-Process -FilePath ' +
+          quote(nativeApp()) +
+          " -WorkingDirectory (Get-Location).Path -ArgumentList '--offer' -PassThru -Wait; if ($hetuRequest.ExitCode -eq 0) { '目录已发送。请到河图确认路径，再添加 Agent。' } else { throw '未发送目录。请在河图中手动打开工作文件夹。' }"
         : quote(process.execPath) +
           ' --experimental-transform-types ' +
           quote(fileURLToPath(new URL('../../scripts/hetu.mjs', import.meta.url))) +

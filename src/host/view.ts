@@ -42,19 +42,23 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 ${panelStyle}
 ${studioStyle}
 </style></head>
-<body><nav id="rail"><div class="brand"><svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 14 20 5 37 14 20 23Z M3 20 20 29 37 20 M3 26 20 35 37 26"/></svg><b>河图</b><small>HETU</small></div>
+<body><nav id="rail"><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="1" width="34" height="34" rx="8" fill="#aa422c" stroke="none"/><path d="M7 11q5-5 11 0t11 0M7 18q5-5 11 0t11 0M7 25q5-5 11 0t11 0"/></svg><b>河图</b><small>记忆</small></div>
 <button id="manage" data-tab="overview" hidden>工作台</button>
 <div id="navigation"></div>
 <button id="memory" aria-pressed="false">记忆中心</button><button id="tasks" aria-pressed="false">任务看板</button>
 <div class="foot"><i></i><span id="who">连接中</span><small id="version"></small></div></nav>
-<main><div class="line top"><h1 id="heading">工作台</h1><button id="project" class="push">正在连接</button><button id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
+<main><div class="line top"><h1 id="heading">工作台</h1><button id="project" class="push" title="切换项目" aria-haspopup="dialog">正在连接</button><button id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
+<dialog id="chooser"><div class="line"><h2>切换项目</h2><button class="push plain" id="closeChooser">关闭</button></div><input type="search" id="filterProjects" placeholder="搜索名称或文件夹" aria-label="搜索项目"><div id="matches"></div><button class="primary" id="pickNew">打开其他文件夹</button></dialog>
+<div id="offers" aria-live="polite"></div>
 <p role="status" id="notice"></p>
-<div id="work"><p class="hint">这里记录河图内的交接任务。可从记忆中心创建任务，接入的 Agent 主动领取后才能推进。其他工具的待办不会自动出现在这里。</p><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
+<div id="work" hidden><div class="line hint"><span>看板只显示河图里的交接任务。选择一条项目记忆，就能把它交给 Agent 跟进。</span><button class="push" id="pickTask">从记忆创建任务</button></div><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
-<div id="library" hidden><article><h2>补充项目知识</h2><p class="sub">写下需要长期保留的决定、要求或经验。保存后，本项目有权限的 Agent 都能读取。</p><form id="write" hidden><textarea id="note" required maxlength="4000" aria-label="写入项目记忆" placeholder="记下决定和下一步，连接到本项目的助手也能查到。"></textarea><button class="primary" id="save">保存到项目</button></form></article><form id="search"><input id="query" aria-label="检索记忆" placeholder="输入关键词检索项目记忆" maxlength="256"><button class="primary">搜索</button><button type="button" id="reset">清空</button></form>
+<div id="library" hidden><div class="line"><form id="search"><input type="search" id="query" aria-label="搜索记忆" placeholder="搜索当前项目的记忆" maxlength="256"><button>搜索</button><button class="plain" type="button" id="reset">清空</button></form><button id="compose" class="primary push">写一条记忆</button></div>
+<article id="composer" hidden><h2>要让大家记住什么？</h2><form id="write" hidden><textarea id="note" rows="4" required maxlength="4000" aria-label="写入项目记忆" placeholder="例如，订单导出要保留旧字段，方便老客户继续使用。"></textarea><div class="line"><small>本项目内有权限的 Agent 都可以读取。</small><button type="button" id="cancelNote" class="push">收起</button><button class="primary" id="save">保存到项目</button></div></form></article><p id="taskHelp" hidden>找到一条项目记录，点击「以此创建任务」。也可以先写下要做的事。</p>
 <details id="graph"><summary>查看当前结果中的记忆关系</summary><div id="edges"></div></details><div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
-const $=id=>document.getElementById(id),token=location.hash.slice(1)||sessionStorage.getItem('access');
+const pendingConnect=location.hash.endsWith(':connect');
+const $=id=>document.getElementById(id),token=location.hash.slice(1).split(':')[0]||sessionStorage.getItem('access');
 if(token)sessionStorage.setItem('access',token);
 history.replaceState(null,'','/');
 let data,offset=0,seq=0,lib=false;
@@ -67,7 +71,7 @@ async function api(path,args){
 function showLibrary(on){
  clearConfig();
  selectNav(on?'memory':'tasks');closeOriginals();$('panel').hidden=true;$('manage').setAttribute('aria-pressed','false');
- lib=on;$('library').hidden=!on;$('work').hidden=on;
+ page=on?'memory':'tasks';lib=on;$('library').hidden=!on;$('work').hidden=on;
  $('tasks').setAttribute('aria-pressed',String(!on));$('memory').setAttribute('aria-pressed',String(on));
 }
 function task(root,t){
@@ -75,7 +79,7 @@ function task(root,t){
  add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
  if(t.pendingReview?.length)add(el,'p','需复核决定 · '+t.pendingReview.join('、'),'badge');
- add(el,'small',(t.assigned||'未分配')+' · 修订 '+t.revision);
+ add(el,'small',(t.assigned?friendly(t.assigned):'未分配')+' · 修订 '+t.revision);
  const d=add(el,'details','');add(d,'summary','查看交接信息');
  if(t.recommendation){
   const r=t.recommendation;
@@ -83,7 +87,7 @@ function task(root,t){
   add(el,'div',r.reason,'sub');
  }
  if(t.progress){
-  add(el,'small','最近进度 · '+t.progress.agent);
+  add(el,'small','最近进度 · '+friendly(t.progress.agent));
   add(el,'p',t.progress.text);
  }
  if(t.local&&!data.locked&&['READY','RUNNING','WAITING'].includes(t.state)){
@@ -100,8 +104,8 @@ function task(root,t){
    };
   }
   if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
-   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+a,'assign',a);
-   if(!data.agents.length)add(el,'small',data.autoSave?'在控制中心接入 Agent 后即可分配。':'自动保存已关，无法接手任务。');
+   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+friendly(a),'assign',a);
+   if(!data.agents.length)add(el,'small',data.autoSave?'在「Agent 管理」中添加后即可分配。':'自动保存已关，无法接手任务。');
    if(t.assigned){
     if(!data.mcpAgents?.includes(t.assigned))add(actions,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
     if(data.mcpAgents?.includes(t.assigned)){
@@ -121,15 +125,25 @@ function task(root,t){
  add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
  add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
-function friendly(name){return name==='dashboard-operator'?'我':name?.startsWith('local-mcp-agent-')?'助手 '+name.slice(-8):name||'本机'}
+function friendly(name){
+ if(name==='dashboard-operator')return '我';
+ const label=info?.links?.find(b=>b.agent===name)?.label;
+ if(label)return info.links.some(b=>b.label===label&&b.agent!==name)?label+' · '+name:label;
+ return /-mcp-agent-[0-9a-f]{8}$/.test(name)?'助手 '+name.slice(-8):name||'本机';
+}
+function dateOf(m){
+ const at=new Date(m.card.at);
+ return Number.isFinite(at.getTime())?'　·　'+at.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
+}
 function draw(){
  const expanded=new Set([...document.querySelectorAll('[data-task] details[open]')].map(x=>x.parentElement.dataset.task+'|'+x.firstChild.textContent));
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
+ for(const c of document.querySelectorAll('.caption'))c.hidden=!data?.manage;
  for(const [k,b] of Object.entries(route))if(!['memory','tasks'].includes(k))b.hidden=!data?.manage;
- if(!data?.manage)$('panel').hidden=true;
+ if(!data?.manage){lastOffers='';$('panel').hidden=true;clearConfig();$('offers').replaceChildren();$('chooser').close();$('addLink').close()}
  if(!data){$('who').textContent='未连接';$('write').hidden=true;return;}
- $('write').hidden=!data.write;$('stop').hidden=!data.background;
- if(!info)$('project').textContent=data.project;$('who').textContent='本机已连接';
+ $('compose').hidden=$('write').hidden=!data.write;if(!data.write)$('composer').hidden=true;$('stop').hidden=!data.background;
+ if(!info)$('project').textContent=data.project;$('who').textContent='河图本机服务运行中';$('project').disabled=!data.manage;
  const list=data.tasks;$('prev').disabled=!data.offset;$('next').disabled=!data.more;
  $('info').textContent=(data.locked?'已交接 · 只读　':'')+'显示 '+list.length+' 项任务 · 第 '+(data.offset/100+1)+' 页 · 本地决策建议'+(data.advice?'已开启':'已关闭');
  for(const [state,label] of [['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']]){
@@ -146,13 +160,13 @@ function draw(){
  for(const link of data.relations||[]){
  const r=add($('edges'),'article','','relation');add(r,'span',lookup.get(link.from));add(r,'b',link.kind+' →');add(r,'span',lookup.get(link.to));
  }
- if(!data.memories.length)add($('cards'),'p','没有匹配的可见记忆','empty');
+ if(!data.memories.length)add($('cards'),'p',$('query').value?'没有找到这些关键词。换一个词或清空搜索。':'这里还没有记忆。可以先记下一条项目约定。','empty');
  for(const m of data.memories){
- const el=add($('cards'),'article','');add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要'));add(el,'p',m.card.text);
- const meta=add(el,'details','');add(meta,'summary','查看记录编号');add(meta,'small',m.id);
+ const el=add($('cards'),'article','');el.dataset.memory=m.id;add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要')+dateOf(m));add(el,'p',m.card.text);
+ const meta=add(el,'details','');add(meta,'summary','管理记录');add(meta,'small',m.id);
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
- const edit=add(el,'button','纠正');
+ const edit=add(meta,'button','纠正');
  edit.onclick=async()=>{
  const text=prompt('输入完整的新记录。旧内容和相关派生记录会退出正常召回。任务或决定正在引用的记录需单独处理。');
  if(!text?.trim())return;
@@ -160,7 +174,7 @@ function draw(){
  if(!confirm('确认用以下内容纠正记录？\n'+text))return;
  try{const result=await control('correctMemory',{revision:m.id,text,keepLinks});await load();$('notice').textContent=result.message}catch(e){$('notice').textContent=e.message}
  };
- const erase=add(el,'button','删除');
+ const erase=add(meta,'button','删除');
  erase.onclick=async()=>{
  const value=prompt('删除该项目记忆及其独占来源，相关派生记录会退出召回。外部副本及备份需单独处理。不可撤销，请输入 删除记忆');
  if(value!=='删除记忆')return;
@@ -170,7 +184,7 @@ function draw(){
  if(data.create&&!m.card.damaged&&m.card.state==='FULL'){
  const button=add(el,'button','以此创建任务');
  const request=crypto.randomUUID();
- button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);offset=0;await load();}catch(err){$('notice').textContent='未确认创建结果，请刷新核对。追踪号 '+err.message;}};
+ button.onclick=async()=>{button.disabled=true;try{await api('create',{goal:m.id,request});showLibrary(false);$('taskHelp').hidden=true;offset=0;await load();}catch(err){$('notice').textContent='未确认创建结果，请刷新核对。追踪号 '+err.message;}};
  }
  }
 }
@@ -181,16 +195,20 @@ async function load(){
  if(seq!==id)return;
  data=d;$('notice').textContent='';
  }catch(err){
- if(seq!==id)return;data=null;$('project').textContent='未连接';$('who').textContent='';$('info').textContent='';$('notice').textContent='无法读取项目。请检查授权或从终端重新打开工作台链接。追踪号 '+err.message;
+ if(seq!==id)return;data=null;$('project').textContent='未连接';$('who').textContent='';$('info').textContent='';$('notice').textContent='无法读取项目。请从系统托盘重新打开河图；若授权已过期，请退出并重启河图。追踪号 '+err.message;
  }
  draw();
+ if(data?.manage&&page==='overview')homeNotes();
 }
+$('compose').onclick=()=>{$('composer').hidden=false;$('note').focus()};
+$('cancelNote').onclick=()=>{$('composer').hidden=true;$('compose').textContent=$('note').value?'继续编辑':'写一条记忆'};
+$('pickTask').onclick=()=>{showLibrary(true);$('taskHelp').hidden=false;$('query').focus()};
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
 $('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=()=>{load();refreshStatus()};$('reset').onclick=()=>{$('query').value='';load()};
 $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;
- try{await api('remember',{text});$('note').value='';$('query').value='';await load();}
+ try{await api('remember',{text});$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
  catch(err){$('notice').textContent='保存结果未确认，请先刷新查看。追踪号 '+err.message;}
  finally{$('save').disabled=false;$('note').disabled=false;}
 };
@@ -203,5 +221,5 @@ $('stop').onclick=async()=>{
 };
 ${panelScript}
 ${studioScript}
-showLibrary(true);load().then(()=>{if(data?.manage)$('manage').click()});setInterval(()=>{if(!document.hidden)load()},30000);
+load().then(()=>{if(data?.manage)selectPage(pendingConnect?'connections':'overview');else showLibrary(true)});setInterval(()=>{if(!document.hidden)load()},30000);
 </script></body></html>`;

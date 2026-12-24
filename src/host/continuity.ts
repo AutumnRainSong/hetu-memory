@@ -5,7 +5,7 @@ import type { Db } from '../storage/migrate.ts';
 import type { openHost } from './runtime.ts';
 import { safeContext } from './guard.ts';
 
-export const build = '20261222.2';
+export const build = '20261224.1';
 type Host = ReturnType<typeof openHost>;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 function turnKey(root: string, create = false) {

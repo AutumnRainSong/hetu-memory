@@ -5,26 +5,19 @@ using System.Drawing;
 using System.Diagnostics;
 using System.Windows.Forms;
 using System.Threading;
-using System.Text.RegularExpressions;
+using System.Windows.Threading;
+[assembly:System.Reflection.AssemblyVersion("1.1.2.0")]
+[assembly:System.Reflection.AssemblyProduct("河图记忆")]
 class HeTu {
  static readonly string root=AppDomain.CurrentDomain.BaseDirectory;
  static Process node;
- static string current;
- static bool stopping;
- static void Open(){
-   if(current!=null)try{Process.Start(new ProcessStartInfo(current){UseShellExecute=true});}catch{MessageBox.Show("未能启动默认浏览器。请检查 Windows 默认应用。");}
- }
  static Process Run(bool offer){
    var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--experimental-transform-types \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
    start.WorkingDirectory=offer?Environment.CurrentDirectory:root;
    start.CreateNoWindow=true;start.UseShellExecute=false;
    start.RedirectStandardInput=true;start.RedirectStandardOutput=true;
+   if(!offer) start.EnvironmentVariables["HETU_NATIVE_UI"]="1";
    return Process.Start(start);
- }
- static void Stop(){
-   stopping=true;
-   if(node!=null&&!node.HasExited){node.StandardInput.Close();node.WaitForExit(4000);}
-   Application.ExitThread();
  }
  static int Pick(string kind){
    using(var owner=new Form{TopMost=true,ShowInTaskbar=false,Opacity=0}){
@@ -48,33 +41,53 @@ class HeTu {
    Application.EnableVisualStyles();
    if(args.Length==2&&args[0]=="--pick")return Pick(args[1]);
    if(args.Length==1&&args[0]=="--offer"){using(var p=Run(true)){p.WaitForExit();return p.ExitCode;}}
-   if(args.Length==1&&args[0]=="--smoke"){
-     node=Run(false);var line=node.StandardOutput.ReadLine();Stop();return line!=null&&line.StartsWith("http://127.0.0.1:")?0:1;
-   }
+   bool test=args.Length==1&&args[0]=="--smoke";
    bool first;
    using(var activate=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\HeTuMemory112.Open",out first)){
-    if(!first){activate.Set();return 0;}
+    if(!first&&!test){activate.Set();return 0;}
+    var app=new System.Windows.Application();
+    app.ShutdownMode=System.Windows.ShutdownMode.OnExplicitShutdown;
     using(var tray=new NotifyIcon())
-    using(var menu=new ContextMenuStrip())
-    using(var timer=new System.Windows.Forms.Timer{Interval=350}){
+    using(var menu=new ContextMenuStrip()){
+     var window=new Workspace();
+     bool quitting=false;
+     Action reveal=()=>{window.Show();if(window.WindowState==System.Windows.WindowState.Minimized)window.WindowState=System.Windows.WindowState.Normal;window.Activate();};
+     Action<int> exit=code=>{quitting=true;tray.Visible=false;app.Shutdown(code);};
      tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-     tray.Text="河图记忆 · 正在启动";tray.Visible=true;
-     menu.Items.Add("打开河图工作台",null,(s,e)=>Open());
-     menu.Items.Add("退出工作台",null,(s,e)=>Stop());
-     tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>Open();
-     node=Run(false);string next=null;object gate=new object();
-     node.OutputDataReceived+=(s,e)=>{if(e.Data!=null&&Regex.IsMatch(e.Data,@"^http://127\.0\.0\.1:\d+/#[a-f0-9]{64}$"))lock(gate)next=e.Data;};
-     node.BeginOutputReadLine();
+     tray.Text="河图记忆 · 双击打开";
+     tray.Visible=!test;
+     menu.Items.Add("打开河图记忆",null,(s,e)=>reveal());
+     menu.Items.Add("退出河图",null,(s,e)=>exit(0));
+     tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>reveal();
+     var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(450)};
+     window.Closing+=(s,e)=>{if(!quitting&&!test){e.Cancel=true;window.Hide();if(!window.Hinted){window.Hinted=true;tray.ShowBalloonTip(4000,"河图仍在运行","双击托盘图标重新打开，右键可退出。",ToolTipIcon.Info);}}};
+     node=Run(false);
      timer.Tick+=(s,e)=>{
-       if(node.HasExited){if(!stopping)MessageBox.Show(current==null?"启动失败。请检查安装包是否完整、数据目录是否可写以及 .hetu 下的日志。":"工作台已关闭或授权到期，请重新启动河图。","河图记忆");Application.ExitThread();return;}
-       bool open=activate.WaitOne(0);
-       lock(gate){if(next!=null){open=open||current==null;current=next;next=null;tray.Text="河图记忆 · 本机服务运行中";}}
-       if(open)Open();
+       if(quitting)return;
+       if(node.HasExited){timer.Stop();if(!test)MessageBox.Show("本机服务已关闭或授权已到期。请重新打开河图。","河图记忆");exit(2);return;}
+       if(activate.WaitOne(0))reveal();
      };
-     timer.Start();Application.Run();tray.Visible=false;
+     window.Loaded+=async(s,e)=>{
+      if(window.Started)return;
+      window.Started=true;
+      try{
+       var address=await node.StandardOutput.ReadLineAsync();
+       if(address==null)throw new Exception("本机服务启动失败，请检查目录权限。");
+       // Drain subsequent project activation notices without ever writing credentials to logs.
+       var drain=node.StandardOutput.ReadToEndAsync();
+       await window.Start(address,test);
+       if(test)exit(0);else timer.Start();
+       GC.KeepAlive(drain);
+      }catch(Exception err){
+       if(test)File.WriteAllText("native-failure.txt",err.GetType().Name+" "+err.Message+"\n"+err.StackTrace);
+       else MessageBox.Show("工作台启动失败，请检查程序是否完整及本机数据目录权限。\n"+err.Message,"河图记忆");
+       exit(3);
+      }
+     };
+     try{return app.Run(window);}
+     finally{timer.Stop();tray.Visible=false;if(!node.HasExited){node.StandardInput.Close();node.WaitForExit(5000);}node.Dispose();}
     }
    }
-   return 0;
   }catch(Exception e){if(args.Length==0)MessageBox.Show("启动失败，请完整解压后重试。\n"+e.Message,"河图记忆");return 1;}
  }
 }

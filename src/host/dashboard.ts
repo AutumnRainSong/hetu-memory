@@ -77,7 +77,12 @@ async function preview(
   )
     throw Error('STALE');
   if (n.content_state !== 'FULL')
-    return { text: n.stub_summary ?? '', state: n.content_state, agent: n.provenance.agent_id };
+    return {
+      text: n.stub_summary ?? '',
+      state: n.content_state,
+      at: n.ingested_at,
+      agent: n.provenance.agent_id,
+    };
   if (n.content_ref !== mainPath(owner, project, n.content_hash)) throw Error('STALE');
   const gen = sp.raw
     .prepare(
@@ -91,6 +96,7 @@ async function preview(
   if (!bytes)
     return {
       text: '原文丢失或校验失败，请从备份恢复。',
+      at: n.ingested_at,
       agent: n.provenance.agent_id,
       state: n.content_state,
       damaged: true,
@@ -100,6 +106,7 @@ async function preview(
   return {
     text: text.slice(0, limit),
     state: n.content_state,
+    at: n.ingested_at,
     agent: n.provenance.agent_id,
   };
 }
@@ -253,6 +260,7 @@ const server = createServer(async (req, res) => {
   };
   if (req.headers.host !== endpoint) return deny(403);
   if (req.url === '/' && req.method === 'GET') {
+    if (process.env.HETU_NATIVE_UI === '1') return deny(404);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(view.replaceAll('__NONCE__', nonce));
     return;

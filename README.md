@@ -5,45 +5,44 @@
 <p align="center">
   <a href="#快速开始">快速开始</a>　·　
   <a href="docs/CONTINUITY.md">接续与复核</a>　·　
-  <a href="docs/SETUP.md">控制中心</a>　·　
+  <a href="docs/HeTu-Guide.pdf">操作说明书</a>　·　
   <a href="docs/ADVANCED.md">任务交接</a>　·　
   <a href="docs/ARCHITECTURE.md">架构与技术栈</a>
 </p>
 
 开发 Agent 改好了订单导出，复核 Agent 要接着查两笔退款。打开河图，你能看到当初为什么保留旧字段、谁做到了哪一步，还有什么需要验收。换人时，把任务卡改派给下一个 Agent，它接手后就能读到原始目标和最近的进度。
 
-[![河图工作台，当前目录、在线连接和最近项目记忆](docs/images/overview.png)](docs/SETUP.md#控制中心)
+[![Windows 工作台，当前目录、在线连接和最近项目记忆](docs/images/windows.jpg)](docs/HeTu-Guide.pdf)
 
-河图在本机运行。只用浏览器也能记录决定、检索和建任务，无需账号或模型密钥。接入多个 Agent 时，使用支持 **MCP stdio** 的客户端。支持项目事件的客户端还可以自动接续。
-
-**v1.1.2 · 构建 20261222.2**　支持任务依赖复核、接入模式、本机原文回查与多进程共享语义推理。旧项目首次打开前请完整备份。自动快照只包含数据库。[查看升级与恢复](docs/CONTINUITY.md#升级与恢复)
+**v1.1.2 · 构建 20261224.1**　Windows 在独立桌面窗口运行。记笔记、查找决定和建任务都可以离线完成，无需账号或模型密钥。多个助手可通过 MCP stdio 分别接入。支持项目事件的客户端还可以自动接续。
 
 ## 快速开始
 
-下载对应的安装包，**完整解压**到固定位置。安装包自带 Node.js 和离线中文语义模型。已有旧版项目请先看[升级步骤](docs/SETUP.md#升级河图)。
+第一次使用请下载 **[Windows 安装版](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Setup-x64.exe)** 和 [25 页操作说明书](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Guide.pdf)。说明书也能在桌面窗口右上角离线打开。旧版用户请先退出程序、暂停助手写入，备份原项目库、工作文件与外部私有库。[查看升级与恢复](docs/CONTINUITY.md#升级与恢复)
 
-| 系统 | 下载安装包 | 启动 |
+| 系统 | 下载 | 启动 |
 | --- | --- | --- |
-| Windows x64 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-windows-x64.zip) | 双击 `HeTu.exe`，也可使用 `Start.cmd` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 在 HeTu 文件夹里执行 `sh start.sh` |
+| Windows x64 安装版 | [HeTu-Setup-x64.exe](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Setup-x64.exe) | 安装到当前用户，从开始菜单打开 |
+| Windows x64 免安装版 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-windows-x64.zip) | 完整解压后双击 `HeTu.exe` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 解压，在 HeTu 文件夹执行 `sh start.sh`，使用本机浏览器，保留终端 |
 
-[v1.1.2 发布说明与校验值](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2)　·　[从源码启动](#从源码启动)
+运行包自带 Node.js 和离线中文语义模型。Windows 程序未签名，请核对[发布说明及校验值](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2)。开发者请查看[从源码启动](#从源码启动)，或使用与运行包同一提交的 [HeTu-source.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-source.zip)。
 
-1. Windows 启动后自动打开工作台。关闭浏览器后双击系统托盘里的河图图标即可返回。Linux 按回车后在浏览器打开终端显示的完整地址，保留终端。请勿转发本机授权链接。
-2. 点击 **打开项目文件夹**，选择日常工作的目录。已有旧版记忆时先看[如何找回](docs/SETUP.md#升级河图)，避免另建空库。
-3. 在 **记忆中心** 写下「订单导出保留 total，新增 amount。下一步核对跨月退款。」点 **保存到项目**。换会话后请 Agent 调用 `sync_context` 核对这条要求。需要交接时才点 **以此创建任务**。
+1. 打开河图，点 **打开项目文件夹**，选择日常工作的目录。已有旧版记忆请点 **找回旧版项目**。
+2. 在 **工作台** 核对目录，点 **写一条记忆**，输入「订单导出保留 total，新增 amount。下一步核对跨月退款。」点 **确认**，在记忆中心找到刚写的内容。项目记忆库的实际位置可在 **项目管理** 查看。
+3. 关闭 Windows 窗口会收起到托盘。双击托盘图标返回，右键选择 **退出河图** 可关闭本机服务。
 
 ## 连接多个 Agent
 
-进入 **Agent 管理**，为每个 Agent 分别点一次 **生成接入配置**。把配置添加到对应客户端的 MCP 设置中，重启后点击 **复制验证指令**，交给 Agent 执行。在线状态和实际读取时间可以分别核对。[从 Agent 工作区发起接入](docs/SETUP.md#添加-agent)。
+在 **Agent 管理** 为每个助手分别点 **添加 Agent**，备注可留空。确认后，把剪贴板里的配置放到对应客户端的 MCP 设置里。保留已有服务，保存并重启客户端。配置包含授权，请勿发给模型。
 
-[![为两个 Agent 分别建立连接](docs/images/agents.png)](docs/SETUP.md#添加-agent)
+回到河图，点 **检查连接**。显示在线后点 **复制验证指令**，把这条指令发到助手对话里，再问「订单导出要保留哪个字段？」核对最近读取时间和回答。只执行 `--offer` 会发送目录，还需要确认项目并配置连接。详见[操作说明书第 8 至 10 页](docs/HeTu-Guide.pdf)。
 
-在任务卡上展开 **分配或取消**，选中开发 Agent。接着在它的对话框中输入下面这句话。
+在 **任务看板** 选择要分配的卡片，点对应助手的分配按钮。接着在它的对话框中输入下面这句话。
 
 > 用河图查询分给我的任务，接手订单导出，先复述要求。做完后保存进度，写清改了哪些文件、还差什么。
 
-准备交班时，先保存代码。展开 **改派、接手与提交**，把卡片改派给复核 Agent，请它接手并继续。最后由你检查实际文件并验收。河图交接任务记录，代码仍由工作目录或 Git 管理。
+准备交班时，先保存代码。把卡片改派给复核助手，请它接手并继续。最后由你检查实际文件并验收。河图交接任务记录，代码仍由工作目录或 Git 管理。
 
 在 **记忆与性能** 拖动滑杆。日常用默认的 **50 均衡**，只想按需查资料就调到 **0**，换人接手时可临时调到 **100**。已有的任务目标和进度不受影响。
 
@@ -55,7 +54,7 @@
 
 让后端登记自己提供的接口，让复核者在接手任务后登记所依赖的接口。两人都写 `GET /orders`，河图就能把他们联系起来。候选方案由你选择。已经采纳的接口约定再次变化时，复核者可以照常保存进度，正式提交前要读完新决定并确认影响。
 
-[![项目成员同时修改订单接口，工作台展示两份待确认方案](docs/images/collaboration.png)](docs/CONTINUITY.md#两人同时改订单)
+Windows 按钮位置参见[操作说明书](docs/HeTu-Guide.pdf)。下表的补充资料包含 Linux 和源码工作台示例。
 
 | 你想做什么 | 操作指南 |
 | --- | --- |
@@ -71,7 +70,7 @@
 
 ```mermaid
 flowchart TB
-  T["Windows 托盘启动器"] --> U["本机工作台"]
+  T["Windows 原生桌面"] --> U["本机工作台"]
   U --> W["记忆中心与任务看板"]
   U --> C["项目与 Agent 管理"]
   C -->|仅供本人| B["个人加密备份"]

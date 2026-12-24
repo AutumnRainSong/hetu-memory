@@ -77,6 +77,7 @@ jobs:
           for image in overview agents board export import budget collaboration; do test -s "docs/images/$image.png"; done
           runtime/node -e "require('node:assert/strict').equal(require('./package.json').version, '1.1.2')"
           test -s docs/CONTINUITY.md
+          cmp HeTu-Guide.pdf ../docs/HeTu-Guide.pdf
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
           runtime/node --experimental-transform-types --input-type=module <<'NODE'
@@ -121,11 +122,46 @@ jobs:
             assert.ok(ready);
           } finally {app.kill()}
           NODE
-      - if: runner.os == 'Windows'
+      - name: Verify native windows and per-user installer
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          $app = Start-Process -FilePath .\HeTu\HeTu.exe -ArgumentList '--smoke' -PassThru
-          if (-not $app.WaitForExit(45000) -or $app.ExitCode -ne 0) { throw 'Desktop start failed' }
+          $ErrorActionPreference='Stop'
+          $compiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --no-progress --yes --version 6.4.3
+            if ($LASTEXITCODE -ne 0) { throw "Installer compiler missing" }
+          }
+          & $compiler /Qp scripts\HeTu.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          function Invoke-Checked([string]$File,[string]$Options) {
+            $p=Start-Process -FilePath $File -ArgumentList $Options -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              if (Test-Path native-failure.txt) {Get-Content native-failure.txt}
+              throw "Failed $File ($($p.ExitCode))"
+            }
+          }
+          $dest=Join-Path $env:RUNNER_TEMP 'HeTu installed'
+          $argsInstall='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$dest+'"'
+          Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
+          Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
+          $env:USERPROFILE=Join-Path $env:RUNNER_TEMP 'test-user'
+          $env:HOME=$env:USERPROFILE
+          New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
+          if ((Get-FileHash "$dest\HeTu-Guide.pdf").Hash -ne (Get-FileHash 'docs\HeTu-Guide.pdf').Hash) { throw 'Installed guide mismatch' }
+          Invoke-Checked "$dest\HeTu.exe" '--smoke'
+          Invoke-Checked "$dest\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          if ((Test-Path "$dest\HeTu.exe") -or !(Test-Path "$env:USERPROFILE\.hetu\projects\my-project\memory.sqlite")) {throw 'Uninstall check failed'}
+          $env:HETU_SHOTS=Join-Path $env:RUNNER_TEMP 'native-screens'
+          Invoke-Checked '.\HeTu\HeTu.exe' '--smoke'
           Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-screens
+          path: ${{ runner.temp }}/native-screens/*.png
+          if-no-files-found: error
+          retention-days: 3
       - if: runner.os == 'Linux'
         run: tar -czf HeTu-linux-x64.tar.gz HeTu
       - uses: actions/upload-artifact@v4
@@ -159,40 +195,29 @@ jobs:
           gh release view v1.1.2 --json name,body > "$RUNNER_TEMP/previous.json"
           git archive --format=zip --prefix=hetu-memory/ -o HeTu-source.zip "$GITHUB_SHA"
           unzip -tq HeTu-source.zip
-          sha256sum HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
+          cp docs/HeTu-Guide.pdf .
+          sha256sum HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
           cat > release-notes.md <<EOF
-          ## 河图记忆 v1.1.2 · 桌面工作台与多 Agent 记忆
+          ## 河图记忆 v1.1.2 · Windows 原生桌面版
 
-          **构建 20261222.2** · 数据库 021 · 项目包 019
+          构建 **20261224.1**　·　本地库 021　·　交换格式 019
 
-          在 **记忆与性能** 调整每次带入的项目记忆。默认 50 均衡，0 只按需查，100 适合接手时补齐背景。旧项目首次打开会检查并升级数据库。安装包自带运行环境、离线 BGE 中文模型和图文指南。
+          **第一次使用 Windows，选 [安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Setup-x64.exe)**。安装后从开始菜单打开河图。右上角「说明书」可以离线查看 [25 页图文指南](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Guide.pdf)。
 
-          | 系统 | 下载并完整解压 | 启动 |
-          | --- | --- | --- |
-          | Windows x64 | [HeTu-windows-x64.zip](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-windows-x64.zip) | 双击 HeTu.exe |
-          | Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 在 HeTu 目录运行 sh start.sh |
+          | 其他下载 | 操作 |
+          | --- | --- |
+          | [Windows x64 免安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-windows-x64.zip) | 完整解压后双击 HeTu.exe |
+          | [Linux x64 运行包](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 解压后在 HeTu 目录执行 sh start.sh，使用本机浏览器 |
+          | [本次构建源码](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-source.zip) | 开发者使用，来自[此次提交](https://github.com/$GH_REPO/commit/$GITHUB_SHA)。底部自动生成的 Source code 仍对应首次发布标签 |
 
-          Windows 自动打开工作台，关闭网页后通过系统托盘返回。选择业务文件夹，已有记忆请先到「项目管理」找回原库。进入 **Agent 管理**，为支持 MCP stdio 的 Agent 分别生成配置。访问链接含本机授权，请勿转发。
+          ![Windows 工作台](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/windows.jpg)
 
-          ![河图工作台](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/overview.png)
+          - Windows 独立窗口支持系统文件选择、托盘、半透明导航和过渡动画，内置本机运行环境与离线中文模型。
+          - 选择项目文件夹后可直接记一条约定。项目管理会分别列出工作目录和实际记忆位置。已有项目请先找回原库。
+          - 助手执行 --offer 只提交目录。到「Agent 管理」添加助手，把配置粘到客户端 MCP 设置，重启客户端，再检查连接并复制验证指令。最近读取时间可以验证助手是否实际读过记忆。
+          - 在工作动态核对协作进度，在任务看板交接成果。在项目管理中可备份、恢复或移交项目。详见[接续与复核指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/CONTINUITY.md)。
 
-          ### 这次改了什么
-
-          - 新增 Windows 原生文件选择、工作区请求、自动建库、接入引导和可筛选的诊断日志。
-          - 个人记忆备份支持独立恢复，最多 64 MiB。业务代码和外部私有笔记另行备份。新留存原文加密，旧明文保持原样。
-          - 连接多个 Agent 后，可按项目、任务和身份同步当前决定、工作进度和上游变化。收到提醒后按需获取内容。
-          - 已登记关键依赖的任务在提交、验收时检查决定版本。变更后可以保存草稿，先读取新决定并确认影响再提交。
-          - 在控制中心查看连接的实际读写、恢复记录与待确认方案。可按需开启本地原文留存，通用 MCP 仍需要宿主调用。
-          - 升级 019 或 020 前检查空间和数据库，保留本地数据库快照。数据库写入保护会阻止旧版直接修改新库。
-          - 延续 0 到 100 的召回调节、提示词复用及可选 Int8 预筛选。
-
-          [查看接续、复核与升级指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/CONTINUITY.md) · [查看性能对比及复现步骤](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ARCHITECTURE.md#检索与多-agent-性能)。合成项目的测试结果仅用于比较相同环境下的两个版本。
-
-          **从旧版升级**　先断开旧连接、退出程序并备份数据目录，再解压到新程序目录，重新连接 Agent。不要覆盖数据目录。
-
-          [图文指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/SETUP.md) · [本次构建源码 HeTu-source.zip](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-source.zip) · [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)
-
-          本次更新保留原版号。安装包与 HeTu-source.zip 来自 [同一次提交](https://github.com/$GH_REPO/commit/$GITHUB_SHA)。GitHub 自动生成的 Source code 仍指向首次发布的标签。
+          **升级前** 请退出旧程序，停止助手写入，完整备份项目库、工作文件及外部私有库。旧目录发生变化时请重新配置助手。本次 Windows 程序未签名，请核对来源和 [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)。
           EOF
           backup="$RUNNER_TEMP/previous"
           mkdir -p "$backup"
@@ -202,15 +227,15 @@ jobs:
           restore() {
             trap - ERR
             gh release upload v1.1.2 "$backup"/HeTu-* "$backup"/SHA256SUMS --clobber
-            if [ ! -f "$backup/HeTu-source.zip" ]; then
-              gh release delete-asset v1.1.2 HeTu-source.zip --yes || true
-            fi
+            for file in HeTu-source.zip HeTu-Guide.pdf HeTu-Setup-x64.exe; do
+              if [ ! -f "$backup/$file" ]; then gh release delete-asset v1.1.2 "$file" --yes || true; fi
+            done
             gh release edit v1.1.2 --title "$(jq -r .name "$RUNNER_TEMP/previous.json")" --notes-file "$RUNNER_TEMP/previous.md"
             exit 1
           }
           trap restore ERR
-          gh release upload v1.1.2 HeTu-windows-x64.zip HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
-          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · 桌面工作台与多 Agent 记忆（20261222.2）" --notes-file release-notes.md
+          gh release upload v1.1.2 HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
+          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · Windows 原生桌面版（20261224.1）" --notes-file release-notes.md
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
           mkdir -p verified
           gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
@@ -219,3 +244,16 @@ jobs:
           trap - ERR
           cat SHA256SUMS
           gh release view v1.1.2 --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'
+      - name: Archive superseded downloads after verifying the new release
+        if: github.repository == 'AutumnRainSong/hetu-memory' && contains(github.event.head_commit.message, '20261224.1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .id)" = 489261349
+          for pair in 487377173:v1.1.1 484195604:v1.1.0 482586143:v1.0.1 481511248:v1.0.0; do
+            path="repos/$GH_REPO/releases/${pair%:*}"
+            test "$(gh api "$path" --jq .tag_name)" = "${pair#*:}"
+            gh api --method PATCH "$path" -F draft=true | jq -e '.draft == true'
+          done

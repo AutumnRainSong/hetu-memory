@@ -7,14 +7,23 @@ import { openLocalProject, writeJson } from './local-project.ts';
 import { activeConnection, connectionFile } from './guard.ts';
 import type { Db } from '../storage/blob-lifecycle.ts';
 export const aliasPattern = /^[a-z][a-z0-9-]{0,31}$/;
-export function enrollMcp(root: string, alias: string) {
+const labelPattern = /^[\p{L}\p{N} ._-]{1,24}$/u;
+export function enrollMcp(root: string, alias: string, label = '') {
+  if (label && !labelPattern.test(label)) throw Error('INVALID_LABEL');
   if (!aliasPattern.test(alias)) throw Error('INVALID_ALIAS');
   const file = join(root, 'binding-mcp-' + alias + '.json');
   if (activeConnection(file)) throw Error('ALREADY_CONNECTED');
   const { settings } = openLocalProject(root, undefined, 'mcp', true, alias);
   const id = randomUUID();
   const agent = settings.agent + '-mcp-' + alias;
-  const config = {
+  const config = clientConfig(root, agent, alias, id);
+  writeJson(join(root, agent + '.mcp.json'), config);
+  writeJson(file, { id, alias, client: 'mcp', ...(label ? { label } : {}) });
+  return config;
+}
+// Reconstruct only from an existing binding. Never read or execute a client-supplied command.
+function clientConfig(root: string, agent: string, alias: string, id: string) {
+  return {
     mcpServers: {
       [agent]: {
         command: process.execPath,
@@ -28,9 +37,19 @@ export function enrollMcp(root: string, alias: string) {
       },
     },
   };
-  writeJson(join(root, agent + '.mcp.json'), config);
-  writeJson(file, { id, alias, client: 'mcp' });
-  return config;
+}
+export function resumeMcp(root: string, base: string, agent: string) {
+  const alias = agent.slice((base + '-mcp-').length);
+  if (!aliasPattern.test(alias) || base + '-mcp-' + alias !== agent) throw Error('NOT_CONNECTED');
+  const link = readSignal(join(root, 'binding-mcp-' + alias + '.json'));
+  if (
+    link?.client !== 'mcp' ||
+    link.alias !== alias ||
+    typeof link.id !== 'string' ||
+    !/^[a-f0-9-]{36}$/.test(link.id)
+  )
+    throw Error('NOT_CONNECTED');
+  return clientConfig(root, agent, alias, link.id);
 }
 export function connectionSnapshot(root: string) {
   const names = readdirSync(root);
@@ -77,7 +96,20 @@ export function bindings(root: string, base: string, snapshot = connectionSnapsh
         : recent
           ? '近期有事件'
           : '在线状态未知';
-    return [{ name, agent, client, folder, status, at, event: pulse?.event ?? '' }];
+    const label =
+      client === 'mcp' && typeof v.label === 'string' && labelPattern.test(v.label) ? v.label : '';
+    return [
+      {
+        name,
+        agent,
+        client,
+        folder,
+        status,
+        at,
+        event: pulse?.event ?? '',
+        ...(label ? { label } : {}),
+      },
+    ];
   });
 }
 export function retire(

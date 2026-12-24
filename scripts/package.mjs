@@ -6,6 +6,7 @@ const bge = 'models/bge';
 const win = process.platform === 'win32';
 const out = 'HeTu';
 mkdirSync(out);
+copyFileSync('docs/HeTu-Guide.pdf', join(out, 'HeTu-Guide.pdf'));
 mkdirSync(join(out, 'runtime'));
 const files = JSON.parse(readFileSync(join(bge, 'assets.json'), 'utf8'));
 for (const name of [
@@ -38,9 +39,18 @@ if (win) {
       '/codepage:65001',
       '/reference:System.Windows.Forms.dll',
       '/reference:System.Drawing.dll',
+      '/reference:System.Web.Extensions.dll',
+      '/reference:System.Xaml.dll',
+      ...['WindowsBase', 'PresentationCore', 'PresentationFramework'].map(
+        (name) => '/reference:' + join(dirname(compiler), 'WPF', name + '.dll'),
+      ),
+      '/platform:x64',
+      '/win32manifest:' + join('scripts', 'HeTu.manifest'),
       '/win32icon:' + join('scripts', 'hetu.ico'),
       '/out:' + join(out, 'HeTu.exe'),
       join('scripts', 'HeTu.cs'),
+      join('scripts', 'Glass.cs'),
+      join('scripts', 'Workspace.cs'),
     ],
     { stdio: 'inherit' },
   );
@@ -74,6 +84,12 @@ for (const entry of [
   win ? 'Start.cmd' : 'start.sh',
 ]) {
   cpSync(entry, join(out, entry), { recursive: true });
+}
+for (const entry of ['README.md', 'docs/SETUP.md']) {
+  const path = join(out, entry);
+  const from = entry === 'README.md' ? 'docs/HeTu-Guide.pdf' : '(HeTu-Guide.pdf)';
+  const to = entry === 'README.md' ? 'HeTu-Guide.pdf' : '(../HeTu-Guide.pdf)';
+  writeFileSync(path, readFileSync(path, 'utf8').replaceAll(from, to));
 }
 execFileSync(
   process.execPath,
