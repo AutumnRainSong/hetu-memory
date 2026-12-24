@@ -121,11 +121,45 @@ jobs:
             assert.ok(ready);
           } finally {app.kill()}
           NODE
-      - if: runner.os == 'Windows'
+      - name: Verify native windows and per-user installer
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          $app = Start-Process -FilePath .\HeTu\HeTu.exe -ArgumentList '--smoke' -PassThru
-          if (-not $app.WaitForExit(45000) -or $app.ExitCode -ne 0) { throw 'Desktop start failed' }
+          $ErrorActionPreference='Stop'
+          $compiler=Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (!(Test-Path $compiler)) {
+            choco install innosetup --no-progress --yes --version 6.4.3
+            if ($LASTEXITCODE -ne 0) { throw "Installer compiler missing" }
+          }
+          & $compiler /Qp scripts\HeTu.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed" }
+          function Invoke-Checked([string]$File,[string]$Options) {
+            $p=Start-Process -FilePath $File -ArgumentList $Options -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+              if (Test-Path native-failure.txt) {Get-Content native-failure.txt}
+              throw "Failed $File ($($p.ExitCode))"
+            }
+          }
+          $dest=Join-Path $env:RUNNER_TEMP 'HeTu installed'
+          $argsInstall='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$dest+'"'
+          Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
+          Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
+          $env:USERPROFILE=Join-Path $env:RUNNER_TEMP 'test-user'
+          $env:HOME=$env:USERPROFILE
+          New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
+          Invoke-Checked "$dest\HeTu.exe" '--smoke'
+          Invoke-Checked "$dest\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          if ((Test-Path "$dest\HeTu.exe") -or !(Test-Path "$env:USERPROFILE\.hetu\projects\my-project\memory.sqlite")) {throw 'Uninstall check failed'}
+          $env:HETU_SHOTS=Join-Path $env:RUNNER_TEMP 'native-screens'
+          Invoke-Checked '.\HeTu\HeTu.exe' '--smoke'
           Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-screens
+          path: ${{ runner.temp }}/native-screens/*.png
+          if-no-files-found: error
+          retention-days: 3
       - if: runner.os == 'Linux'
         run: tar -czf HeTu-linux-x64.tar.gz HeTu
       - uses: actions/upload-artifact@v4

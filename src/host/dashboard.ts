@@ -260,6 +260,7 @@ const server = createServer(async (req, res) => {
   };
   if (req.headers.host !== endpoint) return deny(403);
   if (req.url === '/' && req.method === 'GET') {
+    if (process.env.HETU_NATIVE_UI === '1') return deny(404);
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.end(view.replaceAll('__NONCE__', nonce));
     return;

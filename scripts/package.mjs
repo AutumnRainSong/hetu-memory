@@ -38,9 +38,18 @@ if (win) {
       '/codepage:65001',
       '/reference:System.Windows.Forms.dll',
       '/reference:System.Drawing.dll',
+      '/reference:System.Web.Extensions.dll',
+      '/reference:System.Xaml.dll',
+      ...['WindowsBase', 'PresentationCore', 'PresentationFramework'].map(
+        (name) => '/reference:' + join(dirname(compiler), 'WPF', name + '.dll'),
+      ),
+      '/platform:x64',
+      '/win32manifest:' + join('scripts', 'HeTu.manifest'),
       '/win32icon:' + join('scripts', 'hetu.ico'),
       '/out:' + join(out, 'HeTu.exe'),
       join('scripts', 'HeTu.cs'),
+      join('scripts', 'Glass.cs'),
+      join('scripts', 'Workspace.cs'),
     ],
     { stdio: 'inherit' },
   );
