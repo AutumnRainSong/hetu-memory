@@ -14,7 +14,14 @@ export function enrollMcp(root: string, alias: string) {
   const { settings } = openLocalProject(root, undefined, 'mcp', true, alias);
   const id = randomUUID();
   const agent = settings.agent + '-mcp-' + alias;
-  const config = {
+  const config = clientConfig(root, agent, alias, id);
+  writeJson(join(root, agent + '.mcp.json'), config);
+  writeJson(file, { id, alias, client: 'mcp' });
+  return config;
+}
+// Reconstruct only from an existing binding. Never read or execute a client-supplied command.
+function clientConfig(root: string, agent: string, alias: string, id: string) {
+  return {
     mcpServers: {
       [agent]: {
         command: process.execPath,
@@ -28,9 +35,19 @@ export function enrollMcp(root: string, alias: string) {
       },
     },
   };
-  writeJson(join(root, agent + '.mcp.json'), config);
-  writeJson(file, { id, alias, client: 'mcp' });
-  return config;
+}
+export function resumeMcp(root: string, base: string, agent: string) {
+  const alias = agent.slice((base + '-mcp-').length);
+  if (!aliasPattern.test(alias) || base + '-mcp-' + alias !== agent) throw Error('NOT_CONNECTED');
+  const link = readSignal(join(root, 'binding-mcp-' + alias + '.json'));
+  if (
+    link?.client !== 'mcp' ||
+    link.alias !== alias ||
+    typeof link.id !== 'string' ||
+    !/^[a-f0-9-]{36}$/.test(link.id)
+  )
+    throw Error('NOT_CONNECTED');
+  return clientConfig(root, agent, alias, link.id);
 }
 export function connectionSnapshot(root: string) {
   const names = readdirSync(root);

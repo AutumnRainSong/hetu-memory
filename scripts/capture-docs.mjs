@@ -185,6 +185,22 @@ try {
   await page.locator('#links .badge').filter({ hasText: 'MCP 通道在线' }).nth(1).waitFor();
   await page.locator('#enroll').waitFor();
   await shot('agents', '#connections');
+  await page.locator('#links button').filter({ hasText: '验证读取' }).first().click();
+  await page.locator('#copyInstruction').waitFor();
+  await click('#hideConfig');
+  assert.equal(await page.locator('#configResult').textContent(), '');
+  await click('#project');
+  await page.fill('#filterProjects', 'shop-src');
+  await page.locator('#matches button').first().click();
+  await click('#memory');
+  await click('#compose');
+  await page.fill('#note', '未保存的草稿');
+  await click('#cancelNote');
+  await click('#compose');
+  assert.equal(await page.inputValue('#note'), '未保存的草稿');
+  await page.fill('#note', '');
+  await click('#cancelNote');
+  await shot('memory', '#library');
   const firstRecall = await reviewer.call('recall', { query: '订单', remainingTokens: 512 });
   const prefixRevisionIds = JSON.parse(firstRecall.content[0].text)
     .filter((x) => !x.truncated)
@@ -232,6 +248,9 @@ try {
   );
   await writer.call('submit_task', { taskId: inProgress.id });
   await tab('exchange');
+  await page.locator('#recent').filter({ hasText: '项目记忆库' }).waitFor();
+  await shot('projects', '#exchange');
+  await click('[data-part="exportCard"]');
   await page.fill('#sourceDir', code);
   await page.selectOption('#kind', 'copy');
   await click('#review');
@@ -251,6 +270,7 @@ try {
     copyFileSync(join(root, 'exports', id, f), join(inbox, f));
   const keyPath = join(work, 'shop.key');
   copyFileSync(join(root, 'transfer-keys', id + '.key'), keyPath);
+  await click('[data-part="importCard"]');
   await page.fill('#receipt', join(inbox, 'receipt.json'));
   await page.fill('#keyPath', keyPath);
   await page.locator('#importCard summary').click();

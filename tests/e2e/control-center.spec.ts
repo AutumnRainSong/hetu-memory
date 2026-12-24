@@ -521,7 +521,9 @@ it.runIf(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true')(
         'collaboration.png',
         'export.png',
         'import.png',
+        'memory.png',
         'overview.png',
+        'projects.png',
       ]);
       cpSync(output, join(process.env.RUNNER_TEMP!, 'hetu-screens'), { recursive: true });
     } finally {

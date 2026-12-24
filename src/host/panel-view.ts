@@ -60,10 +60,15 @@ export const panelHtml = String.raw`
 <div id="panel" hidden>
 <aside id="pages"><button data-tab="exchange">项目管理</button><button data-tab="connections">Agent 管理</button><button data-tab="collab">工作动态</button><button data-tab="options">记忆与性能</button><button data-tab="diagnosis">运行诊断</button></aside>
 <div><div id="feedback" role="status"></div>
-<div id="overview"><div class="hero">${scenery}<div class="heroBody"><small id="contextName">当前项目</small><h2 id="activeTitle">河图记忆</h2><p id="activePath"></p>
-<button class="primary" id="choose">打开项目文件夹</button><button data-go="connections">连接 Agent</button></div></div>
-<div id="offers"></div><div id="metrics" class="tiles"></div><div class="duo"><article><div class="summaryLine"><h2>项目记忆</h2><button class="push" id="seeMemory">查看全部 →</button></div><div id="latest"></div></article><div><article><div class="summaryLine"><b>任务进度</b><small id="completion"></small></div><div class="progress"><progress id="completionBar" aria-label="已完成任务占比" max="100" value="0"></progress></div><div id="totals"></div></article>
-<article><h2>项目位置</h2><p id="locationInfo"></p><button data-go="exchange">管理项目 →</button></article></div></div></div>
+<div id="overview">
+<div class="desk">${scenery}<div><small id="contextName"></small><h2 id="activeTitle">正在打开项目…</h2><p id="activePath"></p>
+<div class="actions"><button class="primary" id="choose">打开项目文件夹</button><button id="alternate">从 Agent 获取目录</button></div></div></div>
+<div id="intro" hidden><h2>在另一台电脑用过河图？</h2><p>有备份就从备份恢复。记忆还在这台电脑上，可以直接打开原来的记忆库。</p>
+<button id="restoreShortcut">恢复个人备份</button><button id="olderShortcut">找回旧版项目</button></div>
+<div id="everyday"><div id="metrics"></div>
+<div class="duo"><div><div class="summaryLine"><h2>项目记忆</h2><button class="push plain" id="seeMemory">全部记忆 →</button></div><div id="latest"></div></div>
+<div class="sideNotes"><div class="summaryLine"><h2>任务进度</h2><button id="boardShortcut" class="push plain">看板 →</button></div><small id="completion"></small><div class="progress"><progress id="completionBar" aria-label="已完成任务占比" max="100" value="0"></progress></div><div id="totals"></div>
+<h2>存放位置</h2><div id="locationInfo"></div><button data-go="exchange" class="plain">项目与备份 →</button></div></div></div></div>
 <div id="collab" hidden>
 <article><div class="summaryLine"><h2>正在进行的工作</h2><button id="reloadWork">刷新</button></div>
 <p class="sub">查看谁在修改同一文件、哪些工作受到上游变更影响。仅展示 Agent 主动登记的范围，每 3 秒刷新。提示不会锁定文件。</p>
@@ -73,27 +78,35 @@ export const panelHtml = String.raw`
 <article><h2>项目文件变化</h2><p class="sub">授权后每 3 秒检查已登记的源码路径和 Git HEAD。只记录文件状态，不读取源码或推测修改者。停止观察会清除这些记录。</p>
 <p id="watchInfo"></p><button id="watchStart">授权工作目录</button> <button id="watchStop">停止观察</button><div id="changedFiles"></div></article></div>
 <div id="connections" hidden>
-<article><h2>连接到当前项目</h2><p class="sub">每个 Agent 单独生成一份配置。授权前请确认右上角的项目名称。</p><div class="steps"><div><b>01　生成配置</b><p>河图自动创建独立身份。</p></div><div><b>02　添加到客户端</b><p>在本机 MCP 设置中合并配置，保留已有服务，重启客户端。</p></div><div><b>03　确认接入</b><p>让 Agent 调用 sync_context，再核对下方的在线状态和读取时间。</p></div></div>
-<input type="hidden" id="protocol" value="mcp"><button class="primary" id="enroll">生成接入配置</button> <button id="copyInstruction">复制验证指令</button>
-<div id="configBox" hidden><p>仅在本机使用。请勿发送到对话、公开仓库或群聊。</p><button id="copyConfig">复制配置</button> <button id="hideConfig">收起并清除</button><pre id="configResult"></pre></div>
-<details><summary>由 Agent 发起项目接入</summary><p>让能执行本地命令的 Agent 从自己的工作目录发送申请。在首页核对路径，再为这个项目生成配置。申请仅分享路径，10 分钟有效。</p><button id="offerCopy">复制工作区接入指令</button></details></article>
-<h2>连接与活动</h2><p class="sub">本机 MCP 通道每 10 秒续报一次。事件接入只显示最近 90 秒的活动。通道在线不代表模型正在推理。</p>
+<div class="summaryLine"><h2 id="connectTitle">连接到当前项目</h2><button id="enroll" class="primary push">添加 Agent</button></div>
+<p id="connectScope" class="sub"></p>
+<input type="hidden" id="protocol" value="mcp">
+<article id="configBox" hidden><div class="summaryLine"><h2 id="setupTitle">添加到客户端</h2><button id="hideConfig" class="push plain">稍后继续</button></div>
+<p id="setupStep" role="status"></p>
+<div id="installStep"><p>在客户端打开「设置 → MCP」，添加本机服务。支持 JSON 的客户端可合并下方的 mcpServers，保留原有服务。保存后重启客户端。</p>
+<button class="primary" id="copyConfig">复制配置</button><small>仅粘贴到本机设置，勿发到聊天窗口。</small>
+<details id="configDetails"><summary>查看配置与分项填写方法</summary><p>逐项填写时用服务名、command（程序路径）和 args（按顺序逐条添加的参数），传输方式选 stdio。</p><pre id="configResult"></pre></details></div>
+<div id="verifyStep" hidden><p>把验证指令发送到该项目的 Agent 对话。它成功读取记忆后，这里会自动更新。</p><button class="primary" id="copyInstruction">复制验证指令</button></div>
+<button id="retrySetup" class="plain">重新检查</button></article>
+<details id="requestHelp"><summary>从 Agent 获取项目目录</summary><p>将指令发给能在本机执行命令的 Agent。河图只接收路径，请在 10 分钟内确认。确认后还要添加连接，才能读写记忆。</p><button id="offerCopy">复制目录请求指令</button><p id="offerHint" role="status"></p></details>
+<div class="summaryLine"><h2>已添加的 Agent</h2><button id="checkLinks" class="push plain">检查连接</button></div>
 <div id="links"></div><article id="originals" hidden><div class="summaryLine"><h2>本机原始片段</h2><button id="closeOriginals">关闭</button></div><p class="sub">仅显示已授权采集的事件，可能不完整。原文用于追溯，可能包含已纠正的内容。</p><div id="turns"></div></article><details><summary>身份注销与数据清理</summary><p>先移交或结束任务，断开全部连接，再输入标识注销。注销永久停用身份，保留公共贡献。外部私有库和备份需由相应宿主确认清理。</p><div id="retired"></div></details></div>
 <div id="exchange" hidden>
-<article><div class="summaryLine"><h2>本机项目</h2><button id="newProject" class="primary push">打开文件夹</button></div>
-<p class="sub">选择工作目录即可建立或返回项目。河图单独保存记忆，切换项目不改变 Agent 的连接。</p>
+<div class="switches" role="group" aria-label="项目操作"><button data-part="localProjects">本机项目</button><button data-part="backupCard">备份与恢复</button><button data-part="exportCard">导出给他人</button><button data-part="importCard">接收项目</button></div>
+<article id="localProjects"><div class="summaryLine"><h2>本机项目</h2><button id="newProject" class="primary push">打开文件夹</button></div>
+<p class="sub">工作文件留在原处。河图在本机单独保存项目记忆。切换项目不会把已连接的 Agent 转到其他项目。</p>
 <div id="recent"></div>
 <button id="bind">为当前记忆关联工作目录</button>
-<details><summary>找回旧版项目</summary><p>选择原来存放 memory.sqlite 和 project.json 的目录。</p><input id="target" type="text" placeholder="选择旧版记忆目录"><button id="openProject">打开旧记忆库</button></details></article>
-<article><h2>个人记忆备份</h2><p class="sub">仅限本人换机或恢复。包含本项目数据库、附件和留存原文，最多 64 MiB。请先暂停写入，单独备份业务文件和外部私有笔记。给同事使用请选下方的协作副本。</p><button id="personalSave">选择位置并备份</button><button id="personalLoad">从个人备份恢复</button><div id="personalResult"></div></article>
-<article id="exportCard"><h2>导出项目</h2>
+<details id="legacy"><summary>找回旧版项目</summary><p>选择原来存放 memory.sqlite 和 project.json 的目录。</p><input id="target" type="text" placeholder="选择旧版记忆目录"><button id="openProject">打开旧记忆库</button></details></article>
+<article id="backupCard" hidden><h2>个人记忆备份</h2><p class="sub">仅限本人换机或恢复。包含本项目数据库、附件和留存原文，最多 64 MiB。请先暂停写入，单独备份业务文件和外部私有笔记。给同事使用请到「导出给他人」选择协作副本。</p><button id="personalSave">选择位置并备份</button><button id="personalLoad">从个人备份恢复</button><div id="personalResult"></div></article>
+<article id="exportCard" hidden><h2>导出项目</h2>
 <label>业务代码目录<input type="text" id="sourceDir" placeholder="例如 D:\work\shop，不能包含河图数据目录"></label>
 <label>保存到<input type="text" id="outputDir" placeholder="默认保存在本机项目库的 exports 文件夹"></label>
 <select id="kind" aria-label="导出方式"><option value="clean">干净源码 · ZIP</option><option value="copy">协作副本 · 加密包</option><option value="handoff">正式移交 · 原库变只读</option></select>
 <p id="scope"></p><p class="sub">仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
 <button id="review">预览文件</button><div id="manifest"></div>
 <button class="primary" id="publish" disabled>确认导出</button><div id="delivered" role="status"></div></article>
-<article id="importCard"><h2>导入为独立项目</h2><p>只接收可信来源的最新完整包，避免恢复已删除的信息。不会自动合并、覆盖或运行源码。</p>
+<article id="importCard" hidden><h2>导入为独立项目</h2><p>只接收可信来源的最新完整包，避免恢复已删除的信息。不会自动合并、覆盖或运行源码。</p>
 <label>选择协作副本或正式移交的回执（与 project.pm 放在一起）。仅源码 ZIP 请直接解压并打开文件夹。<input type="text" id="receipt" placeholder="receipt.json 的完整路径"></label>
 <label>单独收到的传输密钥文件<input type="text" id="keyPath" placeholder="填写 .key 文件路径，不要填写密钥内容"></label>
 <details><summary>自定义保存位置（默认自动创建）</summary><label>新数据目录<input type="text" id="destination" placeholder="尚不存在的目录，父目录须已存在"></label></details>
@@ -120,7 +133,7 @@ export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -142,6 +155,7 @@ function selectPage(key){
  for(const tab of ['overview','exchange','connections','options','diagnosis','collab'])$(tab).hidden=key!==tab;
  $('feedback').textContent='';
  if(key!=='connections')clearConfig();
+ if(key==='exchange')part('localProjects');
  refreshStatus();
 }
 for(const b of $('pages').children)b.onclick=()=>selectPage(b.dataset.tab);
@@ -155,7 +169,10 @@ function collaborationCards(d){
  lastCollaboration=stamp;
  const live=$('liveWork'),pending=$('pendingWork');
  live.replaceChildren();pending.replaceChildren();
- if(!model.workers.length)add(live,'p','暂无登记。可让助手调用 report_work 填写文件、接口和依赖。');
+ if(!model.workers.length){
+ add(live,'p','暂时没有人登记工作。想知道谁在改哪些文件？把下面的指令发给已连接的 Agent。');
+ add(live,'button','复制工作登记指令').onclick=()=>copy('请通过河图 report_work 如实登记当前正在修改的文件、提供的接口和依赖。没有进行中的工作就告知我，不要虚构进度。');
+ }
  for(const w of model.workers){
  const card=add(live,'article','');
  add(card,'b',friendly(w.agent)+'　');add(card,'small','有效至 '+new Date(w.expires*1000).toLocaleTimeString());
@@ -213,18 +230,26 @@ async function showSources(agent,before){
 let connectionStamp='';function statusCards(d){
  const key=JSON.stringify([d.locked,d.mcp,d.links,d.agents,d.privateHost]);if(key===connectionStamp)return;connectionStamp=key;
  $('links').replaceChildren();$('retired').replaceChildren();
+ if(!d.links.length&&!d.mcp)add($('links'),'p','还没有连接。点击「添加 Agent」，按提示把配置放到客户端设置里。','empty');
  if(d.mcp)add($('links'),'article',d.base+' · 默认 MCP · '+(d.mcp?'通道在线':'未检测到活跃通道'));
  for(const b of d.links){
  const card=add($('links'),'article','');
- add(card,'b',friendly(b.agent)+'　');add(card,'span',b.status,'badge');
- add(card,'p',b.folder||b.client.toUpperCase());
+ add(card,'b',friendly(b.agent)+'　');add(card,'span',b.status,b.status==='MCP 通道在线'?'badge online':'badge');
+ if(b.client==='mcp'){
+ const online=b.status==='MCP 通道在线',read=b.access.last_read;
+ add(card,'p',online?(read?'已读取项目记忆':'已连通，等待第一次读取'):read?'当前离线。重新打开客户端后再检查。':'尚未连通。请检查客户端配置并重启。');
+ if(!d.locked){
+ const resume=add(card,'button',online?'验证读取':read?'查看连接设置':'继续连接','plain');
+ resume.onclick=()=>run('resumeMcp',{agent:b.agent},presentConfig);
+ }
+ }else add(card,'p',b.folder||b.client.toUpperCase());
  if(b.at)add(card,'small',b.event+' · '+new Date(b.at).toLocaleString());
  const m=b.access,when=v=>v?new Date(v*1000).toLocaleString():'暂无';
  const modeNames={priority:'河图优先',compatible:'兼容',exclusive:'独占（宿主声明）'};
  const detail=add(card,'div','');detail.className='access';
  add(detail,'p',modeNames[m.mode]+'　·　'+(b.client==='mcp'?(m.last_resume?'收到恢复事件':'工具通道，自动接续未验证'):'会话事件')+'　·　原文留存'+(m.capture?'已开启':'关闭'));
  add(detail,'small','读取 '+when(m.last_read)+'　 写入 '+when(m.last_write)+'　 恢复请求 '+when(m.last_resume));
- const disclosure=add(detail,'details','');add(disclosure,'summary','接续模式与原文留存');const choices=add(disclosure,'div','');
+ const disclosure=add(detail,'details','');add(disclosure,'summary','接续设置、原文与断开连接');const choices=add(disclosure,'div','');
  for(const [mode,label] of Object.entries(modeNames)){
  if(mode==='exclusive'&&b.client!=='mcp')continue;
  const opt=add(choices,'button',label);opt.disabled=d.locked||mode===m.mode;
@@ -239,11 +264,11 @@ let connectionStamp='';function statusCards(d){
  run('access',{agent:b.agent,mode:m.mode,capture:!m.capture});
  };
  add(choices,'button','回查原文').onclick=()=>showSources(b.agent);
- const button=add(card,'button','断开连接');button.disabled=d.locked;
+ const button=add(choices,'button','断开连接');button.disabled=d.locked;
  button.onclick=()=>{
  if(!confirm('断开 '+b.agent+' 的此连接？历史记录会保留。'))return;
  const folder=b.client!=='mcp'&&!b.folder?prompt('旧连接需要原工作目录'):'';
- closeOriginals();run('disconnect',{agent:b.agent,name:b.name,folder},()=>{$('configResult').textContent=''});
+ closeOriginals();run('disconnect',{agent:b.agent,name:b.name,folder},clearConfig);
  };
  }
  for(const a of d.agents){
@@ -290,11 +315,6 @@ async function refreshStatus(){
  $('completion').textContent=total?'完成 '+counts[3]+' / '+total+' 项 · '+pct+'%':'暂无任务';
  $('completionBar').value=pct;
  $('totals').textContent=stages.map(([,label],i)=>label+' '+counts[i]).join('　 · 　');
- $('metrics').replaceChildren();
- for(const [name,n] of [['已配置连接',d.links.length],['进行中',d.counts.find(t=>t.state==='RUNNING')?.n||0],['待验收',d.counts.find(t=>t.state==='WAITING')?.n||0],['可用磁盘',d.free+' MiB']]){
- const card=add($('metrics'),'article','');add(card,'small',name);add(card,'b',''+n,'metric')}
- $('locationInfo').textContent=d.owner+' / '+d.project+' · '+(d.locked?'已移交，只读':'本机项目')+'\n'+d.root+'\n数据库 '+(d.dbSize/1048576).toFixed(2)+' MiB · 上下文 '+d.budget.title;
- $('locationInfo').textContent+=' · v1.1.2 / '+d.build+' · 库版本 '+d.schema;
  $('watchInfo').textContent=d.watch||'尚未授权';
  $('watchStop').disabled=d.locked||!d.watch;
  $('watchStart').disabled=d.locked;
@@ -320,12 +340,12 @@ async function refreshStatus(){
  for(const id of ['advice','semantic','autoSave','prefixReuse','vectorInt8'])$(id).checked=d[id];
  $('level').value=d.budget.level;$('tokenCap').value=d.tokenCap;showBudget();
  }
- }catch(e){if(seq===statusSeq){lastCollaboration='';connectionStamp='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();$('metrics').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
+ }catch(e){if(seq===statusSeq){lastCollaboration='';connectionStamp='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();metricState='';$('metrics').replaceChildren();clearConfig();lastOffers='';$('offers').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
 }
 for(const [tab,delay] of [['collab',3000],['other',10000]])setInterval(()=>{
- if(!document.hidden&&!working&&!$('panel').hidden&&(page==='collab')===(tab==='collab'))refreshStatus();
+ if(!document.hidden&&!working&&!$('panel').hidden&&(['connections','collab'].includes(page)||$('requestHelp').open)===(tab==='collab'))refreshStatus();
 },delay);
-$('enroll').onclick=()=>{if(confirm('允许新连接按当前项目权限读写共享记忆？'))run('enroll',{client:'mcp'},r=>{if(page!=='connections')return;$('configBox').hidden=false;$('configResult').textContent=JSON.stringify(r.config,null,2)})};
+$('enroll').onclick=()=>{if(info&&confirm('允许新 Agent 读写「'+info.desktop.current.title+'」的共享记忆？\n'+(info.desktop.current.folder||info.root)+'\n请为每个 Agent 单独添加一次。'))run('enroll',{client:'mcp'},presentConfig)};
 $('saveOptions').onclick=()=>{
  const cap=$('tokenCap'),n=Number(cap.value);
  if(!cap.reportValidity())return;
