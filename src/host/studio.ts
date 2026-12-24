@@ -29,42 +29,34 @@ export const scenery = `<svg class="books" viewBox="0 0 330 186" fill="none" ari
 <path d="m276 37 14-7" stroke="#ffeecd"/>
 </g></svg>`;
 export const studioStyle = String.raw`
-:root{--ink:#152e32;--teal:#11675f;--line:#dfe6e4;--muted:#627779}
-body{background:#f3f6f5;color:var(--ink);font:14px/1.65 "Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
-#rail{position:fixed;inset:0 auto 0 0;display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;width:214px;padding:26px 17px 18px;gap:5px;margin:0;overflow:auto;background:#fcfdfc;border:0;border-right:1px solid var(--line)}
-.brand{display:flex;align-items:center;gap:10px;margin:0 10px 34px}.brand svg{width:37px;background:#113f40;color:#a2efd4;border-radius:12px;padding:4px}.brand b{font-size:22px;letter-spacing:2px}.brand small{letter-spacing:2px;font-size:11px;font-weight:700}
-#rail button{display:flex;align-items:center;gap:13px;padding:12px 14px;color:#4b6163;font-weight:500;border:0;border-radius:10px;text-align:left}
-#rail button:hover{background:#eff4f2}#rail button[aria-pressed=true]{background:#dceee8;color:#075e54;font-weight:650}
-#rail button svg{width:19px;height:19px}#rail [data-tab=options]{margin-top:23px}
-#navigation{display:contents}.foot{margin-top:auto;padding:24px 13px 0;font-size:13px}.foot small{display:block;font-size:11px;margin:5px 0}
-.foot i{display:inline-block;width:8px;height:8px;border-radius:50%;background:#25a07c;margin-right:9px}#who{color:var(--muted);padding:0}
-main{margin-left:214px;padding:0 clamp(20px,4vw,72px) 55px;max-width:1680px}main>*{max-width:1260px;margin-inline:auto}
-.top{padding:28px 0 24px;gap:9px}.top h1{font-size:24px;font-weight:660;letter-spacing:.6px}
-button,#panel select,input,textarea{font-size:14px;border-color:#d6e0dc;border-radius:9px;padding:8px 14px;transition:background .15s,border-color .15s}
-button{font-weight:550;box-shadow:0 1px 2px #102d2c05}button:hover{background:#f1f7f5;border-color:#80ada2}
-button.primary{background:#10675f;color:white;border-color:#10675f}button.primary:hover{background:#074943}
+body{color:var(--ink);font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+#rail{position:fixed;inset:0 auto 0 0;display:flex;flex-direction:column;align-items:stretch;flex-wrap:nowrap;margin:0;border:0}
+.brand{display:flex;align-items:center}
+#rail button{display:flex;align-items:center;font-weight:500;border:0;text-align:left}
+#rail button[aria-pressed=true]{font-weight:650}
+#navigation{display:contents}.foot{margin-top:auto}.foot small{display:block;font-size:11px;margin:5px 0}
+.foot i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px}#who{color:var(--muted);padding:0}
+main{max-width:1680px}main>*{margin-inline:auto}
+.top{gap:9px}.top h1{font-weight:660}
+button{transition:background .15s,border-color .15s}button.primary{color:white}button.primary:hover{background:#173b35}
 #project{max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#panel{display:block}#panel #pages{display:none}#panel article,article{border:1px solid var(--line);border-radius:16px;padding:23px 25px;box-shadow:0 3px 10px #142c2803;margin:0 0 17px}
-#panel h2,#panel .summaryLine b,h2{font-size:17px;margin:0 0 12px;letter-spacing:.3px}#panel .summaryLine h2{margin:0}
+#panel{display:block}#panel #pages{display:none}h2{margin:0 0 12px}#panel .summaryLine h2{margin:0}
 #panel .summaryLine{min-height:36px}#panel .summaryLine .push{margin-left:auto}
-#latest>div,.record{border-top:1px solid #ecf0ef;padding:13px 0;overflow-wrap:anywhere}
-#latest>div:first-child{margin-top:12px}#latest p{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;margin:0 0 4px;overflow:hidden}
+.record{border-top:1px solid var(--line);overflow-wrap:anywhere}
 #latest small,#panel .sub,small,#panel #overview #totals,#panel #locationInfo,.hint{color:var(--muted);font-size:13px}
 #panel #locationInfo{white-space:pre-wrap}#panel .progress{height:6px;margin:13px 0}
-.steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:18px 0}.steps>div,.hint,#delivered:not(:empty),#received:not(:empty){background:#f0f6f4;padding:17px;border-radius:12px;margin-bottom:12px}
-.steps b{color:#14685f}.steps p{font-size:13px;color:#546a69;margin:6px 0 0}
 #panel #feedback:not(:empty){position:sticky;top:6px;z-index:3;box-shadow:0 2px 10px #18434210}
 #configResult:not(:empty){padding:18px;background:#122d33;color:#c7eadf;border-radius:12px}
 #logQuery{width:55%;margin:5px 10px}#events{margin-top:16px}.logrow{display:grid;grid-template-columns:155px 70px 1fr 80px;gap:8px;align-items:start;font-size:13px;font-variant-numeric:tabular-nums}
 .logrow details{grid-column:1/-1;margin:0}#events .bad{color:#b45328}.record button{float:right}.record{display:flow-root}
 #panel .field{display:flex;align-items:end;gap:8px}#panel .field button{flex:none;margin:0}
-#panel #links article{border-radius:14px}#panel #links .access{padding-top:3px}
+#panel #links .access{padding-top:3px}
 #panel #usage,#meter,#engine{color:#0e635d;font-weight:600}
 #panel #links .access details>div{display:flex;flex-wrap:wrap;gap:8px}
 #work section{padding:9px}#work article{padding:14px}#work article button{font-size:12px;padding:6px}
 .relation{display:grid;grid-template-columns:1fr auto 1fr;gap:12px;align-items:center}.relation b{color:var(--teal)}#graph summary{padding:10px 0}
 #cards article{gap:11px}#cards p{font-weight:400}#cards details{max-width:100%}
-/* A paper surface, indigo ink and one cinnabar seal. */
+/* Paper, ink and seal. */
 :root{--ink:#282a27;--muted:#696b65;--line:#e4e2da;--teal:#244f48;--red:#a7452f;--paper:#fffefb}
 body{background:var(--paper);font-size:15px;line-height:1.7}
 #rail{background:#f5f4ef;width:207px;overflow:auto;padding:29px 16px 18px;border-right:1px solid var(--line);gap:2px}
@@ -131,6 +123,11 @@ button.plain:hover,summary:hover{text-decoration:underline;text-underline-offset
 .switches{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:0 0 10px}
 #panel .switches button{background:none;border:0;padding:7px 6px 12px;border-radius:0;box-shadow:none;color:var(--muted);margin:0 18px 0 0}
 #panel .switches button[aria-pressed=true]{border-bottom:2px solid var(--red);color:var(--red);font-weight:600}
+#configBox:not([hidden])~*{display:none}
+#installStep small{display:block;margin-top:5px}
+#panel #installStep,#panel #verifyStep{border-top:1px solid var(--line);margin-top:16px;padding-top:7px}
+#panel #retrySetup{margin-top:12px}
+#panel #connections #configBox{margin-top:22px}
 #requestHelp{margin:16px 0 24px;padding:13px 0;border-block:1px solid var(--line)}
 summary{font-size:14px}#panel #links article{padding-top:0}#links .access p{font-size:14px;color:var(--muted)}
 #links .access details{margin-top:6px}#panel #links .access details>div{padding:8px 0}
@@ -200,6 +197,7 @@ function presentConfig(r){
  if(page!=='connections')return;
  clearConfig();
  connecting=Object.keys(r.config.mcpServers)[0];
+ $('requestHelp').open=false;$('feedback').textContent='';
  $('configResult').textContent=JSON.stringify(r.config,null,2);
  $('configBox').hidden=false;$('enroll').disabled=true;
  $('setupTitle').textContent=friendly(connecting);
@@ -221,7 +219,7 @@ function updateSetup(d){
  if(live&&checking&&read>readBefore){
  clearConfig();say(friendly(b.agent)+' 已成功读取项目记忆。');return;
  }
- $('setupStep').textContent=live&&checking?'已复制验证指令。发给这个 Agent 后，等待新的读取记录。':!live?'配置已生成，等待客户端连接。':read?'通道在线。上次读取于 '+new Date(read*1000).toLocaleString()+'，可以再次验证。':'已经连通，还没有读取记忆。';
+ $('setupStep').textContent=live&&checking?'请把验证指令发给这个 Agent。若刚读取过，请等待几秒再试。':!live?'配置已生成，等待客户端连接。':read?'通道在线。上次读取于 '+new Date(read*1000).toLocaleString()+'，可以再次验证。':'已经连通，还没有读取记忆。';
 }
 $('retrySetup').onclick=$('checkLinks').onclick=refreshStatus;
 $('hideConfig').onclick=clearConfig;

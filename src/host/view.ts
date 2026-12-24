@@ -128,7 +128,7 @@ function task(root,t){
 function friendly(name){
  if(name==='dashboard-operator')return '我';
  const label=info?.links?.find(b=>b.agent===name)?.label;
- if(label)return label+' · '+name.slice(-6);
+ if(label)return info.links.some(b=>b.label===label&&b.agent!==name)?label+' · '+name:label;
  return /-mcp-agent-[0-9a-f]{8}$/.test(name)?'助手 '+name.slice(-8):name||'本机';
 }
 function dateOf(m){
@@ -140,7 +140,7 @@ function draw(){
  $('board').replaceChildren();$('cards').replaceChildren();$('old').replaceChildren();
  for(const c of document.querySelectorAll('.caption'))c.hidden=!data?.manage;
  for(const [k,b] of Object.entries(route))if(!['memory','tasks'].includes(k))b.hidden=!data?.manage;
- if(!data?.manage){lastOffers='';$('panel').hidden=true;clearConfig();$('offers').replaceChildren();$('chooser').close()}
+ if(!data?.manage){lastOffers='';$('panel').hidden=true;clearConfig();$('offers').replaceChildren();$('chooser').close();$('addLink').close()}
  if(!data){$('who').textContent='未连接';$('write').hidden=true;return;}
  $('compose').hidden=$('write').hidden=!data.write;if(!data.write)$('composer').hidden=true;$('stop').hidden=!data.background;
  if(!info)$('project').textContent=data.project;$('who').textContent='河图本机服务运行中';$('project').disabled=!data.manage;

@@ -323,6 +323,16 @@ try {
   await click('#receive');
   await page.locator('#feedback').filter({ hasText: '已导入' }).waitFor();
   await page.locator('#received button').waitFor();
+  // A real read must change the matching connection, not the other Agent.
+  await page.waitForFunction(() => !working);
+  await tab('connections');
+  await writer.call('sync_context', {});
+  await click('#checkLinks');
+  await page
+    .locator('#links article')
+    .filter({ hasText: '开发助手' })
+    .filter({ hasText: '已读取项目记忆' })
+    .waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
   await click('#manage');
   await page.locator('#activeTitle').waitFor();

@@ -250,7 +250,7 @@ let connectionStamp='';function statusCards(d){
  const detail=add(card,'div','');detail.className='access';
  add(detail,'p',modeNames[m.mode]+'　·　'+(b.client==='mcp'?(m.last_resume?'收到恢复事件':'工具通道，自动接续未验证'):'会话事件')+'　·　原文留存'+(m.capture?'已开启':'关闭'));
  add(detail,'small','读取 '+when(m.last_read)+'　 写入 '+when(m.last_write)+'　 恢复请求 '+when(m.last_resume));
- const disclosure=add(detail,'details','');add(disclosure,'summary','接续设置、原文与断开连接');const choices=add(disclosure,'div','');
+ const disclosure=add(detail,'details','');add(disclosure,'summary','接续设置、原文与断开连接');add(disclosure,'small','服务名　'+b.agent);const choices=add(disclosure,'div','');
  for(const [mode,label] of Object.entries(modeNames)){
  if(mode==='exclusive'&&b.client!=='mcp')continue;
  const opt=add(choices,'button',label);opt.disabled=d.locked||mode===m.mode;
@@ -267,7 +267,7 @@ let connectionStamp='';function statusCards(d){
  add(choices,'button','回查原文').onclick=()=>showSources(b.agent);
  const button=add(choices,'button','断开连接');button.disabled=d.locked;
  button.onclick=()=>{
- if(!confirm('断开 '+b.agent+' 的此连接？历史记录会保留。'))return;
+ if(!confirm('断开 '+friendly(b.agent)+' 的此连接？历史记录会保留。'))return;
  const folder=b.client!=='mcp'&&!b.folder?prompt('旧连接需要原工作目录'):'';
  closeOriginals();run('disconnect',{agent:b.agent,name:b.name,folder},clearConfig);
  };
