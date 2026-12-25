@@ -79,21 +79,21 @@ $me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $allowed=@($me.Value,'S-1-5-18','S-1-5-32-544')
 $sid=[System.Security.Principal.SecurityIdentifier]
 foreach ($p in $paths) {
-  $info=Get-Item -LiteralPath $p -Force
-  if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ((Get-Acl -LiteralPath $p).GetOwner($sid).Value -notin $allowed)) {throw 'Unsafe owner or link'}
+  $info=if ([IO.Directory]::Exists($p)) { [IO.DirectoryInfo]::new($p) } else { [IO.FileInfo]::new($p) }
+  if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -or (($info.GetAccessControl()).GetOwner($sid).Value -notin $allowed)) {throw 'Unsafe owner or link'}
 }
 foreach ($p in $paths) {
-  $info=Get-Item -LiteralPath $p -Force
-  $acl=Get-Acl -LiteralPath $p
+  $info=if ([IO.Directory]::Exists($p)) { [IO.DirectoryInfo]::new($p) } else { [IO.FileInfo]::new($p) }
+  $acl=$info.GetAccessControl()
   $acl.SetAccessRuleProtection($true,$false)
   foreach ($rule in $acl.GetAccessRules($true,$false,$sid)) { $acl.RemoveAccessRuleSpecific($rule) }
-  $flags=if ($info.PSIsContainer) {'ContainerInherit,ObjectInherit'} else {'None'}
+  $flags=if ($info -is [IO.DirectoryInfo]) {'ContainerInherit,ObjectInherit'} else {'None'}
   foreach ($id in $allowed) {
     $rule=[Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($id),'FullControl',$flags,'None','Allow')
     $acl.AddAccessRule($rule)
   }
-  Set-Acl -LiteralPath $p -AclObject $acl
-  $check=Get-Acl -LiteralPath $p
+  $info.SetAccessControl($acl)
+  $check=$info.GetAccessControl()
   if (!$check.AreAccessRulesProtected) {throw 'ACL inherited'}
   foreach ($rule in $check.GetAccessRules($true,$true,$sid)) {
     if ($rule.IdentityReference.Value -notin $allowed) { throw 'ACL verification' }
@@ -104,6 +104,7 @@ foreach ($p in $paths) {
         join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
         ['-NoProfile', '-NonInteractive', '-Command', command],
         {
+          env: { ...process.env, PSModulePath: join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'Modules') },
           input: Buffer.from(JSON.stringify(files)).toString('base64'),
           windowsHide: true,
           timeout: 120000,

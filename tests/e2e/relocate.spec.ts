@@ -49,7 +49,7 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
           [
             '-NoProfile',
             '-Command',
-            '(Get-Acl -LiteralPath $env:CHECK_DB).AreAccessRulesProtected',
+            '[IO.File]::GetAccessControl($env:CHECK_DB).AreAccessRulesProtected',
           ],
           { env: { ...process.env, CHECK_DB: dbPath }, encoding: 'utf8' },
         ).trim(),

@@ -63,11 +63,18 @@ function client(i) {
     if (frame.error) pending.reject(Error(frame.error.message));
     else pending.resolve(frame.result);
   });
-  proc.on('close', () => {
-    for (const pending of replies.values()) pending.reject(Error('worker closed'));
-  });
+  let stopped;
+  const stop = (error) => {
+    stopped ??= error;
+    for (const pending of replies.values()) pending.reject(stopped);
+    replies.clear();
+  };
+  proc.stdin.on('error',stop);
+  proc.on('close', (code) => stop(Error('worker closed: '+code)));
+
   const rpc = (method, params = {}) =>
     new Promise((resolve, reject) => {
+      if(stopped)return reject(stopped);
       replies.set(++id, { resolve, reject });
       proc.stdin.write(JSON.stringify({ id, jsonrpc: '2.0', method, params }) + '\n');
     });

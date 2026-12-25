@@ -143,6 +143,8 @@ export function openLocalProject(
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('PRAGMA busy_timeout=5000');
+    // Establish WAL before independent clients can race the first journal mode change.
+    if (initial && !received) db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
     runMigrations(db);
     db.exec(registering ? 'BEGIN IMMEDIATE' : 'BEGIN');
     try {
