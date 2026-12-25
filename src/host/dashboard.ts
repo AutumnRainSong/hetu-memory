@@ -8,10 +8,10 @@ import { resolveDraft } from './collaboration.ts';
 import { panel } from './panel.ts';
 import { bindings } from './connections.ts';
 import { dirname } from 'node:path';
-import { unavailable } from './guard.ts';
+import { safeContext, unavailable } from './guard.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { TaskBoard, type TaskGrant } from '../coordination/tasks.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
 import { mainPath, sessionCommand } from '../storage/persist.ts';
@@ -182,10 +182,10 @@ async function dashboard(query: string, offset: number) {
     const ids = memories.filter((m) => !m.card?.damaged).map((m) => String(m.id));
     const pairs = sp.raw
       .prepare(
-        `WITH visible AS (SELECT node_id,revision_id FROM nodes WHERE revision_id IN (SELECT value FROM json_each(?)))
+        `WITH visible AS (SELECT node_id,revision_id FROM nodes WHERE owner_id=? AND project_id=? AND layer='project' AND revision_id IN (SELECT value FROM json_each(?)))
      SELECT a.revision_id AS src,b.revision_id AS dst FROM visible a JOIN edges e ON e."from"=a.node_id AND e.type='link' JOIN visible b ON e."to"=b.node_id LIMIT 100`,
       )
-      .all(JSON.stringify(ids));
+      .all(owner, project, JSON.stringify(ids));
     for (const row of pairs)
       relations.push({ from: String(row.src), to: String(row.dst), kind: '相关记录' });
     const visible = new Set(ids);
@@ -216,6 +216,11 @@ async function dashboard(query: string, offset: number) {
     create: !locked && grants().includes('create'),
   };
 }
+const expectedHeader = Buffer.from('Bearer '+token);
+function authorized(value:string|undefined){
+  const bytes = Buffer.from(value ?? '');
+  return bytes.length===expectedHeader.length && timingSafeEqual(bytes,expectedHeader);
+}
 let endpoint = '';
 const server = createServer(async (req, res) => {
   const trace = randomUUID(),
@@ -245,7 +250,7 @@ const server = createServer(async (req, res) => {
   const nonce = randomBytes(18).toString('hex');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; connect-src 'self'; script-src 'nonce-" +
+    "default-src 'none'; object-src 'none'; worker-src 'none'; connect-src 'self'; script-src 'nonce-" +
       nonce +
       "'; style-src 'nonce-" +
       nonce +
@@ -266,7 +271,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (
-    req.headers.authorization !== 'Bearer ' + token ||
+    !authorized(req.headers.authorization) ||
     req.method !== 'POST' ||
     req.headers.origin !== 'http://' + endpoint
   )
@@ -339,6 +344,12 @@ const server = createServer(async (req, res) => {
       grants().includes('read') &&
       principal().authContext.capabilities.includes('memory:write')
     ) {
+      if (!safeContext(input.text)) {
+        code='UNSAFE_CONTEXT';
+        res.writeHead(422,{'Content-Type':'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error:code,message:'内容可能含凭据或越权指令，未写入项目。'}));
+        return;
+      }
       const cmd = sessionCommand(owner, project, input.text.trim());
       cmd.sensitivity = 'normal';
       const result = await sp.persistMemory(cmd, principal);
@@ -364,9 +375,9 @@ const server = createServer(async (req, res) => {
       typeof input.goal === 'string' &&
       typeof input.request === 'string' &&
       /^[a-f0-9-]{36}$/.test(input.request) &&
-      grants().includes('read')
+      grants().includes('create')
     ) {
-      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=?').get(input.goal))
+      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=? AND owner=? AND project=?').get(input.goal, owner, project))
         throw Error('LINKED_MEMORY');
       if ((await preview(input.goal, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       const t = board.create(

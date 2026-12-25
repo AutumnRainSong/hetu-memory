@@ -1,3 +1,4 @@
+import { restrictNewDirectory } from './windows-permissions.ts';
 import { projectBudget, validLevel, validCap } from './budget.ts';
 import {
   createPrivateKey,
@@ -100,6 +101,7 @@ export function openLocalProject(
     } else {
       if (existsSync(root)) throw Error('请选择尚未存在的项目目录。');
       mkdirSync(root, { mode: 0o700 });
+      restrictNewDirectory(root);
     }
     writeJson(settingsFile, settings);
   }

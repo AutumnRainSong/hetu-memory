@@ -207,7 +207,8 @@ try {
   } while (true);
   assert.equal(recovered.size, ids.size);
   assert.ok(!notices.includes(2), 'unrelated worker received a change');
-  second.proc.kill();
+  // A crash must bypass the new graceful signal handler.
+  second.proc.kill('SIGKILL');
   await second.closed;
   const dbFile = join(root, 'memory.sqlite');
   const db = new DatabaseSync(dbFile);
@@ -215,6 +216,11 @@ try {
     assert.equal(db.prepare('SELECT count(*) AS n FROM nodes').get().n, ids.size);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
+    if (process.platform !== 'win32') {
+      unrelated.proc.kill('SIGTERM');
+      await unrelated.closed;
+      assert.equal(db.prepare('SELECT count(*) AS n FROM work_presence WHERE version=?').get(reports[2].version).n,0);
+    }
     // Advance only the crashed worker's deadline, leaving every other writer untouched.
     assert.equal(
       db

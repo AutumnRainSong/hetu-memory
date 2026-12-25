@@ -121,7 +121,7 @@ export const panelHtml = String.raw`
 <label><input type="checkbox" id="prefixReuse"> 跳过对话里已有的记忆</label>
 <small>自动接续按会话短期去重。主动搜索仅跳过客户端明确标记的已有记录。需要重新读取时可用 recall_full。</small>
 <label>单次记忆上限<input type="number" id="tokenCap" min="0" max="32768" required> Token</label>
-<small>填 0 关闭。可填 128 至 32768，例如 1024。按 o200k_base 本地计算，首次加载较慢。展开原文不受限。</small>
+<small>填 0 使用默认值 4096。可填 128 至 32768，例如 1024。按 o200k_base 本地计算，首次加载较慢。展开原文也受此上限约束。</small>
 </article>
 <article><h2>本机最近用量</h2><p id="usage"></p><small>取当天 UTC 日志末尾最多 50 次记忆输出。只记录数量，模型缓存命中和账单请在服务商处查看。</small></article>
 <article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 提供工作方式建议，仅供参考，不会派发任务</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><label><input type="checkbox" id="vectorInt8"> 向量检索使用 Int8 预筛选</label>
@@ -321,7 +321,7 @@ async function refreshStatus(){
  $('watchStart').disabled=d.locked;
  $('changedFiles').replaceChildren();
  for(const row of d.changes)add($('changedFiles'),'p',row.topic+' · '+new Date(row.changed*1000).toLocaleString());
- $('modelHealth').textContent=(d.semantic?(d.model.cooldown?'暂时回退规则':d.model.loaded?'已加载':'按需加载'):'已关闭')+' · 队列 '+d.model.waiting+' / '+d.model.capacity+' · 控制中心进程内存 '+d.model.rss+' MiB';
+ $('modelHealth').textContent=(d.semantic?(!d.model.nativeReady?'系统不支持 BGE，使用轻量模型':d.model.cooldown?'暂时回退规则':d.model.loaded?'已加载':'按需加载'):'已关闭')+' · 队列 '+d.model.waiting+' / '+d.model.capacity+' · 控制中心进程内存 '+d.model.rss+' MiB';
  renderStudio(d);
  statusCards(d);
  collaborationCards(d);

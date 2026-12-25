@@ -9,7 +9,7 @@ import {
 import { join, dirname, isAbsolute } from 'node:path';
 import {
   lstatSync,
-  readFileSync,
+  openSync, readSync, closeSync, fstatSync, constants,
   writeFileSync,
   mkdirSync,
   rmSync,
@@ -22,6 +22,7 @@ import { DatabaseSync } from '../storage/sqlite.ts';
 import type { Db } from '../storage/migrate.ts';
 import { authorizedRoot } from './source-package.ts';
 import { projects } from './workspaces.ts';
+import { restrictNewDirectory } from './windows-permissions.ts';
 import { openLocalProject } from './local-project.ts';
 
 const marker = Buffer.from('HeTuPersonal1');
@@ -40,7 +41,23 @@ function read(file: string, max: number) {
   const st = lstatSync(file);
   if (!isAbsolute(file) || !st.isFile() || st.nlink !== 1) throw Error('INVALID_PATH');
   if (st.size > max) throw Error('BACKUP_SIZE');
-  return readFileSync(file);
+  const fd = openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const same=()=>{
+      const current=fstatSync(fd);
+      if(!current.isFile() || current.nlink!==1 || st.dev!==current.dev || st.ino!==current.ino ||
+        st.size!==current.size || st.ctimeMs!==current.ctimeMs) throw Error('INVALID_PATH');
+    };
+    same();
+    const buf=Buffer.alloc(st.size);
+    for(let at=0;at<buf.length;){
+      const len=readSync(fd,buf,at,buf.length-at,at);
+      if(!len)throw Error('INVALID_PATH');
+      at+=len;
+    }
+    same();
+    return buf;
+  } finally {closeSync(fd);}
 }
 export function savePersonal(db: Db, root: string, folder: string) {
   const destination = authorizedRoot(folder, root);
@@ -134,6 +151,7 @@ export function restorePersonal(file: string, keyPath: string) {
   const temp = mkdtempSync(join(projects(), '.restore-')),
     target = join(projects(), 'restored-' + randomUUID());
   try {
+    restrictNewDirectory(temp);
     mkdirSync(join(temp, 'blobs'), { mode: 0o700 });
     let total = 0;
     for (const [name, value] of entries) {

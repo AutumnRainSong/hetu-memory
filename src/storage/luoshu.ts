@@ -26,6 +26,8 @@ function mac(payload: string, key: Uint8Array) {
   if (key.length < 32) throw Error('WEAK_KEY');
   return createHmac('sha256', key).update('hetu/luoshu/0.3\0').update(payload).digest();
 }
+const maxPayload = 32 * 1024 * 1024;
+const maxNodes = 10000, maxEdges = 50000;
 export function seal(
   owner: string,
   project: string,
@@ -33,6 +35,7 @@ export function seal(
   key: Uint8Array,
   edges: TransferEdge[] = [],
 ): Envelope {
+  if(records.length>maxNodes || edges.length>maxEdges || records.some(r=>r.node.scope.visibility==='owner'))throw Error('INVALID_LUOSHU');
   const doc = {
     format: 'luoshu',
     version: '0.3',
@@ -65,12 +68,14 @@ export function seal(
       content_ref: 'blobs/' + node.content_hash.slice(7),
     })),
   };
-  if (!valid(doc)) throw Error('INVALID_LUOSHU');
+  if (doc.edges.length>maxEdges || !valid(doc)) throw Error('INVALID_LUOSHU');
   const payload = JSON.stringify({ project, doc, contents: records.map((r) => r.text) });
+  if(Buffer.byteLength(payload)>maxPayload)throw Error('LUOSHU_LIMIT');
   return { payload, mac: mac(payload, key).toString('hex') };
 }
 export function unpack(packet: Envelope, key: Uint8Array, owner: string, project: string) {
   const { payload, mac: signature } = packet;
+  if(typeof payload!=='string'||Buffer.byteLength(payload)>maxPayload||typeof signature!=='string')throw Error('LUOSHU_LIMIT');
   if (
     !/^[0-9a-f]{64}$/.test(signature) ||
     !timingSafeEqual(mac(payload, key), Buffer.from(signature, 'hex'))
@@ -78,6 +83,7 @@ export function unpack(packet: Envelope, key: Uint8Array, owner: string, project
     throw Error('INVALID_SIGNATURE');
   const { doc, contents, project: source } = JSON.parse(payload);
   if (
+    !Array.isArray(doc?.nodes) || doc.nodes.length>maxNodes || !Array.isArray(doc.edges) || doc.edges.length>maxEdges ||
     !valid(doc) ||
     source !== project ||
     doc.owner_id !== owner ||
@@ -95,7 +101,7 @@ export function unpack(packet: Envelope, key: Uint8Array, owner: string, project
   ).map((n, i) => {
     const text = contents[i];
     if (
-      n.scope.layer !== 'project' ||
+      n.scope.layer !== 'project' || n.scope.visibility==='owner' ||
       n.scope.owner_id !== owner ||
       n.scope.project_id !== project ||
       !['current', 'superseded'].includes(n.version_state) ||

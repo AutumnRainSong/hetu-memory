@@ -37,7 +37,7 @@ function readDashboardConfig(file) {
   try {
     config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
-    throw Error('Cannot read the dashboard JSON file. Check the path and file format.');
+    throw Error('无法读取工作台配置，请检查路径和 JSON 格式。');
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw Error('Dashboard configuration must be a JSON object.');
@@ -46,7 +46,7 @@ function readDashboardConfig(file) {
     (key) => typeof config[key] !== 'string' || !config[key].trim(),
   );
   if (missing.length) {
-    throw Error('Missing dashboard settings: ' + missing.join(', '));
+    throw Error('工作台缺少设置项 ' + missing.join(', '));
   }
   const values = Object.fromEntries(dashboardKeys.map((key) => [key, config[key]]));
   for (const key of ['HETU_ADVICE', 'HETU_AUTO_SAVE', 'HETU_SEMANTIC']) {
@@ -242,15 +242,19 @@ async function desktop() {
       },
     });
     const ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(Error('OPEN_FAILED'));
-      }, 25000);
-      child.once('error', reject);
-      child.once('exit', () => {
+      let closed = false;
+      function cleanup() {
+        if (closed) return;
+        closed = true;
         clearTimeout(timer);
-        children.delete(root);
+        if (children.get(root)?.child === child) children.delete(root);
         reject(Error('OPEN_FAILED'));
+        if (child.exitCode === null && !child.killed) child.kill();
+      }
+      const timer = setTimeout(cleanup, 25000);
+      child.once('error', cleanup);
+      child.once('exit', () => {
+        cleanup();
         if (!children.size) process.exit(0);
       });
       child.on('message', async (m) => {
@@ -268,7 +272,7 @@ async function desktop() {
           } catch {
             log('desktop.switch', 'error');
           }
-          if (child.connected) child.send({ id: m.id, url });
+          if (child.connected) child.send({ id: m.id, url }, (err) => { if (err) cleanup(); });
         }
       });
     });

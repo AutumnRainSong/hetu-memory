@@ -63,21 +63,24 @@ export function catalog() {
 export function offer(folder: string) {
   const dir = join(home(), 'requests');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeJson(join(dir, randomUUID() + '.json'), { folder: pathOf(folder), at: Date.now() });
+  const path = pathOf(folder);
+  const pending=requests();
+  if (pending.some(p=>normalized(p.folder)===normalized(path))) return;
+  if (pending.length>=50) throw Error('请先在河图确认或忽略已有的工作目录。');
+  writeJson(join(dir, randomUUID() + '.json'), { folder: path, at: Date.now() });
 }
 export function requests() {
   const dir = join(home(), 'requests');
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((id) => /^[a-f0-9-]{36}\.json$/.test(id))
-    .slice(-50)
     .flatMap((id) => {
       try {
         const file = join(dir, id);
         const st = lstatSync(file);
         if (!st.isFile() || st.size > 8192) return [];
         const { folder, at } = JSON.parse(readFileSync(file, 'utf8'));
-        if (Date.now() - at > 600000) {
+        if (!Number.isSafeInteger(at) || at > Date.now()+5000 || Date.now() - at > 600000) {
           rmSync(file);
           return [];
         }
@@ -85,7 +88,7 @@ export function requests() {
       } catch {
         return [];
       }
-    });
+    }).slice(0,50);
 }
 export function directory(root: string, folder: string, bind = false) {
   const f = pathOf(folder);

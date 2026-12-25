@@ -38,8 +38,8 @@ export const policies = {
     excerpt: 4096,
     count: 3,
     chars: 600,
-    seconds: 0,
-    detail: '适合集中排查。允许每轮重复提醒，主动搜索可以读取较长正文。',
+    seconds: 90,
+    detail: '适合集中排查。短期复用已发送的记忆，主动搜索可以读取较长正文。',
   },
   maximum: {
     level: 100,
@@ -48,7 +48,7 @@ export const policies = {
     excerpt: 4096,
     count: 8,
     chars: 1800,
-    seconds: 0,
+    seconds: 90,
     detail: '适合新接手或压缩后恢复背景。可能带入重复或过时的信息，建议用完调回均衡。',
   },
 } as const;
@@ -86,7 +86,7 @@ export function budgetAt(level: number) {
         ? '少带入历史，长记录可用 recall_full 展开。'
         : level < 75
           ? '增加主动搜索的覆盖范围，缩短重复提醒间隔。'
-          : '增加自动带入的历史，每轮都可能重复提醒。',
+          : '增加自动带入的历史，短期复用已发送的记忆。',
   };
 }
 export type Budget = ReturnType<typeof budgetAt>;
@@ -97,13 +97,15 @@ export function projectBudget(s: { contextLevel?: number; contextMode?: Mode }) 
 }
 export function runtimeBudget() {
   const level = process.env.HETU_CONTEXT_LEVEL;
-  const cap = Number(process.env.HETU_TOKEN_CAP ?? 0);
+  const raw = process.env.HETU_TOKEN_CAP ?? '0';
+  const cap = Number(raw);
+  if (!/^\d+$/.test(raw) || !validCap(cap)) throw Error('INVALID_TOKEN_CAP');
   return {
     policy: projectBudget({
       contextLevel: level ? Number(level) : undefined,
       contextMode: modeOf(process.env.HETU_CONTEXT_MODE),
     }),
     reuse: process.env.HETU_PREFIX_REUSE !== '0',
-    cap: validCap(cap) ? cap : 0,
+    cap: cap || 4096,
   };
 }

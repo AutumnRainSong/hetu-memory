@@ -150,6 +150,15 @@ jobs:
           New-Item -ItemType Directory -Path $env:USERPROFILE -Force | Out-Null
           if ((Get-FileHash "$dest\HeTu-Guide.pdf").Hash -ne (Get-FileHash 'docs\HeTu-Guide.pdf').Hash) { throw 'Installed guide mismatch' }
           Invoke-Checked "$dest\HeTu.exe" '--smoke'
+          $dbRoot=Join-Path $env:USERPROFILE '.hetu\projects\my-project'
+          if (!(Get-Acl $dbRoot).AreAccessRulesProtected) {throw 'Database ACL inherited'}
+          $allowed=@([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544')
+          foreach ($item in 'project-signing-key.pem','dashboard.env.json','my-agent.mcp.json') {
+            $rules=(Get-Acl (Join-Path $dbRoot $item)).GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])
+            foreach ($rule in $rules) {
+              if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $allowed) { throw 'Unexpected access to credentials' }
+            }
+          }
           Invoke-Checked "$dest\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
           if ((Test-Path "$dest\HeTu.exe") -or !(Test-Path "$env:USERPROFILE\.hetu\projects\my-project\memory.sqlite")) {throw 'Uninstall check failed'}
           $env:HETU_SHOTS=Join-Path $env:RUNNER_TEMP 'native-screens'

@@ -85,7 +85,7 @@ class HeTu {
       }
      };
      try{return app.Run(window);}
-     finally{timer.Stop();tray.Visible=false;if(!node.HasExited){node.StandardInput.Close();node.WaitForExit(5000);}node.Dispose();}
+     finally{timer.Stop();tray.Visible=false;if(!node.HasExited){node.StandardInput.Close();if(!node.WaitForExit(5000)&&!node.HasExited){node.Kill();node.WaitForExit(2000);}}node.Dispose();}
     }
    }
   }catch(Exception e){if(args.Length==0)MessageBox.Show("启动失败，请完整解压后重试。\n"+e.Message,"河图记忆");return 1;}

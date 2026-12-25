@@ -74,6 +74,7 @@ partial class Workspace {
  }
  static string Failure(string code){
   switch(code){
+   case "UNSAFE_CONTEXT":return "可能含有凭据或越权指令，未保存。请移除敏感内容后再试。";
    case "ALREADY_BOUND":return "原工作目录仍存在，请通过打开文件夹切换。";
    case "INVALID_LABEL":return "备注最多 24 字，请使用文字、数字、空格或 . _ -。";
    case "INVALID_PATH":case "INVALID_FOLDER":return "请检查文件或文件夹是否仍然存在。";
@@ -516,7 +517,7 @@ partial class Workspace {
     effect.Text=p==null?"向左减少带入的历史，向右增加项目背景。":S(p,"detail");
    };show();slider.ValueChanged+=(s,e)=>{dirty=true;show();};
    var reuse=Check(box,"跳过对话中已存在的重复记忆",B(state,"prefixReuse"));
-   Say(box,"单次记忆上限（Token）   ·   0 表示关闭上限，可填 128 至 32768。");
+   Say(box,"单次记忆上限（Token）   ·   0 表示使用默认值 4096，可填 128 至 32768。");
    var cap=Field(box,S(state,"tokenCap"));cap.TextChanged+=(s,e)=>dirty=true;
    var config=Card(body,"协作与记录");
    var advice=Check(config,"提供工作方式建议，不自动派发任务",B(state,"advice"));
@@ -531,7 +532,7 @@ partial class Workspace {
    },true);
    Btn(row,"恢复原值",()=>{dirty=false;Go(6,false);});
    var usage=O(state,"usage");var model=O(state,"model");var perf=Card(body,"本机用量");
-   Say(perf,"本地模型   "+(!B(state,"semantic")?"已关闭":B(model,"cooldown")?"暂用规则":B(model,"loaded")?"已加载":"按需加载")+"   ·   排队 "+S(model,"waiting")+" / "+S(model,"capacity")+"   ·   本机服务 "+S(model,"rss")+" MiB");
+   Say(perf,"本地模型   "+(!B(state,"semantic")?"已关闭":!B(model,"nativeReady")?"系统不支持 BGE，使用轻量模型":B(model,"cooldown")?"暂用规则":B(model,"loaded")?"已加载":"按需加载")+"   ·   排队 "+S(model,"waiting")+" / "+S(model,"capacity")+"   ·   本机服务 "+S(model,"rss")+" MiB");
    Say(perf,"近期 "+S(usage,"samples")+" 次记忆输出，计量 "+S(usage,"tokens")+" Token，跳过 "+S(usage,"reused")+" 条重复内容。仅代表河图输出。");
  }
  void Logs(){

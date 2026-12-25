@@ -21,7 +21,7 @@ function category(e: unknown) {
       'CONTEXT_CHANGED_RETRY',
       'STALE_WORK',
       'NO_CHECKPOINT',
-      'UNSAFE_CONTEXT',
+      'UNSAFE_CONTEXT', 'INVALID_TOKEN_CAP', 'IN_PROGRESS',
       'BLOB_BUSY',
       'HANDOFF_READ_ONLY',
       'CONTENT_UNAVAILABLE',

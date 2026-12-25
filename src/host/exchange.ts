@@ -1,3 +1,4 @@
+import { restrictNewDirectory } from './windows-permissions.ts';
 import { join, dirname, isAbsolute } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import {
@@ -34,6 +35,7 @@ export async function importCopy(
   const staging = mkdtempSync(join(dirname(destination), '.hetu-import-'));
   const path = join(staging, 'data');
   try {
+    restrictNewDirectory(staging);
     const info = await receive({
       file,
       key,

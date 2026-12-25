@@ -4,7 +4,7 @@ export default defineConfig({
     include: ['tests/**/*.spec.ts'],
     environment: 'node',
     // Windows CI can spend several seconds flushing a file-backed SQLite migration.
-    ...(process.platform === 'win32' && process.env.CI ? { testTimeout: 20000 } : {}),
+    ...(process.platform === 'win32' ? { testTimeout: 30000, hookTimeout: 30000, maxWorkers: 3 } : {}),
     server: { deps: { external: [/node:sqlite/] } },
   },
 });

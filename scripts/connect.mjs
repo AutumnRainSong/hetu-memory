@@ -51,22 +51,44 @@ export function connect(root, folder, client, remove = false, alias = '') {
   config.hooks ??= {};
   if (typeof config.hooks !== 'object' || Array.isArray(config.hooks))
     throw Error('无法读取 hooks。');
+  // Match only our quoted invocation, including this root, workspace and identity.
+  const matches = (value) => {
+    if (typeof value !== 'string') return false;
+    const fields = value.trim().match(/"[^"\r\n]*"/g);
+    if (
+      !fields ||
+      value
+        .trim()
+        .replace(/"[^"\r\n]*"/g, '')
+        .trim()
+    )
+      return false;
+    const expected = command.match(/"[^"\r\n]*"/g);
+    return (
+      fields.length === expected.length &&
+      fields.every((v, i) =>
+        i === 0 && remove
+          ? /[\\/]node(?:\.exe)?"$/i.test(v)
+          : i === 2 && remove
+            ? /[\\/]src[\\/]host[\\/]hook\.ts"$/.test(v)
+            : v === expected[i],
+      )
+    );
+  };
   let changed = false;
   for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
     const entries = config.hooks[event] ?? [];
-    const match = entries.find((e) =>
-      e.hooks?.some(
-        (h) => h.command?.includes('/host/hook.ts"') || h.command?.includes('\\host\\hook.ts"'),
-      ),
+    const candidates = entries.filter((e) =>
+      e.hooks?.some((h) => /[\\/]host[\\/]hook\.ts"/.test(h.command)),
     );
-    if (match) {
-      if (match.hooks.length !== 1 || match.hooks[0].command !== command)
-        throw Error('已有其他河图连接，请先在原安装目录断开。');
-      if (remove) {
-        entries.splice(entries.indexOf(match), 1);
+    const owned = candidates.filter((e) => e.hooks.length === 1 && matches(e.hooks[0].command));
+    if (candidates.length !== owned.length) throw Error('已有其他河图连接，请先核对项目和助手。');
+    if (remove) {
+      for (const entry of owned) {
+        entries.splice(entries.indexOf(entry), 1);
         changed = true;
       }
-    } else if (!remove) {
+    } else if (!owned.length) {
       entries.push({ hooks: [{ type: 'command', command, timeout: 15 }] });
       changed = true;
     }
@@ -75,7 +97,7 @@ export function connect(root, folder, client, remove = false, alias = '') {
   }
   if (!remove && existsSync(binding) && current !== alias) throw Error('DISCONNECT_FIRST');
   if (!remove) openLocalProject(root, undefined, client, true, alias);
-  else rmSync(binding, { force: true });
+  const original = existsSync(file) ? readFileSync(file) : null;
   if (changed) {
     mkdirSync(dirname(file), { recursive: true });
     if (existsSync(file)) {
@@ -89,8 +111,20 @@ export function connect(root, folder, client, remove = false, alias = '') {
     }
     writeJson(file, config);
   }
-  if (!remove) writeJson(binding, { client, cwd, alias });
-  else rmSync(binding + '.activity', { force: true });
+  try {
+    if (!remove) writeJson(binding, { client, cwd, alias });
+    else rmSync(binding, { force: true });
+  } catch (error) {
+    if (
+      changed &&
+      JSON.stringify(JSON.parse(readFileSync(file, 'utf8'))) === JSON.stringify(config)
+    ) {
+      if (original) writeJson(file, JSON.parse(original.toString('utf8').replace(/^\uFEFF/, '')));
+      else rmSync(file, { force: true });
+    }
+    throw error;
+  }
+  if (remove) rmSync(binding + '.activity', { force: true });
   log(
     'hook.' + client + (remove ? '.disconnect' : '.connect'),
     'ok',

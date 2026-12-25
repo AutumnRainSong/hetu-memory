@@ -1,3 +1,4 @@
+import { restrictNewDirectory } from './windows-permissions.ts';
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,7 +22,7 @@ export function openPrivateMemory(
   const identity = JSON.stringify(['private-v1', ownerId, agentId, project]);
   const key = createHmac('sha256', secret).update(identity).digest();
   const directory = join(realpathSync(installation), 'AgentMemory');
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (mkdirSync(directory, { recursive: true, mode: 0o700 })) restrictNewDirectory(directory);
   const stat = lstatSync(directory);
   if (
     !stat.isDirectory() ||

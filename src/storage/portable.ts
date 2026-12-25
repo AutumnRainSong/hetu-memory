@@ -102,7 +102,7 @@ function validate(db: Db, { owner, project }: Scope) {
       throw Error('PROJECT_ISOLATION_REQUIRED');
   };
   reject(
-    "nodes WHERE owner_id IS NOT ? OR project_id IS NOT ? OR layer<>'project' OR agent_id IS NOT NULL",
+    "nodes WHERE owner_id IS NOT ? OR project_id IS NOT ? OR layer<>'project' OR visibility='owner' OR agent_id IS NOT NULL",
     owner,
     project,
   );

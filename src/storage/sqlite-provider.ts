@@ -232,12 +232,12 @@ export class SqliteStorageProvider implements StorageTx {
     // 层可见性 + visibility（与 isVisible 同构，落成 SQL）
     const layerCond = [
       `(n.layer='user_identity')`,
-      `(n.layer='project' AND n.project_id IN (${a.projectIds.length ? a.projectIds.map(() => '?').join(',') : "''"}))`,
+      `(n.layer='project' AND n.project_id IN (SELECT value FROM json_each(?)))`,
       `(n.layer='global' AND ${a.canReadGlobal ? '1' : '0'} = 1)`,
       `(n.layer IN ('agent_persona','private_annotation') AND n.agent_id = ?)`,
     ].join(' OR ');
     where.push(`(${layerCond})`);
-    params.push(...a.projectIds, a.agentId);
+    params.push(JSON.stringify(a.projectIds), a.agentId);
 
     // visibility 规则（shared_list 必须命中当前 Agent）
     where.push(

@@ -16,8 +16,11 @@ export function progressText(input: string, limit = 1800) {
   if (text.length <= limit) return text;
   const marker = '\n[…中间已省略…]\n';
   const tail = Math.floor((limit - marker.length) / 2);
-  return cut(text, limit - marker.length - tail) + marker +
-    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '');
+  return (
+    cut(text, limit - marker.length - tail) +
+    marker +
+    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '')
+  );
 }
 
 export function cut(text: string, n: number) {
@@ -45,12 +48,17 @@ export function fit<T extends Row>(
   if (!cap) return { rows, chars: full.length, tokens: undefined, clipped: 0 };
   const tokens = tokenCount(full);
   if (tokens <= cap) return { rows, chars: full.length, tokens, clipped: 0 };
-  const kept: T[] = [];
-  for (const row of rows) {
-    if (tokenCount(serialize([...kept, row])) <= cap) {
-      kept.push(row);
-      continue;
-    }
+  // Find a fitting prefix in logarithmic probes, then trim just the next row.
+  let start = 0,
+    end = rows.length;
+  while (start + 1 < end) {
+    const mid = (start + end) >>> 1;
+    if (tokenCount(serialize(rows.slice(0, mid))) <= cap) start = mid;
+    else end = mid;
+  }
+  const kept = rows.slice(0, start);
+  const row = rows[start];
+  if (row) {
     const shorten = (n: number) => trim(row, excerpt(row.text, n, focus) + '…');
     let lo = 0,
       hi = row.text.length;
@@ -60,7 +68,6 @@ export function fit<T extends Row>(
       else hi = mid;
     }
     if (lo >= 24) kept.push(shorten(lo));
-    break;
   }
   const sent = serialize(kept),
     used = tokenCount(sent);

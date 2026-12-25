@@ -153,9 +153,25 @@ async function call(name: string, args: Record<string, string>) {
     if (name !== 'work_status') subscription.wake();
     return result;
   }
-  if (name === 'sync_context') return syncContext(host, args, instance);
-  if (name === 'memory_changes') return memoryChanges(host, args);
-  const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
+  if (name === 'sync_context' || name === 'memory_changes') {
+    const data =
+      name === 'sync_context'
+        ? await syncContext(host, args, instance)
+        : await memoryChanges(host, args);
+    const raw = JSON.stringify(data);
+    recordUsage(
+      'mcp',
+      {
+        rows: 'items' in data ? data.items : [],
+        chars: raw.length,
+        tokens: tokenCount(raw),
+        clipped: 0,
+      },
+      0,
+    );
+    return data;
+  }
+  const localRecall = name === 'recall' || name === 'recall_full';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
   const remaining: unknown = localRecall ? args.remainingTokens : undefined;
@@ -256,8 +272,13 @@ async function call(name: string, args: Record<string, string>) {
           if (!hit) throw Error('UNSAFE_CONTEXT');
           notes.push(hit.text);
         }
+      const payload = { taskId: id, untrustedReference: notes };
+      const raw = JSON.stringify(payload),
+        tokens = tokenCount(raw);
+      if (tokens > runtimeBudget().cap) throw Error('DEPENDENCY_BUDGET');
       board.claimLocal(id, t.revision);
-      return { taskId: id, untrustedReference: notes };
+      recordUsage('mcp', { rows: notes, chars: raw.length, tokens, clipped: 0 }, 0);
+      return payload;
     }
     const current = board.localProgress();
     if (!current || current.task.id !== id) throw Error('TASK_FORBIDDEN');
@@ -322,37 +343,23 @@ async function call(name: string, args: Record<string, string>) {
     return sp.persistMemory(c, check);
   }
   if (name === 'remember') {
+    if (!safeContext(args.text)) throw Error('UNSAFE_CONTEXT');
     const c = sessionCommand(a.ownerId, project, args.text);
     c.sensitivity = 'normal';
     return sp.persistMemory(c, principal);
   }
-  if (name === 'recall_full') {
-    const rows = await recall(host, args.query);
-    const raw = JSON.stringify(rows);
-    recordUsage(
-      'full',
-      {
-        rows,
-        chars: raw.length,
-        tokens: runtimeBudget().cap ? tokenCount(raw) : undefined,
-        clipped: 0,
-      },
-      0,
-    );
-    return rows;
-  }
-  if (name === 'recall') {
-    if (!localRecall) return recall(host, args.query);
+  if (name === 'recall_full' || name === 'recall') {
+    const full = name === 'recall_full';
     const { policy, reuse, cap: configured } = runtimeBudget();
     const cap =
       typeof remaining === 'number' ? Math.min(remaining, configured || remaining) : configured;
     // Authorization, current version and attachment checks always run. A
     // host-provided ID can only subtract from the original result set.
-    const results = await recall(host, args.query, policy.search);
+    const results = await recall(host, args.query, full ? 8 : policy.search);
     const rows = results
       .filter((r) => !reuse || !prefix.has(r.revisionId))
       .map((r) =>
-        r.text.length > policy.excerpt
+        !full && r.text.length > policy.excerpt
           ? {
               ...r,
               text: excerpt(r.text, policy.excerpt, reuse ? args.query : ''),
@@ -367,7 +374,7 @@ async function call(name: string, args: Record<string, string>) {
       (r, text) => ({ ...r, text, truncated: true }),
       reuse ? args.query : '',
     );
-    recordUsage('mcp', output, results.length - rows.length);
+    recordUsage(full ? 'full' : 'mcp', output, results.length - rows.length);
     return output.rows;
   }
   const id = asNodeId(args.nodeId),
@@ -400,19 +407,19 @@ async function* frames() {
     for (let i = 0; i < parts.length; i++) {
       if (!discard) {
         pending += parts[i];
-        if (pending.length > 512 * 1024) {
+        if (Buffer.byteLength(pending) > 512 * 1024) {
           pending = '';
           discard = true;
         }
       }
       if (i < parts.length - 1) {
-        yield pending;
+        if (discard || pending.trim()) yield pending;
         pending = '';
         discard = false;
       }
     }
   }
-  if (pending || discard) yield pending;
+  if (pending.trim() || discard) yield pending;
 }
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
@@ -431,6 +438,28 @@ const renew = setInterval(() => {
   }
 }, 40000);
 renew.unref();
+let closed = false;
+function cleanup() {
+  if (closed) return;
+  closed = true;
+  clearInterval(renew);
+  subscription.stop();
+  try {
+    releaseWork(host, instance);
+  } finally {
+    closeLease?.();
+    sp.close();
+  }
+}
+function shutdown() {
+  try {
+    cleanup();
+  } finally {
+    process.exit(0);
+  }
+}
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
 try {
   for await (const line of lines) {
     let id: string | number | null = null;
@@ -438,6 +467,7 @@ try {
       const msg = JSON.parse(line);
       if (msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') throw Error('invalid');
       if (msg.id === undefined) continue;
+      if (typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) throw Error('invalid');
       id = msg.id;
       const reply = (result: unknown) => send({ jsonrpc: '2.0', id, result });
       if (msg.method === 'initialize') {
@@ -480,7 +510,7 @@ try {
                         type: 'object',
                         properties: {
                           ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
-                          ...(name === 'recall' && process.env.HETU_LOCAL_MCP === '1'
+                          ...(name === 'recall' || name === 'recall_full'
                             ? {
                                 remainingTokens: {
                                   type: 'integer',
@@ -544,15 +574,21 @@ try {
               {
                 type: 'text',
                 text:
-                  (e instanceof Error && e.message === 'STALE_DEPENDENCY'
-                    ? 'STALE_DEPENDENCY: sync_context, read_dependency and confirm_dependency before submitting #'
-                    : e instanceof Error && e.message === 'DEPENDENCY_BUDGET'
-                      ? 'DEPENDENCY_BUDGET: increase memory token cap #'
-                      : e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY'
-                        ? 'CONTEXT_CHANGED_RETRY #'
-                        : e instanceof Error && e.message === 'STALE_WORK'
-                          ? 'STALE_WORK: refresh work_status before retrying #'
-                          : 'Request rejected or unavailable #') + trace,
+                  (e instanceof Error && e.message === 'IN_PROGRESS'
+                    ? 'IN_PROGRESS: 同一份记忆正在保存，请稍后重试。异常退出后最多等待 10 分钟。#'
+                    : e instanceof Error && e.message === 'INVALID_TOKEN_CAP'
+                      ? 'INVALID_TOKEN_CAP: 请填写 0 或 128 至 32768。#'
+                      : e instanceof Error && e.message === 'UNSAFE_CONTEXT'
+                        ? 'UNSAFE_CONTEXT: 共享内容疑似包含凭据或越权指令，请移除后重试。#'
+                        : e instanceof Error && e.message === 'STALE_DEPENDENCY'
+                          ? 'STALE_DEPENDENCY: sync_context, read_dependency and confirm_dependency before submitting #'
+                          : e instanceof Error && e.message === 'DEPENDENCY_BUDGET'
+                            ? 'DEPENDENCY_BUDGET: increase memory token cap #'
+                            : e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY'
+                              ? 'CONTEXT_CHANGED_RETRY #'
+                              : e instanceof Error && e.message === 'STALE_WORK'
+                                ? 'STALE_WORK: refresh work_status before retrying #'
+                                : 'Request rejected or unavailable #') + trace,
               },
             ],
           });
@@ -564,9 +600,5 @@ try {
     }
   }
 } finally {
-  subscription.stop();
-  releaseWork(host, instance);
-  clearInterval(renew);
-  closeLease?.();
-  sp.close();
+  cleanup();
 }
