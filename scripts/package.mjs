@@ -75,6 +75,7 @@ for (const entry of [
   'README.md',
   'docs/images',
   'docs/SETUP.md',
+  'docs/ENDPOINT.md',
   'docs/CONTINUITY.md',
   'docs/ADVANCED.md',
   'docs/ARCHITECTURE.md',

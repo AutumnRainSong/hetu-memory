@@ -164,7 +164,7 @@ async function call(name: string, args: Record<string, string>) {
       {
         rows: 'items' in data ? data.items : [],
         chars: raw.length,
-        tokens: tokenCount(raw),
+        ...usageCount(raw),
         clipped: 0,
       },
       0,
@@ -426,7 +426,7 @@ const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
 const subscription = contextResource(host, send, instance);
 import { mcpLease } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { excerpt, fit, recordUsage, tokenCount } from './context-output.ts';
+import { excerpt, fit, recordUsage, tokenCount, usageCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;

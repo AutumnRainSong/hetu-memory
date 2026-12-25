@@ -46,7 +46,16 @@ import type { Db } from '../storage/blob-lifecycle.ts';
 import { connect } from '../../scripts/connect.mjs';
 
 function recentUsage(root: string) {
-  const total = { samples: 0, chars: 0, measured: 0, tokens: 0, reused: 0, clipped: 0 };
+  const total = {
+    samples: 0,
+    chars: 0,
+    bounded: 0,
+    upperBound: 0,
+    measured: 0,
+    tokens: 0,
+    reused: 0,
+    clipped: 0,
+  };
   try {
     const dir = join(root, 'logs');
     const file = join(dir, 'hetu-' + new Date().toISOString().slice(0, 10) + '.jsonl');
@@ -71,7 +80,7 @@ function recentUsage(root: string) {
           )
             continue;
           if (
-            ![r.chars, r.reused, r.clipped, r.tokens ?? 0].every(
+            ![r.chars, r.reused, r.clipped, r.tokens ?? 0, r.upperBound ?? 0].every(
               (x) => Number.isSafeInteger(x) && x >= 0 && x < 1000000,
             )
           )
@@ -82,6 +91,9 @@ function recentUsage(root: string) {
           if (typeof r.tokens === 'number') {
             total.measured++;
             total.tokens += r.tokens;
+          } else if (typeof r.upperBound === 'number') {
+            total.bounded++;
+            total.upperBound += r.upperBound;
           }
           if (++total.samples === 50) break;
         } catch {

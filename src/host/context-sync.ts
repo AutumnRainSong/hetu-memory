@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { asRevisionId, type RevisionId } from '../storage/types.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { cut, excerpt, progressText, tokenCount } from './context-output.ts';
+import { cut, excerpt, progressText, fitsBudget } from './context-output.ts';
 import { readMemory, readSource } from './recall.ts';
 import { safeContext } from './guard.ts';
 import type { openHost } from './runtime.ts';
@@ -266,7 +266,7 @@ export function pack(
     collaboration: undefined as { key: string; alerts: unknown[]; more: number } | undefined,
   };
   let omittedAlerts = false;
-  const fits = () => !Number.isFinite(limit) || tokenCount(JSON.stringify(packet)) <= limit;
+  const fits = () => !Number.isFinite(limit) || fitsBudget(JSON.stringify(packet), limit);
   if (!fits()) return { referenceOnly: warning, limited: true, reset: true };
   const max =
     policy.search +
@@ -496,7 +496,7 @@ export async function memoryChanges(host: Host, input: Record<string, unknown>) 
     more: consumed < hits.length || hits.length === 100,
     ...(blocked ? { blocked: true } : {}),
   });
-  const fits = () => !Number.isFinite(limit) || tokenCount(JSON.stringify(page())) <= limit;
+  const fits = () => !Number.isFinite(limit) || fitsBudget(JSON.stringify(page()), limit);
   for (const hit of hits) {
     if (items.length >= policy.search) break;
     const id = hit.revision_id;

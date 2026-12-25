@@ -21,7 +21,9 @@ function category(e: unknown) {
       'CONTEXT_CHANGED_RETRY',
       'STALE_WORK',
       'NO_CHECKPOINT',
-      'UNSAFE_CONTEXT', 'INVALID_TOKEN_CAP', 'IN_PROGRESS',
+      'UNSAFE_CONTEXT',
+      'INVALID_TOKEN_CAP',
+      'IN_PROGRESS',
       'BLOB_BUSY',
       'HANDOFF_READ_ONLY',
       'CONTENT_UNAVAILABLE',
@@ -68,6 +70,7 @@ export function log(
     count?: number;
     chars?: number;
     tokens?: number;
+    upperBound?: number;
     clipped?: number;
     reused?: number;
     actor?: string;

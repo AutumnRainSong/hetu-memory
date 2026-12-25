@@ -327,7 +327,7 @@ async function refreshStatus(){
  collaborationCards(d);
  if(d.usage){
  const u=d.usage;
- $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
+ $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':'')+(u.bounded?'　·　另有 '+u.bounded+' 次短输出合计不超过 '+u.upperBound+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
  }
  if(page==='options'&&needsOptions){
  needsOptions=false;$('modes').replaceChildren();

@@ -9,7 +9,7 @@ import {
   historyBlock,
 } from './context-policy.ts';
 import { runtimeBudget } from './budget.ts';
-import { recordUsage, tokenCount, progressText } from './context-output.ts';
+import { fitsBudget, usageCount, recordUsage, tokenCount, progressText } from './context-output.ts';
 import { stableContext } from './context-sync.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
@@ -277,9 +277,9 @@ async function handle() {
     });
     if (notes.length) parts.unshift(historyBlock(notes));
     // Never let an optional suggestion displace context or exceed its budget.
-    while (parts.length && tokenCount(parts.join('\n')) > cap) parts.pop();
+    while (parts.length && !fitsBudget(parts.join('\n'), cap)) parts.pop();
     const payload = parts.join('\n');
-    recordUsage('auto', { ...result, chars: payload.length, tokens: tokenCount(payload) }, reused);
+    recordUsage('auto', { ...result, chars: payload.length, ...usageCount(payload) }, reused);
     return parts.length
       ? {
           hookSpecificOutput: {

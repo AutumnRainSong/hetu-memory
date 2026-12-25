@@ -1,4 +1,4 @@
-import { recordUsage, tokenCount } from './context-output.ts';
+import { recordUsage, usageCount } from './context-output.ts';
 import { createHash } from 'node:crypto';
 import { resource, syncContext, version } from './context-sync.ts';
 import { activity, nextExpiry, workView, type Activity } from './collaboration.ts';
@@ -118,8 +118,8 @@ export function contextResource(host: Host, send: (frame: object) => void, insta
     if (!resources.some((r) => r.uri === uri)) throw Error('invalid');
     if (method === 'resources/read') {
       const data = await read(uri);
-      const text=JSON.stringify(data);
-      recordUsage('mcp',{rows:[data],chars:text.length,tokens:tokenCount(text),clipped:0},0);
+      const text = JSON.stringify(data);
+      recordUsage('mcp', { rows: [data], chars: text.length, ...usageCount(text), clipped: 0 }, 0);
       return { contents: [{ uri, mimeType: 'application/json', text }] };
     }
     if (method === 'resources/unsubscribe') stamps.delete(uri);

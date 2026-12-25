@@ -3,11 +3,23 @@ import { log } from './log.ts';
 const require = createRequire(import.meta.url);
 // Loading the full vocabulary in every short-lived hook would slow down the
 // default path. No provider calls. Interpret special token strings as text.
+let initialized = false;
 export function tokenCount(text: string): number {
   if (!text) return 0;
   const { countTokens } =
     require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
+  initialized = true;
   return countTokens(text, { disallowedSpecial: new Set() });
+}
+// Every o200k_base token consumes at least one UTF-8 byte. This proves fit
+// without loading a vocabulary into every concurrent short-lived process.
+export function fitsBudget(text: string, cap: number) {
+  return Buffer.byteLength(text) <= cap || tokenCount(text) <= cap;
+}
+export function usageCount(text: string) {
+  return initialized || !text
+    ? { tokens: tokenCount(text) }
+    : { tokens: undefined, upperBound: Buffer.byteLength(text) };
 }
 // Never treat a long model response as a verified decision. Mark omissions explicitly.
 export function progressText(input: string, limit = 1800) {
@@ -43,8 +55,11 @@ export function fit<T extends Row>(
   cap: number,
   trim: (row: T, text: string) => T,
   focus = '',
+  quick = false,
 ) {
   const full = serialize(rows);
+  if (quick && !initialized && Buffer.byteLength(full) <= cap)
+    return { rows, chars: full.length, ...usageCount(full), clipped: 0 };
   if (!cap) return { rows, chars: full.length, tokens: undefined, clipped: 0 };
   const tokens = tokenCount(full);
   if (tokens <= cap) return { rows, chars: full.length, tokens, clipped: 0 };
@@ -75,13 +90,14 @@ export function fit<T extends Row>(
 }
 export function recordUsage(
   channel: 'auto' | 'mcp' | 'full',
-  result: { rows: unknown[]; chars: number; tokens?: number; clipped: number },
+  result: { rows: unknown[]; chars: number; tokens?: number; upperBound?: number; clipped: number },
   reused: number,
 ) {
   log('context.' + channel, 'ok', {
     count: result.rows.length,
     chars: result.chars,
     tokens: result.tokens,
+    upperBound: result.tokens === undefined ? result.upperBound : undefined,
     clipped: result.clipped,
     reused,
   });

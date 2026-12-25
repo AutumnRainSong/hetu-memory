@@ -78,3 +78,42 @@ it('bounds transfer size before verification or parsing', () => {
     unpack({ payload: 'x'.repeat(32 * 1024 * 1024 + 1), mac: '' }, Buffer.alloc(32), 'o', 'p'),
   ).toThrow('LUOSHU_LIMIT');
 });
+
+import { execFileSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+it('keeps the host alive and cools down if an inference process exits mid-request', () => {
+  const dir = mkdtempSync(join(process.cwd(), '.isolated-model-'));
+  try {
+    cpSync('src', join(dir, 'src'), { recursive: true });
+    const model = join(dir, 'models', 'bge');
+    mkdirSync(model, { recursive: true });
+    writeFileSync(join(model, 'model.onnx'), 'fixture');
+    writeFileSync(join(model, 'inference.mjs'), "process.once('message',()=>process.exit(76));");
+    const script = [
+      "import {similarity,modelHealth} from './src/coordination/semantic.ts';",
+      "const first=await similarity('one','two');",
+      "const next=await similarity('three','four');",
+      'console.log(JSON.stringify({first,next,...modelHealth()}));',
+    ].join('\n');
+    const r = JSON.parse(
+      execFileSync(
+        process.execPath,
+        ['--experimental-transform-types', '--input-type=module', '-e', script],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          timeout: 10000,
+          env: { ...process.env, HETU_SEMANTIC: '1' },
+        },
+      ),
+    );
+    expect(r).toMatchObject({ first: null, next: null, loaded: false, waiting: 0 });
+    if (r.nativeReady) {
+      expect(r.failures).toBe(1);
+      expect(r.cooldown).toBeGreaterThan(0);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 4 });
+  }
+}, 15000);

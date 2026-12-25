@@ -533,7 +533,7 @@ partial class Workspace {
    Btn(row,"恢复原值",()=>{dirty=false;Go(6,false);});
    var usage=O(state,"usage");var model=O(state,"model");var perf=Card(body,"本机用量");
    Say(perf,"本地模型   "+(!B(state,"semantic")?"已关闭":!B(model,"nativeReady")?"系统不支持 BGE，使用轻量模型":B(model,"cooldown")?"暂用规则":B(model,"loaded")?"已加载":"按需加载")+"   ·   排队 "+S(model,"waiting")+" / "+S(model,"capacity")+"   ·   本机服务 "+S(model,"rss")+" MiB");
-   Say(perf,"近期 "+S(usage,"samples")+" 次记忆输出，计量 "+S(usage,"tokens")+" Token，跳过 "+S(usage,"reused")+" 条重复内容。仅代表河图输出。");
+   Say(perf,"近期 "+S(usage,"samples")+" 次记忆输出，精确计量 "+S(usage,"measured")+" 次，共 "+S(usage,"tokens")+" Token。另有 "+S(usage,"bounded")+" 次短输出合计不超过 "+S(usage,"upperBound")+" Token。跳过 "+S(usage,"reused")+" 条重复内容。仅代表河图输出。");
  }
  void Logs(){
   var box=Card(body,"本机运行状况");

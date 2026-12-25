@@ -119,6 +119,7 @@ export function contextNotes(
     cap,
     (row, text) => ({ ...row, text, truncated: true }),
     options.reuse === false ? '' : options.prompt,
+    true,
   );
   if (session && reuse) {
     for (let i = 0; i < result.rows.length; i++) {
