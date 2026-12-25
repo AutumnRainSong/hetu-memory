@@ -81,6 +81,7 @@ for (const entry of [
   'docs/ARCHITECTURE.md',
   'scripts/hetu.mjs',
   'scripts/demo.mjs',
+  'scripts/device-check.mjs',
   'scripts/connect.mjs',
   win ? 'Start.cmd' : 'start.sh',
 ]) {
@@ -100,3 +101,11 @@ execFileSync(
 execFileSync(exe, ['--experimental-transform-types', join(out, 'scripts', 'hetu.mjs'), '--help'], {
   stdio: 'inherit',
 });
+
+if(win) {
+  writeFileSync(join(out,'HeTu-Check.cmd'),[
+    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --experimental-transform-types "%~dp0scripts\\device-check.mjs"',
+    'if errorlevel 1 echo Check failed. Please keep this window open.','pause',''
+  ].join('\r\n'));
+  execFileSync(exe,['--experimental-transform-types',join(out,'scripts','device-check.mjs'),'--ci'],{stdio:'inherit'});
+}

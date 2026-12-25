@@ -20,7 +20,7 @@ export async function recall(
     vector && model
       ? await hybridRecall(sp, currentAuth, query, vector, 8, { model: model.id, project })
       : await sp.query(
-          { text: query, scope: { layer: 'project', project_id: project } },
+          { text: query, limit: 8, scope: { layer: 'project', project_id: project } },
           currentAuth,
         );
   const result = [];

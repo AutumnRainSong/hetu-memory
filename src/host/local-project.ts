@@ -1,4 +1,5 @@
-import { restrictNewDirectory } from './windows-permissions.ts';
+import { createWorkspace, dataRoot, regular } from './layout.ts';
+import { restrictNewDirectory, secureLibrary } from './windows-permissions.ts';
 import { projectBudget, validLevel, validCap } from './budget.ts';
 import {
   createPrivateKey,
@@ -83,6 +84,7 @@ export function openLocalProject(
   enroll = false,
   alias = '',
   received = false,
+  folder?: string,
 ) {
   const root = resolve(directory);
   const settingsFile = join(root, 'project.json');
@@ -107,14 +109,14 @@ export function openLocalProject(
   }
   validateSettings(settings);
 
-  const dbPath = join(root, 'memory.sqlite');
-  if (
-    !initial &&
-    !['memory.sqlite', 'project-signing-key.pem', 'public.pem', 'blobs'].every((f) =>
-      existsSync(join(root, f)),
-    )
-  )
-    throw Error('项目文件缺失，请恢复完整的项目目录。');
+  const embedded = initial && folder ? createWorkspace(folder) : undefined;
+  const data = embedded?.dir ?? dataRoot(root);
+  const dbPath = join(data, 'memory.sqlite');
+  if (!initial) {
+    if (![dbPath, join(data,'blobs'), join(root,'project-signing-key.pem'),join(root,'public.pem')].every(f=>existsSync(f)))
+      throw Error('项目文件缺失，请恢复完整的项目目录。');
+    for (const f of [dbPath, settingsFile, join(root,'project-signing-key.pem'),join(root,'public.pem')]) regular(f);
+  }
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const assistant = client
     ? settings.agent + '-' + client + (alias ? '-' + alias : '')
@@ -134,7 +136,8 @@ export function openLocalProject(
   if (!existsSync(publicFile)) writeFileSync(publicFile, publicPem, { flag: 'wx' });
   if (readFileSync(publicFile, 'utf8') !== publicPem) throw Error('项目公钥与签名密钥不匹配。');
 
-  const blobRoot = join(root, 'blobs');
+  secureLibrary(root,!!initial);
+  const blobRoot = join(data, 'blobs');
   mkdirSync(blobRoot, { recursive: true, mode: 0o700 });
   const registering = !!initial || !!(enroll && client);
   const db = new DatabaseSync(dbPath);
@@ -175,7 +178,9 @@ export function openLocalProject(
     db.close();
   }
 
+  if (embedded) writeJson(join(root,'worktree.json'),{folder:embedded.folder,localId:embedded.localId});
   const common = {
+    HETU_CONTROL: root,
     HETU_DB: dbPath,
     HETU_BLOBS: blobRoot,
     HETU_OWNER: settings.workspace,

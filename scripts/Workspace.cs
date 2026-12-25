@@ -75,6 +75,10 @@ partial class Workspace {
  static string Failure(string code){
   switch(code){
    case "UNSAFE_CONTEXT":return "可能含有凭据或越权指令，未保存。请移除敏感内容后再试。";
+   case "PRIVATE_REVIEW":return "原库有私有或归属不明的旧记录，迁移已暂停，原库仍可用。";
+   case "MOVE_BUSY":return "请关闭已连接的 Agent，结束运行中的任务，等待未完成的写入和清理结束后重试。";
+   case "WORKSPACE_CONFLICT":return "该文件夹已经有 .hetu。为保护已有记忆，河图没有覆盖它。请从原项目打开。";
+   case "VERIFY_FAILED":return "记忆库或附件校验失败，仍使用原库。请检查原库和磁盘。";
    case "ALREADY_BOUND":return "原工作目录仍存在，请通过打开文件夹切换。";
    case "INVALID_LABEL":return "备注最多 24 字，请使用文字、数字、空格或 . _ -。";
    case "INVALID_PATH":case "INVALID_FOLDER":return "请检查文件或文件夹是否仍然存在。";
@@ -196,7 +200,7 @@ partial class Workspace {
   Say(heroText,fresh?"欢  迎  使  用":"当  前  项  目",13,"#D8F9F3",true);
   var heading=Say(heroText,fresh?"从一个文件夹开始":S(current,"title"),30,"#FFFFFF",true);
   heading.MaxWidth=510;heading.HorizontalAlignment=HorizontalAlignment.Left;
-  var path=Say(heroText,fresh?"选择你正在工作的项目，河图会在本机为它建立记忆库。":S(current,"folder")==""?"未关联工作目录":S(current,"folder"),14,"#D8F4F7");path.MaxWidth=490;path.HorizontalAlignment=HorizontalAlignment.Left;
+  var path=Say(heroText,fresh?"选择你正在工作的项目，河图将在其中创建 .hetu 保存共享记忆和附件。":S(current,"folder")==""?"未关联工作目录":S(current,"folder"),14,"#D8F4F7");path.MaxWidth=490;path.HorizontalAlignment=HorizontalAlignment.Left;
   var commands=Row(heroText);
   if(fresh){Btn(commands,"打开项目文件夹",OpenFolder);Btn(commands,"从 Agent 获取目录",Request);}
   else{if(B(doc,"write"))Btn(commands,"写一条记忆",Compose);Btn(commands,"连接 Agent",()=>Go(3));Btn(commands,"切换项目",()=>Go(2));}
@@ -222,7 +226,7 @@ partial class Workspace {
   Rule(live);Say(live,count==0?"暂时没有任务":"已完成 "+done+" / "+count+" 项任务",14,Ink,true);
   if(count>0)Put(live,new ProgressBar{Maximum=count,Value=done,Height=6,Foreground=BrushOf(Sea),Margin=new Thickness(0,7,0,7)});
   var buttons=Row(live);Btn(buttons,"工作动态",()=>Go(4));Btn(buttons,"任务看板",()=>Go(5));
-  var storage=Card(r,"存放位置");Location(storage,"项目记忆库",S(state,"root"));Private(storage);
+  var storage=Card(r,"存放位置");Location(storage,"项目记忆库",S(state,"dataRoot"));Private(storage);
   Btn(Row(storage),"项目与备份",()=>Go(2));
  }
  void Compose(){
@@ -289,12 +293,16 @@ partial class Workspace {
      Run(async()=>Imported(await PanelCall(new{action="import",receipt,keyPath})));
     },true);return;
    }
-   var main=Card(body,"当前项目   ·   "+S(current,"title"));Location(main,"工作文件夹",S(current,"folder"));Location(main,"项目记忆库",S(state,"root"));Private(main);
-   Say(main,"记忆保存在本机。仅复制工作文件夹不会带走项目记忆。",13);
-   var tools=Row(main);Btn(tools,"打开其他文件夹",OpenFolder,true);Btn(tools,"复制记忆库路径",()=>Copy(S(state,"root")));
+   var main=Card(body,"当前项目   ·   "+S(current,"title"));Location(main,"工作文件夹",S(current,"folder"));Location(main,"项目记忆库",S(state,"dataRoot"));Private(main);
+   Say(main,B(current,"embedded")?"共享记忆和附件跟随工作文件夹。复制或同步整个目录也会带走它们。私有笔记和密钥只保留在此账户。":"共享记忆仍在原库。关联工作文件夹后可迁移，原库保留为只读备份。",13);
+   if(B(current,"embedded")&&File.Exists(Path.Combine(S(state,"root"),"memory.sqlite")))Location(main,"迁移前的只读备份",S(state,"root"));
+   var tools=Row(main);Btn(tools,"打开其他文件夹",OpenFolder,true);Btn(tools,"复制记忆库路径",()=>Copy(S(state,"dataRoot")));
    Btn(tools,S(current,"folder")==""?"关联工作文件夹":"重新关联",()=>{
      var folder=Folder();if(folder!=null&&Confirm("只更新此库的关联目录，不移动任何文件。原目录仍存在时不能更换。\n"+folder))Switch(new{action="bind",folder});
    });
+   if(!B(current,"embedded")&&!B(state,"locked")&&S(current,"folder")!="")Btn(tools,"迁移到工作区",()=>{
+     if(Confirm("请先关闭 Agent。将复制并校验共享记忆及附件，保留原库为只读备份。私有笔记与密钥留在用户目录。请确认此目录不会同步给无关人员。\n"+Path.Combine(S(current,"folder"),".hetu")))Switch(new{action="moveMemory",confirm="迁移到工作区"},2);
+   },true);
    Btn(tools,"找回旧版项目",Old);
    var list=Card(body,"切换项目");var search=Field(list);search.ToolTip="按名称或目录搜索";
    var entries=Put(list,new StackPanel());
@@ -326,7 +334,7 @@ partial class Workspace {
   string folder=S(current,"folder"),output="";
   var location=Say(box,folder==""?"请先选择代码文件夹":folder);var choices=Row(box);var preview=new StackPanel();
   Btn(choices,"选择代码目录",()=>{var f=Folder();if(f!=null){folder=f;location.Text=f;preview.Children.Clear();}});
-  var dest=Say(box,"默认保存在记忆库的 exports 文件夹");
+  var dest=Say(box,"默认保存在用户目录下当前项目的 exports 文件夹");
   Btn(choices,"保存到…",()=>{var f=Folder();if(f!=null){output=f;dest.Text=f;}});
   options.SelectionChanged+=(s,e)=>preview.Children.Clear();
   Btn(choices,"预览文件",()=>{

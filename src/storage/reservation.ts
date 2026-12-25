@@ -8,13 +8,14 @@
  *
  *  时间常量单源：
  *   - GRACE = 5 秒（容忍未来回拨抖动）
- *   - RESERVE_LEASE_SECONDS = 600 秒（Reservation 租约）
+ *   - RESERVE_LEASE_SECONDS = 60 秒（Reservation 租约）
  */
-import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Db } from './migrate.ts';
 
 export const GRACE = 5;
-export const RESERVE_LEASE_SECONDS = 600;
+export const RESERVE_LEASE_SECONDS = 60;
 
 export type LeaseStatus = 'VALID' | 'EXPIRED' | 'QUARANTINE';
 export type ReservationState = 'WRITING' | 'ACTIVE' | 'DELETING' | 'DELETED';
@@ -66,8 +67,23 @@ export function leaseStatusOf(reserveAt: number | null, now: number = Math.floor
 }
 
 /** 生成一个随机 reservation token（不可复用、不可预测）。 */
+const machine = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
+
+function writerExited(token: string) {
+  const match = /^tok-[0-9a-f-]{36}\.([0-9a-f]{16})\.(\d{1,10})$/.exec(token);
+  if (!match || match[1] !== machine) return false;
+  const pid = Number(match[2]);
+  if (!pid || pid > 2147483647 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
 export function newReserveToken(): string {
-  return `tok-${randomUUID()}`;
+  return 'tok-' + randomUUID() + '.' + machine + '.' + process.pid;
 }
 
 /**
@@ -198,7 +214,7 @@ export type TakeoverResult =
   | { ok: false; error: 'EXPIRED' | 'NOT_OWNER' | 'QUARANTINE' | 'STATE_CONFLICT' };
 
 /**
- * Takeover（A7 修正）：仅当旧 WRITING 已过期且非隔离时，同事务
+ * Takeover（A7 修正）：仅当旧 WRITING 已过期或本机写入进程退出且非隔离时，同事务
  *   ① 旧 WRITING→DELETING，并同步清旧 token/at（满足正式 CHECK）
  *   ② 同对象 gen+1 → 新 WRITING（新 token/新 at）
  *   ③ 旧代 Cleanup task 以 **pending** 入库（gen=oldGen，无 claim 身份）
@@ -206,9 +222,10 @@ export type TakeoverResult =
  */
 export function takeoverReservation(db: Db, a: TakeoverArgs): TakeoverResult {
   const now = Math.floor(Date.now() / 1000);
-  if (leaseStatusOf(a.oldReserveAt, now) !== 'EXPIRED') return { ok: false, error: 'EXPIRED' };
+  const status = leaseStatusOf(a.oldReserveAt, now);
+  if (status === 'QUARANTINE' || (status !== 'EXPIRED' && !writerExited(a.oldToken))) return { ok: false, error: 'EXPIRED' };
 
-  // ② 旧 WRITING → DELETING（清 token/at），精确身份 + 非隔离 + 已过期
+  // ② 旧 WRITING → DELETING（清 token/at），精确身份 + 非隔离 + 可接管
   const step1 = db
     .prepare(
       `UPDATE blob_objects

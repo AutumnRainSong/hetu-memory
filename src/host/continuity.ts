@@ -5,7 +5,7 @@ import type { Db } from '../storage/migrate.ts';
 import type { openHost } from './runtime.ts';
 import { safeContext } from './guard.ts';
 
-export const build = '20261225.1';
+export const build = '20261225.2';
 type Host = ReturnType<typeof openHost>;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 function turnKey(root: string, create = false) {
@@ -108,7 +108,7 @@ export function captureTurn(
           ...args,
           role,
           hash(text),
-          protect(dirname(process.env.HETU_DB!), text, [...args, role, hash(text)]),
+          protect((process.env.HETU_CONTROL || dirname(process.env.HETU_DB!)), text, [...args, role, hash(text)]),
         ).lastInsertRowid;
       if (revision) {
         db.prepare('INSERT INTO original_links(turn,revision) VALUES(?,?)').run(id, revision);

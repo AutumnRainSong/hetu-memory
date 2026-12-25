@@ -15,6 +15,9 @@ import { build, access, inspectTurns } from './continuity.ts';
 import { modelHealth } from '../coordination/semantic.ts';
 import { authorizeObservation, changes } from './observe.ts';
 import { overview } from './collaboration.ts';
+import { privateHost } from './vault.ts';
+import { dataRoot } from './layout.ts';
+import { relocate } from './relocate.ts';
 import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
 import { fork } from 'node:child_process';
@@ -179,8 +182,12 @@ async function launch(env: Record<string, string>) {
 }
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
   let busy = false;
-  const installation = process.env.HETU_PRIVATE_INSTALLATION,
-    keyPath = process.env.HETU_PRIVATE_KEY_FILE;
+  let installation:string|undefined,keyPath:string|undefined;
+  try {
+    const vault = privateHost(root);
+    installation = vault.HETU_PRIVATE_INSTALLATION;
+    keyPath = vault.HETU_PRIVATE_KEY_FILE;
+  } catch { log('private.open','error',{code:'UNSAFE_KEY'}); }
   const settings = join(root, 'project.json');
   const locked = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
   return async (input: Record<string, unknown>, trace: string) => {
@@ -192,7 +199,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const snapshot = connectionSnapshot(root);
     const links = bindings(root, base, snapshot);
     if (action === 'status') {
-      const free = statfsSync(root);
+      const storage = dataRoot(root);
+      const free = statfsSync(storage);
       const agents = db
         .prepare(
           `SELECT a.agent_id,a.disabled,coalesce(p.pending,0) AS pending
@@ -236,7 +244,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         semantic: s.semantic !== false,
         autoSave: s.autoSave !== false,
         free: Math.floor((free.bavail * free.bsize) / 1048576),
-        dbSize: lstatSync(join(root, 'memory.sqlite')).size,
+        dataRoot: storage,
+        dbSize: lstatSync(join(storage, 'memory.sqlite')).size,
         logs: input.logs ? logs(root) : [],
         counts: db
           .prepare(
@@ -249,6 +258,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     if (
       typeof action !== 'string' ||
       ![
+        'moveMemory',
         'savePersonal',
         'restorePersonal',
         'pick',
@@ -301,16 +311,21 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         if (req) rmSync(join(home(), 'requests', req.id), { force: true });
         return { message: '已移除请求。' };
       }
-      async function switchTo(target: string) {
-        if (target === root) {
+      async function switchTo(target: string,reload=false) {
+        if (!reload && target === root) {
           remember(root);
           return { message: '当前项目已就绪。' };
         }
-        if (process.env.HETU_DESKTOP === '1' && process.send) return switchDesktop(target);
+        if (process.env.HETU_DESKTOP === '1' && process.send) return switchDesktop(target,reload);
         const next = openLocalProject(target);
         const url = await launch(next.dashboardEnv);
         remember(target);
         return url;
+      }
+      if (action === 'moveMemory') {
+        if (!s.canCreate || !s.canWrite || str('confirm')!=='迁移到工作区') throw Error('DENIED');
+        relocate(root,()=>connectionSnapshot(root).online.size>0);
+        return await switchTo(root,true);
       }
       if (action === 'workspace' || action === 'bind') {
         const request = requests().find((r) => r.id === str('id') && r.folder === folder);

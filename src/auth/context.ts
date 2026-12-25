@@ -114,9 +114,8 @@ export function isVisible(auth: AuthContext, scope: ScopeView, sensitivity: Sens
   // 4) visibility 语义（R2 P0-A3：shared_list 必须真正执行）
   switch (scope.visibility) {
     case 'owner':
-      // Existing project data uses owner as the workspace boundary (R3-07).
-      // Personal material belongs in a private store, never in a project archive.
-      return true;
+      // Old project rows have no verified private recipient. Never publish them implicitly.
+      return scope.layer !== 'project';
     case 'project_agents':
       // 项目内共享：层校验已保证 project 成员资格
       return scope.layer === 'project' ? scope.project_id !== null : true;

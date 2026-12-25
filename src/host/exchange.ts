@@ -1,3 +1,4 @@
+import { dataRoot } from './layout.ts';
 import { restrictNewDirectory } from './windows-permissions.ts';
 import { join, dirname, isAbsolute } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
@@ -97,13 +98,13 @@ export async function publishProject(
     keyPath = join(keys, id + '.key');
   writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
   const scope = { owner: s.workspace, project: s.project };
-  const dbPath = join(root, 'memory.sqlite'),
+  const dbPath = join(dataRoot(root), 'memory.sqlite'),
     output = join(dir, 'project.pm');
   try {
     const opts = {
       ...scope,
       dbPath,
-      blobRoot: join(root, 'blobs'),
+      blobRoot: join(dataRoot(root), 'blobs'),
       device: id,
       output,
       key,

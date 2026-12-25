@@ -362,11 +362,11 @@ function renderStudio(d){
  $('project').textContent=c.title+'  ▾';
  $('contextName').textContent=d.locked?'已移交 · 只读':first?'开始使用':'当前项目';
  $('activeTitle').textContent=first?'从一个文件夹开始':c.title;
- $('activePath').textContent=first?'选择你正在工作的文件夹，河图会为它单独保存记忆。不会扫描或更改里面的文件。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
+ $('activePath').textContent=first?'选择你正在工作的文件夹，河图将在其中创建 .hetu 保存共享记忆和附件。请留意云盘同步范围。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
  $('choose').textContent=first?'打开项目文件夹':data?.write?'写一条记忆':'查看记忆';
  $('alternate').textContent=first?'从 Agent 获取目录':'连接 Agent';
  $('intro').hidden=!first;$('everyday').hidden=first;
- const loc=$('locationInfo');loc.replaceChildren();locationPair(loc,'项目记忆库',c.root);
+ const loc=$('locationInfo');loc.replaceChildren();locationPair(loc,'项目记忆库',c.memory);
  locationPair(loc,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');
  if(!$('sourceDir').value&&c.folder&&!$('sourceDir').dataset.edited)$('sourceDir').value=c.folder;
  const stats=$('metrics'),online=Number(d.mcp)+d.links.filter(b=>b.status==='MCP 通道在线').length;
@@ -386,9 +386,11 @@ function renderStudio(d){
  if(!active)add(row,'button','打开').onclick=()=>run('open',{destination:p.root},go);
  add(row,'b',p.title+(active?'　·　当前项目':''));
  locationPair(row,'工作文件夹',p.folder||'未关联');
- locationPair(row,'项目记忆库',p.root);
+ locationPair(row,'项目记忆库',p.memory);
+ if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button','迁移到工作区').onclick=()=>{
+ if(confirm('请关闭 Agent，迁移共享记忆和附件至 '+p.folder+'/.hetu？原库将保留为只读备份。请确认目录不会同步给无关人员。'))run('moveMemory',{confirm:'迁移到工作区'},go)};
  if(active){locationPair(row,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');
- add(row,'button','复制记忆库路径','plain').onclick=()=>copy(p.root)}
+ add(row,'button','复制记忆库路径','plain').onclick=()=>copy(p.memory)}
  }
  }
  renderOffers(x);updateSetup(d);

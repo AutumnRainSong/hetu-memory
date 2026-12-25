@@ -52,6 +52,7 @@ function readDashboardConfig(file) {
   for (const key of ['HETU_ADVICE', 'HETU_AUTO_SAVE', 'HETU_SEMANTIC']) {
     if (config[key] === '0' || config[key] === '1') values[key] = config[key];
   }
+  if (typeof config.HETU_CONTROL === 'string' && join(config.HETU_CONTROL,'public.pem') === config.HETU_PUBLIC_KEY) values.HETU_CONTROL=config.HETU_CONTROL;
   return values;
 }
 
@@ -266,7 +267,10 @@ async function desktop() {
         if (m?.id && m.root) {
           let url;
           try {
+            const reload = m.reload === true && m.root === root && children.get(root)?.child === child;
+            if (reload) children.delete(root);
             url = await activate(m.root);
+            if (reload) setTimeout(() => { if (child.connected) child.disconnect(); }, 1500).unref();
             remember(m.root);
             console.log(url);
           } catch {

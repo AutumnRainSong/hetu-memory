@@ -80,7 +80,7 @@ export function log(
   db = process.env.HETU_DB,
 ) {
   const now = new Date();
-  const dir = join(db ? dirname(db) : join(homedir(), '.hetu'), 'logs');
+  const dir = join(db ? (db === process.env.HETU_DB && process.env.HETU_CONTROL || dirname(db)) : join(homedir(), '.hetu'), 'logs');
   const day = 'hetu-' + now.toISOString().slice(0, 10);
   const file = join(dir, day + '.jsonl');
   try {

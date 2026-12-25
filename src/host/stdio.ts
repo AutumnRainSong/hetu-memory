@@ -474,7 +474,7 @@ try {
         principal();
         log('mcp.initialize', 'ok', { actor: principal().authContext.agentId });
         if (process.env.HETU_LOCAL_MCP === '1')
-          closeLease ??= mcpLease(dirname(process.env.HETU_DB!), principal);
+          closeLease ??= mcpLease((process.env.HETU_CONTROL || dirname(process.env.HETU_DB!)), principal);
         subscription.stop();
         ready = true;
         reply({
@@ -575,7 +575,7 @@ try {
                 type: 'text',
                 text:
                   (e instanceof Error && e.message === 'IN_PROGRESS'
-                    ? 'IN_PROGRESS: 同一份记忆正在保存，请稍后重试。异常退出后最多等待 10 分钟。#'
+                    ? 'IN_PROGRESS: 同一份记忆正在保存，请稍后重试。本机写入进程退出后可立即重试，无法确认时请等 60 秒。#'
                     : e instanceof Error && e.message === 'INVALID_TOKEN_CAP'
                       ? 'INVALID_TOKEN_CAP: 请填写 0 或 128 至 32768。#'
                       : e instanceof Error && e.message === 'UNSAFE_CONTEXT'

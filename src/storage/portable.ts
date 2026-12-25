@@ -204,6 +204,10 @@ function insertRows(db: Db, m: Manifest) {
 function lock(db: Db, id: string, digest: string) {
   db.exec('CREATE TABLE transferred(id TEXT PRIMARY KEY,digest TEXT NOT NULL)');
   db.prepare('INSERT INTO transferred VALUES(?,?)').run(id, digest);
+  freezeTables(db);
+}
+
+export function freezeTables(db: Db) {
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
     .all();

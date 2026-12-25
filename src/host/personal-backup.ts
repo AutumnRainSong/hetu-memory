@@ -1,3 +1,4 @@
+import { dataRoot } from './layout.ts';
 // A personal archive is restored into a fresh directory, never merged or used as a transfer package.
 import {
   createCipheriv,
@@ -78,20 +79,21 @@ export function savePersonal(db: Db, root: string, folder: string) {
       used += bytes.length;
       entries.push([name, bytes.toString('base64')]);
     }
+    const storage = dataRoot(root);
     function walk(prefix: string) {
-      const dir = join(root, prefix);
+      const dir = join(storage,prefix);
       if (!lstatSync(dir).isDirectory() || prefix.length > 1024) throw Error('INVALID_PATH');
       for (const item of readdirSync(dir, { withFileTypes: true })) {
         const name = prefix + '/' + item.name;
         if (item.isDirectory()) walk(name);
-        else include(name);
+        else include(name,storage);
       }
     }
     db.exec('BEGIN IMMEDIATE');
     try {
       if (db.prepare("SELECT 1 FROM tasks WHERE state='RUNNING' LIMIT 1").get())
         throw Error('OPEN_TASKS');
-      const connection = new DatabaseSync(join(root, 'memory.sqlite'));
+      const connection = new DatabaseSync(join(dataRoot(root), 'memory.sqlite'));
       try {
         connection.prepare('VACUUM INTO ?').run(join(scratch, 'memory.sqlite'));
       } finally {

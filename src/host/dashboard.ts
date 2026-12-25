@@ -50,7 +50,7 @@ const localBoard = new TaskBoard(sp.raw, owner, project, () => ({
   instance: 'dashboard',
   grants: localEnabled() ? ['assign', 'accept', 'cancel'] : [],
 }));
-const root = dirname(env('DB'));
+const root = (process.env.HETU_CONTROL || dirname(env('DB')));
 const management = panel(root, sp.raw, owner, project, process.env.HETU_AGENT_BASE ?? '');
 const canManage = () => process.env.HETU_PANEL === '1' && localEnabled();
 function connected() {

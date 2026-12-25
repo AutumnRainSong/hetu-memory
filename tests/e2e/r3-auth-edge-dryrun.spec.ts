@@ -274,7 +274,7 @@ describe('R3-06 · Dry Run 报告阻断项与真实迁移一致', () => {
 // ───────────────────────── R3-07 · visibility=owner 语义 ─────────────────────────
 
 describe('R3-07 · visibility=owner 在 Project 层语义', () => {
-  it('project 层 + visibility=owner：项目成员可读（owner 是工作空间边界，非记录创建者）', async () => {
+  it('project 层 + visibility=owner：历史归属不明，禁止作为共享项目内容读取', async () => {
     await sp.put(
       node('doc-1', 'r-doc', {
         scope: scopeOf({ layer: 'project', project_id: 'proj-1', visibility: 'owner' }),
@@ -283,10 +283,10 @@ describe('R3-07 · visibility=owner 在 Project 层语义', () => {
       [],
       authA
     );
-    // 另一个 proj-1 成员（agent-c），CanRead 应该看到（owner 语义 = 项目内可见，由成员关系约束）
     const authC: AuthContext = { ...authA, agentId: 'agent-c' };
     const hits = await sp.query({}, authC);
-    expect(hits.some(h => h.node_id === 'doc-1')).toBe(true);
+    expect(hits.some(h => h.node_id === 'doc-1')).toBe(false);
+    expect((await sp.query({},authA)).some(h=>h.node_id==='doc-1')).toBe(false);
   });
 
   it('persona 层 + visibility=owner 只有本人可见（owner = Agent 本人），非成员 C 不可见', async () => {

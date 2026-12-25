@@ -231,7 +231,7 @@ describe('T3 · Reservation 生命周期', () => {
     expect(Number(t.gen)).toBe(0);
   });
 
-  it('RESERVE_LEASE_SECONDS 为 600（单源常量）', () => {
-    expect(RESERVE_LEASE_SECONDS).toBe(600);
+  it('RESERVE_LEASE_SECONDS 为 60（单源常量）', () => {
+    expect(RESERVE_LEASE_SECONDS).toBe(60);
   });
 });

@@ -253,6 +253,11 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     await a.tool('remember', { text: body });
     const q = { query: '河图预算' };
     const first = await b.tool('recall', q);
+    const personal = {slot:'draft', version:'0',revisionId:first[0].revisionId,text:'仅供我自己阅读的草稿'};
+    expect(await a.tool('private_save',personal)).toEqual({version:1});
+    expect((await a.tool('private_read',{slot:'draft'})).note.text).toBe(personal.text);
+    expect(await b.tool('private_read',{slot:'draft'})).toEqual({version:0,note:null});
+    expect((await status()).privateLocation).toContain(join('.hetu','private'));
     expect(first[0].text.length).toBe(300);
     expect(await b.tool('recall', { ...q, prefixRevisionIds: [first[0].revisionId] })).toEqual([]);
     expect(await b.tool('recall', { ...q, prefixRevisionIds: ['rev_unknown'] })).toEqual(first);
@@ -266,6 +271,7 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     const usage = (await panel('status', { usage: true })).usage;
     expect(usage.reused).toBe(1);
     expect(usage.measured).toBe(5);
+    expect(JSON.stringify(await b.tool('recall',{query:personal.text}))).not.toContain(personal.text);
     const long = await b.tool('recall_full', {...q,remainingTokens:196});
     expect(long[0].truncated).toBe(true);
     expect(tokenCount(JSON.stringify(long))).toBeLessThanOrEqual(196);

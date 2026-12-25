@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-const signal = (file: string) => join(dirname(file), '.hetu-inference.json');
+const signal = (file: string) => join((file === process.env.HETU_DB && process.env.HETU_CONTROL) || dirname(file), '.hetu-inference.json');
 const nonce = () => randomBytes(24).toString('hex');
 const mac = (key: string, s: string) => createHmac('sha256', key).update(s).digest('hex');
 function lines(s: Socket) {

@@ -184,7 +184,7 @@ async function collect(
   }
   const { authContext: a } = host.principal();
   const lookup = async (text: string) =>
-    (await host.sp.query({ text, scope: { layer: 'project', project_id: host.project } }, a)).slice(
+    (await host.sp.query({ text, limit: 8, scope: { layer: 'project', project_id: host.project } }, a)).slice(
       0,
       8,
     );
@@ -210,6 +210,8 @@ async function collect(
   // Interleave once, read each verified attachment at most once and bound file pressure.
   const ids = [...candidates];
   let history = 0;
+  let remaining = false;
+  const capacity = automatic ? runtimeBudget().policy.count : runtimeBudget().policy.search;
   for (let i = 0; i < ids.length; i += 4) {
     const notes = await Promise.all(ids.slice(i, i + 4).map(read));
     for (const note of notes)
@@ -217,12 +219,16 @@ async function collect(
         add(note.directed ? 'shared' : 'history', note);
         history++;
       }
-    if (!automatic && history > runtimeBudget().policy.search) break;
+    if (history >= capacity) {
+      remaining = i + 4 < ids.length;
+      break;
+    }
   }
   if (task && assigned(host, task.id).revision !== task.revision)
     throw Error('STALE_TASK_REVISION');
   host.principal();
   return {
+    remaining,
     task: task
       ? {
           id: task.id,
@@ -348,7 +354,7 @@ export function pack(
     return packet;
   }
   if (!checkedAlerts) appendAlerts();
-  packet.limited = omittedAlerts || rows.length < snapshot.rows.length;
+  packet.limited = omittedAlerts || snapshot.remaining || rows.length < snapshot.rows.length;
   if (!fits()) packet.limited = true;
   return packet;
 }
