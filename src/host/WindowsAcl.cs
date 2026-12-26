@@ -4,6 +4,7 @@ using System.Text;
 using System.Collections.Generic;
 using System.Security.AccessControl;
 using System.Security.Principal;
+[assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 
 // One invocation for a set of HeTu-owned paths. No script engine, no persistent
 // "already protected" flag. Recheck real ownership and permissions on each open.
@@ -51,6 +52,8 @@ static class WindowsAcl {
     }
     static int Main() {
         try {
+            AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
+            AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8)) {
                 string line;
                 while ((line = reader.ReadLine()) != null) {
@@ -59,6 +62,6 @@ static class WindowsAcl {
                 }
             }
             return 0;
-        } catch { Console.Error.WriteLine("UNSAFE_FILE"); return 1; }
+        } catch (Exception ex) { Console.Error.WriteLine("UNSAFE_FILE " + ex.GetType().Name); return 1; }
     }
 }

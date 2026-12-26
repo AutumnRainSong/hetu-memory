@@ -191,7 +191,7 @@ function projectTarget(root:string, target:string, existing:boolean) {
     throw Error('INVALID_PATH');
   const full=resolve(target);
   const checked=existing?full:dirname(full);
-  if (full===parse(full).root || full.split(sep).includes('..') ||
+  if (full===parse(full).root || target.split(/[\\/]/).includes('..') ||
       !lstatSync(checked).isDirectory() || relative(realpathSync(checked),checked)!=='') throw Error('INVALID_PATH');
   const inside=(p:string,q:string)=>{
     const rel=relative(p,q);

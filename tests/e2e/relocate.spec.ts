@@ -40,6 +40,11 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
   const db = new DatabaseSync(dbPath);
   try {
     writeFileSync(join(root, '.permissions-v2'), 'ok');
+    // The content-addressed layout can cross MAX_PATH even for a short project name.
+    const deep = join(root, 'blobs', '深层路径', 'a'.repeat(96), 'b'.repeat(96), 'c'.repeat(64));
+    mkdirSync(join(deep, '..'), { recursive: true });
+    writeFileSync(deep, 'attachment');
+    expect(deep.length).toBeGreaterThan(260);
     const keys = join(root, 'transfer-keys');
     mkdirSync(keys);
     const secret = join(keys, 'test.key');
@@ -68,7 +73,7 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
           [
             '-NoProfile',
             '-Command',
-            '$paths=@($env:CHECK_DB,$env:CHECK_KEY,($env:CHECK_DB+"-wal"),($env:CHECK_DB+"-shm"),(Split-Path $env:CHECK_DB)); foreach($p in $paths){ $acl=Get-Acl -LiteralPath $p; if(!$acl.AreAccessRulesProtected -or ($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {$_.IdentityReference.Value -eq "S-1-5-32-545"})){throw "ACL"} }; $true',
+            '$paths=@($env:CHECK_DB,$env:CHECK_KEY,($env:CHECK_DB+"-wal"),($env:CHECK_DB+"-shm"),[IO.Path]::GetDirectoryName($env:CHECK_DB)); foreach($p in $paths){ $acl=if([IO.Directory]::Exists($p)){[IO.Directory]::GetAccessControl($p)}else{[IO.File]::GetAccessControl($p)}; if(!$acl.AreAccessRulesProtected){throw "inherited ACL"}; foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){if($rule.IdentityReference.Value -eq "S-1-5-32-545"){throw "unexpected ACL"}} }; $true',
           ],
           { env: { ...process.env, CHECK_DB: dbPath, CHECK_KEY: secret }, encoding: 'utf8' },
         ).trim(),

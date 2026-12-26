@@ -575,6 +575,10 @@ partial class Workspace {
    var config=Card(body,"协作与记录");
    var advice=Check(config,"提供工作方式建议，不自动派发任务",B(state,"advice"));
    var semantic=Check(config,"用本地语义模型复核模糊任务",B(state,"semantic"));
+   if(!B(O(state,"model"),"nativeReady")){
+     semantic.IsEnabled=false;
+     Say(config,"当前系统不支持 BGE，已自动使用轻量模型。项目记忆和助手接入仍可正常使用。",13,Muted);
+   }
    var save=Check(config,"保存事件回复摘录并允许接手本地任务",B(state,"autoSave"));
    var vector=Check(config,"对已配置向量索引启用 Int8 预筛选",B(state,"vectorInt8"));
    foreach(var check in new[]{reuse,advice,save,semantic,vector})check.Click+=(s,e)=>dirty=true;

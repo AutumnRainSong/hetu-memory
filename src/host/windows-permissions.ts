@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, toNamespacedPath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -74,7 +74,7 @@ export function securePaths(files: string[], verifyParent?: string) {
             ? 'D'
             : transient.test(file)
               ? 'W'
-              : 'F') + file,
+              : 'F') + (file.length >= 240 ? toNamespacedPath(file) : file),
       );
     } else {
       const mode = stat.isDirectory() ? 0o700 : 0o600;

@@ -111,7 +111,8 @@ try {
   report.status = 'PASS';
   delete report.step;
 } catch (e) {
-  report.code = /^[A-Z0-9_]+$/.test(e.code || '') ? e.code : 'CHECK_FAILED';
+  const acl=String(e.stderr||'').match(/UNSAFE_FILE ([A-Za-z]+Exception)/);
+  report.code = acl ? 'ACL_'+acl[1] : /^[A-Z0-9_]+$/.test(e.code || '') ? e.code : 'CHECK_FAILED';
   process.exitCode = 1;
 } finally {
   try {
