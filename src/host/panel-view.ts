@@ -121,7 +121,7 @@ export const panelHtml = String.raw`
 <label><input type="checkbox" id="prefixReuse"> 跳过对话里已有的记忆</label>
 <small>自动接续按会话短期去重。主动搜索仅跳过客户端明确标记的已有记录。需要重新读取时可用 recall_full。</small>
 <label>单次记忆上限<input type="number" id="tokenCap" min="0" max="32768" required> Token</label>
-<small>填 0 关闭。可填 128 至 32768，例如 1024。按 o200k_base 本地计算，首次加载较慢。展开原文不受限。</small>
+<small>填 0 使用默认值 4096。可填 128 至 32768，例如 1024。按 o200k_base 本地计算，首次加载较慢。展开原文也受此上限约束。</small>
 </article>
 <article><h2>本机最近用量</h2><p id="usage"></p><small>取当天 UTC 日志末尾最多 50 次记忆输出。只记录数量，模型缓存命中和账单请在服务商处查看。</small></article>
 <article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 提供工作方式建议，仅供参考，不会派发任务</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><label><input type="checkbox" id="vectorInt8"> 向量检索使用 Int8 预筛选</label>
@@ -134,7 +134,7 @@ export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ if($('panel').hidden){$('notice').textContent=message;return} $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={MOVE_BUSY:'请关闭已连接的 Agent，结束运行中的任务和写入后重试。',PRIVATE_REVIEW:'旧库包含归属不明的记录，迁移已暂停。',WORKSPACE_CONFLICT:'工作文件夹已有 .hetu，未覆盖。请从原项目打开。',VERIFY_FAILED:'记忆或附件校验失败，仍使用原库。',INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -321,13 +321,13 @@ async function refreshStatus(){
  $('watchStart').disabled=d.locked;
  $('changedFiles').replaceChildren();
  for(const row of d.changes)add($('changedFiles'),'p',row.topic+' · '+new Date(row.changed*1000).toLocaleString());
- $('modelHealth').textContent=(d.semantic?(d.model.cooldown?'暂时回退规则':d.model.loaded?'已加载':'按需加载'):'已关闭')+' · 队列 '+d.model.waiting+' / '+d.model.capacity+' · 控制中心进程内存 '+d.model.rss+' MiB';
+ $('modelHealth').textContent=(d.semantic?(!d.model.nativeReady?'系统不支持 BGE，使用轻量模型':d.model.cooldown?'暂时回退规则':d.model.loaded?'已加载':'按需加载'):'已关闭')+' · 队列 '+d.model.waiting+' / '+d.model.capacity+' · 控制中心进程内存 '+d.model.rss+' MiB';
  renderStudio(d);
  statusCards(d);
  collaborationCards(d);
  if(d.usage){
  const u=d.usage;
- $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
+ $('usage').textContent=u.samples?u.samples+' 次输出　·　'+u.chars+' 字符　·　跳过 '+u.reused+' 条重复记忆'+(u.measured?'　·　已计量 '+u.measured+' 次，共 '+u.tokens+' Token，上限裁掉 '+u.clipped+' Token':'')+(u.bounded?'　·　另有 '+u.bounded+' 次短输出合计不超过 '+u.upperBound+' Token':''):'暂无记录。接入 Agent 后，试着搜索一条记忆。';
  }
  if(page==='options'&&needsOptions){
  needsOptions=false;$('modes').replaceChildren();

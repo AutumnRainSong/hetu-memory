@@ -49,21 +49,22 @@ export function openHost(audience: 'hetu-stdio' | 'hetu-digest' | 'hetu-embed' |
       vectorInt8: process.env.HETU_VECTOR_INT8 === '1',
     });
   runMigrations(sp.raw);
+  const checkMembership = sp.raw
+        .prepare(
+          `SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id)
+ WHERE agent_id=? AND owner_id=? AND project_id=? AND disabled=0 AND NOT EXISTS(SELECT 1 FROM token_revocation WHERE jti=?)`,
+        );
   function principal() {
     if (
       audience === 'hetu-stdio' &&
       process.env.HETU_LINK_ALIAS &&
-      readSignal(join(dirname(env('DB')), 'binding-mcp-' + process.env.HETU_LINK_ALIAS + '.json'))
+      readSignal(join((process.env.HETU_CONTROL || dirname(env('DB'))), 'binding-mcp-' + process.env.HETU_LINK_ALIAS + '.json'))
         ?.id !== env('LINK_ID')
     )
       throw Error('NOT_CONNECTED');
     if (
       grant.exp <= Date.now() / 1000 ||
-      !sp.raw
-        .prepare(
-          `SELECT 1 FROM agent_state JOIN agent_membership USING(agent_id)
- WHERE agent_id=? AND owner_id=? AND project_id=? AND disabled=0 AND NOT EXISTS(SELECT 1 FROM token_revocation WHERE jti=?)`,
-        )
+      !checkMembership
         .get(auth.agentId, auth.ownerId, project, grant.jti)
     )
       throw Error('denied');

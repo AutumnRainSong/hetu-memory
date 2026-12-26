@@ -20,7 +20,7 @@ export async function recall(
     vector && model
       ? await hybridRecall(sp, currentAuth, query, vector, 8, { model: model.id, project })
       : await sp.query(
-          { text: query, scope: { layer: 'project', project_id: project } },
+          { text: query, limit: 8, scope: { layer: 'project', project_id: project } },
           currentAuth,
         );
   const result = [];
@@ -67,7 +67,7 @@ export function readSource(
 export async function readMemory(
   host: ReturnType<typeof openHost>,
   revisionId: RevisionId,
-  automatic: boolean,
+  _automatic: boolean,
   sources?: Map<RevisionId, string>,
 ) {
   const source = readSource(host, revisionId);
@@ -79,7 +79,7 @@ export async function readMemory(
     .catch((e) => unavailable(e, revisionId));
   if (!text) return null;
   const body = text.toString('utf8');
-  if (automatic && !safeContext(body)) return null;
+  if (!safeContext(body)) return null;
   const clipped = cut(body, 4096);
   return {
     nodeId: n.node_id,

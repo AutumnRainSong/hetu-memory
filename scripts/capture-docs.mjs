@@ -245,6 +245,8 @@ try {
   await page.fill('#note', '');
   await click('#cancelNote');
   await shot('memory', '#library');
+  const beforeRecall = (await post('panel', { action: 'status', usage: true })).usage.samples;
+  assert.equal(beforeRecall, 4); // Each successful task handoff sent a reference packet.
   const firstRecall = await reviewer.call('recall', { query: '订单', remainingTokens: 512 });
   const prefixRevisionIds = JSON.parse(firstRecall.content[0].text)
     .filter((x) => !x.truncated)
@@ -252,7 +254,10 @@ try {
   assert.ok(prefixRevisionIds.length);
   await reviewer.call('recall', { query: '订单', prefixRevisionIds, remainingTokens: 512 });
   await tab('options');
-  await page.locator('#usage').filter({ hasText: '2 次输出' }).waitFor();
+  await page
+    .locator('#usage')
+    .filter({ hasText: beforeRecall + 2 + ' 次输出' })
+    .waitFor();
   await page.locator('input[value="balanced"]:checked').waitFor();
   await shot('budget', '#options');
   await page.locator('#modes article').filter({ hasText: '精简' }).locator('p').first().click();

@@ -1,5 +1,11 @@
+import { homedir } from 'node:os';
+import { readdirSync } from 'node:fs';
+import { log } from './log.ts';
+import { createWorkspace, dataRoot, regular } from './layout.ts';
+import { restrictNewDirectory, secureLibrary } from './windows-permissions.ts';
 import { projectBudget, validLevel, validCap } from './budget.ts';
 import {
+  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -75,6 +81,26 @@ export function hasLocalProject(directory: string) {
   return existsSync(join(directory, 'project.json'));
 }
 
+export function linkToken(link:string) {
+  return createHash('sha256').update('hetu-link:'+link).digest('hex');
+}
+export function revokeLink(db:DatabaseSync,id:string) {
+  if(!id)return;
+  db.prepare('INSERT OR REPLACE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),unixepoch()+86400)').run(linkToken(id));
+}
+// Only the installer-created, empty personal space is recoverable. Never
+// recreate a missing identity in a populated, relocated or enrolled project.
+function emptyBootstrap(db: DatabaseSync, root: string, settings: LocalProjectSettings) {
+  if (root !== join(homedir(),'.hetu','projects','my-project') ||
+      Object.keys(settings).length !== Object.keys(defaultProjectSettings).length ||
+      !Object.entries(defaultProjectSettings).every(([k,v])=>settings[k as keyof LocalProjectSettings]===v) ||
+      db.prepare('SELECT 1 FROM agent_state LIMIT 1').get() ||
+      readdirSync(root).some(n=>!/^(?:project\.json|project-signing-key\.pem|public\.pem|\.permissions-v2|memory\.sqlite(?:-wal|-shm|-journal)?|blobs|logs)$/.test(n)) ||
+      readdirSync(join(root,'blobs')).length) return false;
+  const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_migrations','sqlite_sequence')").all();
+  return tables.every(({name})=> !db.prepare('SELECT 1 FROM "' + String(name).replaceAll('"','""') + '" LIMIT 1').get());
+}
+
 export function openLocalProject(
   directory: string,
   initial?: LocalProjectSettings,
@@ -82,13 +108,27 @@ export function openLocalProject(
   enroll = false,
   alias = '',
   received = false,
+  folder?: string,
+  linkId?: string,
+  event?: 'hook'|'bridge',
 ) {
   const root = resolve(directory);
   const settingsFile = join(root, 'project.json');
   let settings: LocalProjectSettings;
   if (hasLocalProject(root)) {
     if (initial) throw Error('该目录已有河图项目，请选择打开已有项目。');
+    regular(settingsFile);
     settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as LocalProjectSettings;
+    // Only an event invocation may recover from a malformed cap. Never persist
+    // the fallback or turn a malformed grant/identity into an allowed one.
+    if (event) {
+      const envCap=process.env.HETU_TOKEN_CAP;
+      if ((envCap!==undefined && (!/^\d+$/.test(envCap) || !validCap(Number(envCap)))) ||
+          (settings.tokenCap!==undefined && !validCap(settings.tokenCap))) {
+        settings={...settings,tokenCap:4096};
+        log(event+'.budget','error',{code:'INVALID_TOKEN_CAP'},join(root,'memory.sqlite'));
+      }
+    }
   } else {
     if (!initial) throw Error('这个目录没有通过河图启动菜单创建的项目。');
     settings = initial;
@@ -100,19 +140,20 @@ export function openLocalProject(
     } else {
       if (existsSync(root)) throw Error('请选择尚未存在的项目目录。');
       mkdirSync(root, { mode: 0o700 });
+      restrictNewDirectory(root);
     }
     writeJson(settingsFile, settings);
   }
   validateSettings(settings);
 
-  const dbPath = join(root, 'memory.sqlite');
-  if (
-    !initial &&
-    !['memory.sqlite', 'project-signing-key.pem', 'public.pem', 'blobs'].every((f) =>
-      existsSync(join(root, f)),
-    )
-  )
-    throw Error('项目文件缺失，请恢复完整的项目目录。');
+  const embedded = initial && folder ? createWorkspace(folder) : undefined;
+  const data = embedded?.dir ?? dataRoot(root);
+  const dbPath = join(data, 'memory.sqlite');
+  if (!initial) {
+    if (![dbPath, join(data,'blobs'), join(root,'project-signing-key.pem'),join(root,'public.pem')].every(f=>existsSync(f)))
+      throw Error('项目文件缺失，请恢复完整的项目目录。');
+    for (const f of [dbPath, settingsFile, join(root,'project-signing-key.pem'),join(root,'public.pem')]) regular(f);
+  }
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const assistant = client
     ? settings.agent + '-' + client + (alias ? '-' + alias : '')
@@ -127,22 +168,28 @@ export function openLocalProject(
       mode: 0o600,
     });
   }
+  secureLibrary(root,!!initial,data);
   const privateKey = createPrivateKey(readFileSync(privateFile));
   const publicPem = createPublicKey(privateKey).export({ format: 'pem', type: 'spki' });
   if (!existsSync(publicFile)) writeFileSync(publicFile, publicPem, { flag: 'wx' });
   if (readFileSync(publicFile, 'utf8') !== publicPem) throw Error('项目公钥与签名密钥不匹配。');
 
-  const blobRoot = join(root, 'blobs');
+  const blobRoot = join(data, 'blobs');
   mkdirSync(blobRoot, { recursive: true, mode: 0o700 });
   const registering = !!initial || !!(enroll && client);
   const db = new DatabaseSync(dbPath);
   try {
     db.exec('PRAGMA busy_timeout=5000');
+    // Establish WAL before independent clients can race the first journal mode change.
+    if (initial && !received) db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL');
     runMigrations(db);
-    db.exec(registering ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    const possibleRecovery=!registering && !client && root===data && root===join(homedir(),'.hetu','projects','my-project') &&
+      !db.prepare('SELECT 1 FROM agent_state LIMIT 1').get();
+    db.exec(registering || possibleRecovery ? 'BEGIN IMMEDIATE' : 'BEGIN');
     try {
+      const recovering=possibleRecovery && emptyBootstrap(db,root,settings);
       for (const agent of [dashboardIdentity, settings.agent, ...(client ? [assistant] : [])]) {
-        const register = initial || (enroll && client && agent === assistant);
+        const register = initial || recovering || (enroll && client && agent === assistant);
         if (register)
           db.prepare(
             'INSERT INTO agent_state (agent_id, owner_id) VALUES (?, ?) ON CONFLICT DO NOTHING',
@@ -165,6 +212,7 @@ export function openLocalProject(
           throw Error('该助手已不属于此项目。');
       }
       db.exec('COMMIT');
+      if (recovering) log('project.recover','ok',{},dbPath);
     } catch (error) {
       db.exec('ROLLBACK');
       throw error;
@@ -173,7 +221,9 @@ export function openLocalProject(
     db.close();
   }
 
+  if (embedded) writeJson(join(root,'worktree.json'),{folder:embedded.folder,localId:embedded.localId});
   const common = {
+    HETU_CONTROL: root,
     HETU_DB: dbPath,
     HETU_BLOBS: blobRoot,
     HETU_OWNER: settings.workspace,
@@ -207,7 +257,7 @@ export function openLocalProject(
       JSON.stringify({
         aud,
         exp: Math.floor(Date.now() / 1000) + 86400,
-        jti: randomUUID(),
+        jti: aud==='hetu-stdio' && client && linkId ? linkToken(linkId) : randomUUID(),
         authContext,
         tasks,
       }),
@@ -253,7 +303,9 @@ export function openLocalProject(
         },
       },
     });
-    writeJson(join(root, 'dashboard.env.json'), dashboardEnv);
+    // The native launcher uses its in-memory grant. Persist only connection
+    // settings, with no reusable native control credential.
+    writeJson(join(root, 'dashboard.env.json'), process.env.HETU_NATIVE_UI==='1'?common:dashboardEnv);
   }
   return { dashboardEnv, agentConfig, agentEnv, root, settings };
 }

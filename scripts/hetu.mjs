@@ -1,9 +1,11 @@
+import {dataRoot} from '../src/host/layout.ts';
 import { offer, latest, remember } from '../src/host/workspaces.ts';
 import { fork } from 'node:child_process';
 import { connect } from './connect.mjs';
 import { lifecycle, log, reason } from '../src/host/log.ts';
 lifecycle('launcher');
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, renameSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -37,7 +39,7 @@ function readDashboardConfig(file) {
   try {
     config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
-    throw Error('Cannot read the dashboard JSON file. Check the path and file format.');
+    throw Error('无法读取工作台配置，请检查路径和 JSON 格式。');
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw Error('Dashboard configuration must be a JSON object.');
@@ -46,11 +48,19 @@ function readDashboardConfig(file) {
     (key) => typeof config[key] !== 'string' || !config[key].trim(),
   );
   if (missing.length) {
-    throw Error('Missing dashboard settings: ' + missing.join(', '));
+    throw Error('工作台缺少设置项 ' + missing.join(', '));
   }
   const values = Object.fromEntries(dashboardKeys.map((key) => [key, config[key]]));
   for (const key of ['HETU_ADVICE', 'HETU_AUTO_SAVE', 'HETU_SEMANTIC']) {
     if (config[key] === '0' || config[key] === '1') values[key] = config[key];
+  }
+  if (config.HETU_CONTROL!==undefined) {
+    const root=resolve(file,'..');
+    if(config.HETU_CONTROL!==root || !hasLocalProject(root) ||
+      join(root,'public.pem')!==config.HETU_PUBLIC_KEY ||
+      join(dataRoot(root),'memory.sqlite')!==config.HETU_DB ||
+      join(dataRoot(root),'blobs')!==config.HETU_BLOBS) throw Error('INVALID_PROJECT');
+    values.HETU_CONTROL=root;
   }
   return values;
 }
@@ -94,10 +104,15 @@ async function background(project) {
 }
 
 function openDefault() {
-  return openLocalProject(
-    defaultDirectory,
-    hasLocalProject(defaultDirectory) ? undefined : defaultProjectSettings,
-  );
+  if (!hasLocalProject(defaultDirectory)) {
+    // Publish the project directory only after both initial identities commit.
+    const staging=join(homedir(),'.hetu','.initializing-'+randomUUID());
+    mkdirSync(join(homedir(),'.hetu','projects'),{recursive:true,mode:0o700});
+    openLocalProject(staging,defaultProjectSettings);
+    try { renameSync(staging,defaultDirectory); }
+    catch(error) { if (!hasLocalProject(defaultDirectory)) throw error; }
+  }
+  return openLocalProject(defaultDirectory);
 }
 
 async function chooseProject() {
@@ -227,7 +242,7 @@ async function desktop() {
   process.stdin.on('data', stop);
   function activate(root) {
     if (children.has(root)) return children.get(root).ready;
-    const env = openLocalProject(root).dashboardEnv;
+    const env = (root===defaultDirectory ? openDefault() : openLocalProject(root)).dashboardEnv;
     const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -242,15 +257,19 @@ async function desktop() {
       },
     });
     const ready = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.kill();
-        reject(Error('OPEN_FAILED'));
-      }, 25000);
-      child.once('error', reject);
-      child.once('exit', () => {
+      let closed = false;
+      function cleanup() {
+        if (closed) return;
+        closed = true;
         clearTimeout(timer);
-        children.delete(root);
+        if (children.get(root)?.child === child) children.delete(root);
         reject(Error('OPEN_FAILED'));
+        if (child.exitCode === null && !child.killed) child.kill();
+      }
+      const timer = setTimeout(cleanup, 25000);
+      child.once('error', cleanup);
+      child.once('exit', () => {
+        cleanup();
         if (!children.size) process.exit(0);
       });
       child.on('message', async (m) => {
@@ -262,20 +281,23 @@ async function desktop() {
         if (m?.id && m.root) {
           let url;
           try {
+            const reload = m.reload === true && m.root === root && children.get(root)?.child === child;
+            if (reload) children.delete(root);
             url = await activate(m.root);
+            if (reload) setTimeout(() => { if (child.connected) child.disconnect(); }, 1500).unref();
             remember(m.root);
             console.log(url);
           } catch {
             log('desktop.switch', 'error');
           }
-          if (child.connected) child.send({ id: m.id, url });
+          if (child.connected) child.send({ id: m.id, url }, (err) => { if (err) cleanup(); });
         }
       });
     });
     children.set(root, { child, ready });
     return ready;
   }
-  const initial = latest() || openDefault().root;
+  const initial = latest() || defaultDirectory;
   console.log(await activate(initial));
 }
 async function main(args) {
@@ -329,6 +351,11 @@ try {
 } catch (error) {
   log('launcher.open', 'error', { code: reason(error) });
   console.error(error.message);
-  if (process.argv.includes('--desktop')) process.exit(1);
+  if (process.argv.includes('--desktop')) {
+    const code = /身份已停用|不属于此项目/.test(error.message) ? 'IDENTITY' :
+      /项目文件缺失|公钥|签名密钥/.test(error.message) ? 'RESTORE' : 'OPEN';
+    process.stdout.write('HETU_ERROR_'+code+'\n',()=>process.exit(1));
+    process.exitCode=1;
+  }
   process.exitCode = 1;
 }

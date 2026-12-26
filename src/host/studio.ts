@@ -362,11 +362,11 @@ function renderStudio(d){
  $('project').textContent=c.title+'  ▾';
  $('contextName').textContent=d.locked?'已移交 · 只读':first?'开始使用':'当前项目';
  $('activeTitle').textContent=first?'从一个文件夹开始':c.title;
- $('activePath').textContent=first?'选择你正在工作的文件夹，河图会为它单独保存记忆。不会扫描或更改里面的文件。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
+ $('activePath').textContent=first?'选择你正在工作的文件夹，河图将在其中创建 .hetu 保存共享记忆和附件。请留意云盘同步范围。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
  $('choose').textContent=first?'打开项目文件夹':data?.write?'写一条记忆':'查看记忆';
  $('alternate').textContent=first?'从 Agent 获取目录':'连接 Agent';
  $('intro').hidden=!first;$('everyday').hidden=first;
- const loc=$('locationInfo');loc.replaceChildren();locationPair(loc,'项目记忆库',c.root);
+ const loc=$('locationInfo');loc.replaceChildren();locationPair(loc,'项目记忆库',c.memory);
  locationPair(loc,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');
  if(!$('sourceDir').value&&c.folder&&!$('sourceDir').dataset.edited)$('sourceDir').value=c.folder;
  const stats=$('metrics'),online=Number(d.mcp)+d.links.filter(b=>b.status==='MCP 通道在线').length;
@@ -386,9 +386,38 @@ function renderStudio(d){
  if(!active)add(row,'button','打开').onclick=()=>run('open',{destination:p.root},go);
  add(row,'b',p.title+(active?'　·　当前项目':''));
  locationPair(row,'工作文件夹',p.folder||'未关联');
- locationPair(row,'项目记忆库',p.root);
+ locationPair(row,'项目记忆库',p.memory);
+ if(active&&p.embedded)add(row,'p','清理前请先备份。git clean -fdx 会删除项目记忆，请排除 .hetu/。');
+ if(active&&d.isolatedCount)add(row,'p','另有 '+d.isolatedCount+' 条记录留在原库，不可共享。');
+ if(active&&d.legacyCount&&!d.locked){
+ add(row,'p','归属待确认的旧记录 '+d.legacyCount+' 条，暂不共享。');
+ add(row,'button','核对旧记录').onclick=async()=>{
+ if(working)return;
+ working=true;
+ try{
+ let after='';
+ for(;;){
+ const r=await control('reviewLegacy',{after});
+ if(r.done){say('当前可处理记录已核对。其余内容继续隔离。');break}
+ after=r.revision;
+ if(r.blocked){if(!confirm('记录过长或含敏感信息。保留隔离并继续？'))break;continue}
+ if(prompt('记录仅供核对。确认所有项目成员可读时输入「共享此条」\n'+r.text)==='共享此条')
+ await control('shareLegacy',{revision:r.revision,nonce:r.nonce,confirm:'共享此条'});
+ else if(!confirm('保留隔离并继续？'))break
+ }
+ await refreshStatus();await load()
+ }catch(e){say(e.message,true)}finally{working=false}
+ };
+ }
+ const mixed=d.legacyCount||d.isolatedCount;
+ if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button',mixed?'仅迁移共享记忆':'迁移到工作区').onclick=()=>{
+ if(mixed){
+ if(confirm('请结束任务、关闭 Agent。仅迁移当前有效的直接项目共享记忆，任务历史、派生摘要、定向及隔离记录保留在原库只读备份中。确认切换至 '+p.folder+'/.hetu？'))run('moveMemory',{confirm:'仅迁移共享记忆'},go);
+ return;
+ }
+ if(confirm('请关闭 Agent，迁移共享记忆和附件至 '+p.folder+'/.hetu？原库将保留为只读备份。请确认目录不会同步给无关人员。'))run('moveMemory',{confirm:'迁移到工作区'},go)};
  if(active){locationPair(row,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');
- add(row,'button','复制记忆库路径','plain').onclick=()=>copy(p.root)}
+ add(row,'button','复制记忆库路径','plain').onclick=()=>copy(p.memory)}
  }
  }
  renderOffers(x);updateSetup(d);

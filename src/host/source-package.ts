@@ -62,7 +62,7 @@ export function authorizedRoot(folder:string,root:string){
     const r = relative(p, q);
     return !r || (!isAbsolute(r) && !r.startsWith('..'));
   };
-  if (base === parse(base).root || inside(db, base) || inside(base, db)) throw Error('OVERLAP');
+  if (base.split(/[\\/]/).some(p=>p.toLowerCase()==='.hetu') || base === parse(base).root || inside(db, base) || inside(base, db)) throw Error('OVERLAP');
   if(!lstatSync(base).isDirectory())throw Error('INVALID_FOLDER');
   return base;
 }

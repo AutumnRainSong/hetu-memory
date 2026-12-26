@@ -63,11 +63,18 @@ function client(i) {
     if (frame.error) pending.reject(Error(frame.error.message));
     else pending.resolve(frame.result);
   });
-  proc.on('close', () => {
-    for (const pending of replies.values()) pending.reject(Error('worker closed'));
-  });
+  let stopped;
+  const stop = (error) => {
+    stopped ??= error;
+    for (const pending of replies.values()) pending.reject(stopped);
+    replies.clear();
+  };
+  proc.stdin.on('error',stop);
+  proc.on('close', (code) => stop(Error('worker closed: '+code)));
+
   const rpc = (method, params = {}) =>
     new Promise((resolve, reject) => {
+      if(stopped)return reject(stopped);
       replies.set(++id, { resolve, reject });
       proc.stdin.write(JSON.stringify({ id, jsonrpc: '2.0', method, params }) + '\n');
     });
@@ -207,7 +214,8 @@ try {
   } while (true);
   assert.equal(recovered.size, ids.size);
   assert.ok(!notices.includes(2), 'unrelated worker received a change');
-  second.proc.kill();
+  // A crash must bypass the new graceful signal handler.
+  second.proc.kill('SIGKILL');
   await second.closed;
   const dbFile = join(root, 'memory.sqlite');
   const db = new DatabaseSync(dbFile);
@@ -215,13 +223,12 @@ try {
     assert.equal(db.prepare('SELECT count(*) AS n FROM nodes').get().n, ids.size);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined);
-    // Advance only the crashed worker's deadline, leaving every other writer untouched.
-    assert.equal(
-      db
-        .prepare('UPDATE work_presence SET expires=unixepoch()-1 WHERE version=?')
-        .run(reports[3].version).changes,
-      1,
-    );
+    if (process.platform !== 'win32') {
+      unrelated.proc.kill('SIGTERM');
+      await unrelated.closed;
+      assert.equal(db.prepare('SELECT count(*) AS n FROM work_presence WHERE version=?').get(reports[2].version).n,0);
+    }
+    // Do not advance the clock. A peer must stop reporting a dead process immediately.
     assert.equal((await reader.tool('work_status')).alerts.length, 1);
     assert.equal(
       (await reader.tool('sync_context', { session: 'after-compression' })).collaboration.alerts[0]

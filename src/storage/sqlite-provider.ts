@@ -206,7 +206,7 @@ export class SqliteStorageProvider implements StorageTx {
   }
 
   async query(
-    q: { text?: string; scope?: Partial<Scope> },
+    q: { text?: string; scope?: Partial<Scope>; limit?: number },
     auth: AuthContext,
     // Internal forward scan. An anchor is a visible revision, never a client row number.
     changes?: { after: RevisionId | null },
@@ -232,16 +232,16 @@ export class SqliteStorageProvider implements StorageTx {
     // 层可见性 + visibility（与 isVisible 同构，落成 SQL）
     const layerCond = [
       `(n.layer='user_identity')`,
-      `(n.layer='project' AND n.project_id IN (${a.projectIds.length ? a.projectIds.map(() => '?').join(',') : "''"}))`,
+      `(n.layer='project' AND n.project_id IN (SELECT value FROM json_each(?)))`,
       `(n.layer='global' AND ${a.canReadGlobal ? '1' : '0'} = 1)`,
       `(n.layer IN ('agent_persona','private_annotation') AND n.agent_id = ?)`,
     ].join(' OR ');
     where.push(`(${layerCond})`);
-    params.push(...a.projectIds, a.agentId);
+    params.push(JSON.stringify(a.projectIds), a.agentId);
 
     // visibility 规则（shared_list 必须命中当前 Agent）
     where.push(
-      `(n.visibility IN ('owner','project_agents','all_agents')
+      `(n.visibility IN ('project_agents','all_agents') OR (n.visibility='owner' AND n.layer<>'project')
         OR (n.visibility='shared_list' AND EXISTS (
               SELECT 1 FROM json_each(CASE WHEN json_valid(n.shared_with) THEN n.shared_with ELSE '[]' END) je
               WHERE je.value = ?)))`,
@@ -300,12 +300,13 @@ export class SqliteStorageProvider implements StorageTx {
           FROM matched JOIN lengths USING(revision_id) CROSS JOIN stats GROUP BY revision_id),
         best AS MATERIALIZED (SELECT r.revision_id,score,n.content_hash
           FROM ranked r JOIN nodes n USING(revision_id)
-          ORDER BY score DESC,n.content_hash,r.revision_id LIMIT 100)
+          ORDER BY score DESC,n.content_hash,r.revision_id LIMIT ?)
         SELECT n.*,so.value AS sensitivity_value,b.score FROM best b JOIN nodes n USING(revision_id)
           LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
           ORDER BY b.score DESC,b.content_hash,b.revision_id`
-      : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY ${changes ? 'n.rowid ASC' : 'n.ingested_at DESC,n.rowid DESC'} LIMIT 100`;
-    const rows = this.db.prepare(sql).all(...params, ...terms) as unknown as (NodeRow & {
+      : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY ${changes ? 'n.rowid ASC' : 'n.ingested_at DESC,n.rowid DESC'} LIMIT ?`;
+    const limit = !changes && Number.isSafeInteger(q.limit) && q.limit! > 0 ? Math.min(q.limit!, 100) : 100;
+    const rows = this.db.prepare(sql).all(...params, ...terms, limit) as unknown as (NodeRow & {
       score?: number;
     })[];
     return rows

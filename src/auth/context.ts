@@ -61,7 +61,7 @@ export class ForbiddenError extends Error {
 export function assertValidAuth(auth: AuthContext | undefined | null): AuthContext {
   if (!auth) throw new AuthRequiredError();
   if (!auth.ownerId || !auth.agentId) throw new AuthRequiredError();
-  if (!Array.isArray(auth.projectIds)) throw new AuthRequiredError();
+  if (!Array.isArray(auth.projectIds) || auth.projectIds.length>4096 || auth.projectIds.some(p=>typeof p!=='string' || !p || p.length>512)) throw new AuthRequiredError();
   if (!auth.maxSensitivity || !(auth.maxSensitivity in SENSITIVITY_LEVEL)) {
     throw new AuthRequiredError('AUTH_CONTEXT_INVALID: maxSensitivity 未声明');
   }
@@ -114,12 +114,8 @@ export function isVisible(auth: AuthContext, scope: ScopeView, sensitivity: Sens
   // 4) visibility 语义（R2 P0-A3：shared_list 必须真正执行）
   switch (scope.visibility) {
     case 'owner':
-      // owner 语义：在 project/persona/annotation 层表示"仅归属者"
-      // - persona / annotation：前面已要求 agent_id === auth.agentId
-      // - project：表示不与其他成员共享 → 除非是创建者，否则不可见
-      //   创建者信息在 provenance 中；此处采用保守规则：owner 对 project 层
-      //   仅对项目成员可见，但仍受 project 成员资格约束（已在上方校验）
-      return true;
+      // Old project rows have no verified private recipient. Never publish them implicitly.
+      return scope.layer !== 'project';
     case 'project_agents':
       // 项目内共享：层校验已保证 project 成员资格
       return scope.layer === 'project' ? scope.project_id !== null : true;

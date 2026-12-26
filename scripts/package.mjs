@@ -31,6 +31,10 @@ if (win) {
     'v4.0.30319',
     'csc.exe',
   );
+  execFileSync(compiler, [
+    '/nologo', '/target:exe', '/platform:x64', '/codepage:65001',
+    '/out:' + join(out, 'runtime', 'HeTuAcl.exe'), join('src', 'host', 'WindowsAcl.cs'),
+  ]);
   execFileSync(
     compiler,
     [
@@ -75,11 +79,13 @@ for (const entry of [
   'README.md',
   'docs/images',
   'docs/SETUP.md',
+  'docs/ENDPOINT.md',
   'docs/CONTINUITY.md',
   'docs/ADVANCED.md',
   'docs/ARCHITECTURE.md',
   'scripts/hetu.mjs',
   'scripts/demo.mjs',
+  'scripts/device-check.mjs',
   'scripts/connect.mjs',
   win ? 'Start.cmd' : 'start.sh',
 ]) {
@@ -99,3 +105,11 @@ execFileSync(
 execFileSync(exe, ['--experimental-transform-types', join(out, 'scripts', 'hetu.mjs'), '--help'], {
   stdio: 'inherit',
 });
+
+if(win) {
+  writeFileSync(join(out,'HeTu-Check.cmd'),[
+    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --experimental-transform-types "%~dp0scripts\\device-check.mjs"',
+    'if errorlevel 1 echo Check failed. Please keep this window open.','pause',''
+  ].join('\r\n'));
+  execFileSync(exe,['--experimental-transform-types',join(out,'scripts','device-check.mjs'),'--ci'],{stdio:'inherit'});
+}

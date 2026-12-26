@@ -137,7 +137,7 @@ partial class Workspace : Window {
   var rail=Sheet(left,14);rail.Margin=new Thickness(0);rail.Background=Blend("#BCFFFFFF","#68F7FFFF",65);
   Put(shell,rail);
   var baseLine=Put(left,new StackPanel{Margin=new Thickness(8,5,0,8)});DockPanel.SetDock(baseLine,Dock.Bottom);
-  Say(baseLine,"●  本机服务",13,Sea,true);Put(baseLine,footer);
+  Put(baseLine,serviceStatus);Put(baseLine,footer);
   var stack=Put(left,new StackPanel());
   var brand=Put(stack,new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(8,16,0,22)});
   var sign=Put(brand,new Border{Background=Blend("#1D878B","#10344B"),CornerRadius=new CornerRadius(12),Width=38,Height=38});
@@ -151,6 +151,7 @@ partial class Workspace : Window {
    }
    int index=i;
    var btn=Btn(nav,pages[i],()=>Go(index));
+   System.Windows.Automation.AutomationProperties.SetName(btn,pages[i]);
    var label=new StackPanel{Orientation=Orientation.Horizontal};
    var icon=Say(label,icons[i],16,Ink);icon.FontFamily=new FontFamily("Segoe MDL2 Assets");icon.Margin=new Thickness(0,0,13,0);
    Say(label,pages[i],15,Ink,true);

@@ -1,10 +1,11 @@
+import { budgetFrame } from './context-output.ts';
 import { outstanding } from '../coordination/basis.ts';
 import { activity, type Activity } from './collaboration.ts';
 import { createHash } from 'node:crypto';
 import { asRevisionId, type RevisionId } from '../storage/types.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { cut, excerpt, progressText, tokenCount } from './context-output.ts';
+import { cut, excerpt, progressText, fitsBudget } from './context-output.ts';
 import { readMemory, readSource } from './recall.ts';
 import { safeContext } from './guard.ts';
 import type { openHost } from './runtime.ts';
@@ -184,7 +185,7 @@ async function collect(
   }
   const { authContext: a } = host.principal();
   const lookup = async (text: string) =>
-    (await host.sp.query({ text, scope: { layer: 'project', project_id: host.project } }, a)).slice(
+    (await host.sp.query({ text, limit: 8, scope: { layer: 'project', project_id: host.project } }, a)).slice(
       0,
       8,
     );
@@ -210,6 +211,8 @@ async function collect(
   // Interleave once, read each verified attachment at most once and bound file pressure.
   const ids = [...candidates];
   let history = 0;
+  let remaining = false;
+  const capacity = automatic ? runtimeBudget().policy.count : runtimeBudget().policy.search;
   for (let i = 0; i < ids.length; i += 4) {
     const notes = await Promise.all(ids.slice(i, i + 4).map(read));
     for (const note of notes)
@@ -217,12 +220,16 @@ async function collect(
         add(note.directed ? 'shared' : 'history', note);
         history++;
       }
-    if (!automatic && history > runtimeBudget().policy.search) break;
+    if (history >= capacity) {
+      remaining = i + 4 < ids.length;
+      break;
+    }
   }
   if (task && assigned(host, task.id).revision !== task.revision)
     throw Error('STALE_TASK_REVISION');
   host.principal();
   return {
+    remaining,
     task: task
       ? {
           id: task.id,
@@ -266,7 +273,7 @@ export function pack(
     collaboration: undefined as { key: string; alerts: unknown[]; more: number } | undefined,
   };
   let omittedAlerts = false;
-  const fits = () => !Number.isFinite(limit) || tokenCount(JSON.stringify(packet)) <= limit;
+  const fits = () => !Number.isFinite(limit) || fitsBudget(budgetFrame(packet), limit);
   if (!fits()) return { referenceOnly: warning, limited: true, reset: true };
   const max =
     policy.search +
@@ -348,7 +355,7 @@ export function pack(
     return packet;
   }
   if (!checkedAlerts) appendAlerts();
-  packet.limited = omittedAlerts || rows.length < snapshot.rows.length;
+  packet.limited = omittedAlerts || snapshot.remaining || rows.length < snapshot.rows.length;
   if (!fits()) packet.limited = true;
   return packet;
 }
@@ -496,7 +503,7 @@ export async function memoryChanges(host: Host, input: Record<string, unknown>) 
     more: consumed < hits.length || hits.length === 100,
     ...(blocked ? { blocked: true } : {}),
   });
-  const fits = () => !Number.isFinite(limit) || tokenCount(JSON.stringify(page())) <= limit;
+  const fits = () => !Number.isFinite(limit) || fitsBudget(budgetFrame(page()), limit);
   for (const hit of hits) {
     if (items.length >= policy.search) break;
     const id = hit.revision_id;

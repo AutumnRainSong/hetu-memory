@@ -41,7 +41,10 @@ it('accepts a worktree request, isolates same-name projects, reuses the active s
     await post(url, 'workspace', { folder: first, id: request }, 409);
     const current = await post(a, 'status');
     expect(current.desktop.current.title).toBe('示例 项目');
-    expect(readdirSync(first)).toHaveLength(0);
+    expect(readdirSync(first)).toEqual(['.hetu']);
+    const files = readdirSync(join(first,'.hetu'));
+    expect(files).toEqual(expect.arrayContaining(['.gitignore','memory.sqlite','blobs','workspace.id']));
+    expect(files.some(f=>/pem|key|binding|AgentMemory|project.json|env.json/.test(f))).toBe(false);
     const link = await post(a, 'enroll', { client: 'mcp' });
     expect(Object.keys(link.config.mcpServers)).toHaveLength(1);
     const agent = Object.keys(link.config.mcpServers)[0];
@@ -73,6 +76,16 @@ it('accepts a worktree request, isolates same-name projects, reuses the active s
     const restored = await post(a, 'restorePersonal', { ...saved, confirm: '仅限本人' });
     expect(restored.target).not.toBe(current.root);
     expect(readdirSync(restored.target).every((f) => !f.startsWith('binding-'))).toBe(true);
+    const folder = join(home,'legacy');
+    mkdirSync(folder);
+    await post(url,'bind',{folder});
+    await post(url,'moveMemory',{confirm:'no'},409);
+    const moved = await post(url,'moveMemory',{confirm:'迁移到工作区'});
+    const migrated = await post(moved.url,'status');
+    expect(migrated.dataRoot).toBe(join(folder,'.hetu'));
+    expect(migrated.root).toBe(initial.root);
+    expect(migrated.privateLocation).toBe(initial.privateLocation);
+    expect((await post(moved.url,'workspace',{folder:first})).url).toBe(a);
     s.app.stdin.end();
     await s.closed;
     s = start();

@@ -14,9 +14,13 @@ import { rmSync, mkdirSync } from 'node:fs';
 import { build, access, inspectTurns } from './continuity.ts';
 import { modelHealth } from '../coordination/semantic.ts';
 import { authorizeObservation, changes } from './observe.ts';
-import { overview } from './collaboration.ts';
+import { overview,reapExited } from './collaboration.ts';
+import { privateHost } from './vault.ts';
+import { dataRoot } from './layout.ts';
+import { legacyReview } from './legacy-review.ts';
+import { relocate } from './relocate.ts';
 import { purgeRetiredStore } from './private-memory.ts';
-import { join, isAbsolute } from 'node:path';
+import { join, isAbsolute, dirname, relative, resolve, parse, sep } from 'node:path';
 import { fork } from 'node:child_process';
 import {
   openSync,
@@ -25,6 +29,7 @@ import {
   readSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   lstatSync,
   statfsSync,
 } from 'node:fs';
@@ -36,7 +41,7 @@ import {
   retire,
   revokeMcp,
 } from './connections.ts';
-import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
+import { openLocalProject, revokeLink, writeJson, type LocalProjectSettings } from './local-project.ts';
 import { budgetAt, projectBudget, policies, modeOf, validCap, validLevel } from './budget.ts';
 import { scanSource } from './source-package.ts';
 import { publishProject, importCopy } from './exchange.ts';
@@ -46,7 +51,16 @@ import type { Db } from '../storage/blob-lifecycle.ts';
 import { connect } from '../../scripts/connect.mjs';
 
 function recentUsage(root: string) {
-  const total = { samples: 0, chars: 0, measured: 0, tokens: 0, reused: 0, clipped: 0 };
+  const total = {
+    samples: 0,
+    chars: 0,
+    bounded: 0,
+    upperBound: 0,
+    measured: 0,
+    tokens: 0,
+    reused: 0,
+    clipped: 0,
+  };
   try {
     const dir = join(root, 'logs');
     const file = join(dir, 'hetu-' + new Date().toISOString().slice(0, 10) + '.jsonl');
@@ -71,7 +85,7 @@ function recentUsage(root: string) {
           )
             continue;
           if (
-            ![r.chars, r.reused, r.clipped, r.tokens ?? 0].every(
+            ![r.chars, r.reused, r.clipped, r.tokens ?? 0, r.upperBound ?? 0].every(
               (x) => Number.isSafeInteger(x) && x >= 0 && x < 1000000,
             )
           )
@@ -82,6 +96,9 @@ function recentUsage(root: string) {
           if (typeof r.tokens === 'number') {
             total.measured++;
             total.tokens += r.tokens;
+          } else if (typeof r.upperBound === 'number') {
+            total.bounded++;
+            total.upperBound += r.upperBound;
           }
           if (++total.samples === 50) break;
         } catch {
@@ -165,10 +182,44 @@ async function launch(env: Record<string, string>) {
     });
   });
 }
+// Project folders are chosen by a local operator, including legacy folders
+// outside the catalogue. Reject system roots, indirect paths, and nested
+// control/vault directories before the first write or project switch.
+function projectTarget(root:string, target:string, existing:boolean) {
+  if (!isAbsolute(target) || /[\x00-\x1f]/.test(target) ||
+      (process.platform==='win32' && (/^[\\/]{2}/.test(target) || target.slice(2).includes(':'))))
+    throw Error('INVALID_PATH');
+  const full=resolve(target);
+  const checked=existing?full:dirname(full);
+  if (full===parse(full).root || target.split(/[\\/]/).includes('..') ||
+      !lstatSync(checked).isDirectory() || relative(realpathSync(checked),checked)!=='') throw Error('INVALID_PATH');
+  const inside=(p:string,q:string)=>{
+    const rel=relative(p,q);
+    return !rel || (!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep));
+  };
+  if((full!==root && (inside(root,full)||inside(full,root))) ||
+    (full.split(sep).some(p=>p.toLowerCase()==='.hetu') && relative(projects(),dirname(full))!==''))
+    throw Error('OVERLAP');
+  if (existing && !lstatSync(join(full,'project.json'),{throwIfNoEntry:false})?.isFile()) throw Error('INVALID_PROJECT');
+  return full;
+}
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
   let busy = false;
-  const installation = process.env.HETU_PRIVATE_INSTALLATION,
-    keyPath = process.env.HETU_PRIVATE_KEY_FILE;
+  const legacy=legacyReview(db,root,owner,project);
+  let installation:string|undefined,keyPath:string|undefined,needsVault=false;
+  let vaultChecked=false;
+  function checkVault(){
+    if(vaultChecked)return;
+    vaultChecked=true;
+    try {
+      const vault = privateHost(root);
+      installation = vault.HETU_PRIVATE_INSTALLATION;
+      keyPath = vault.HETU_PRIVATE_KEY_FILE;
+    } catch(e) {
+      needsVault=e instanceof Error&&e.message==='VAULT_CONFIRM_REQUIRED';
+      log('private.open','error',{code:needsVault?'VAULT_CONFIRM_REQUIRED':'UNSAFE_KEY'});
+    }
+  }
   const settings = join(root, 'project.json');
   const locked = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
   return async (input: Record<string, unknown>, trace: string) => {
@@ -177,10 +228,13 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
     if (s.agent !== base || s.workspace !== owner || s.project !== project)
       throw Error('INVALID_PROJECT');
+    if(action==='status'||action==='purge'||action==='confirmVault')checkVault();
+    if ((action==='status'||action==='moveMemory')&&!locked())reapExited(db,owner,project);
     const snapshot = connectionSnapshot(root);
     const links = bindings(root, base, snapshot);
     if (action === 'status') {
-      const free = statfsSync(root);
+      const storage = dataRoot(root);
+      const free = statfsSync(storage);
       const agents = db
         .prepare(
           `SELECT a.agent_id,a.disabled,coalesce(p.pending,0) AS pending
@@ -194,6 +248,9 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
         desktop: desktopStatus(root),
+        legacyCount:legacy.count(),
+        isolatedCount:legacy.isolated(),
+        needsVault,
         privateHost: !!(installation && keyPath),
         privateLocation: installation && keyPath ? join(installation, 'AgentMemory') : undefined,
         build,
@@ -224,7 +281,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         semantic: s.semantic !== false,
         autoSave: s.autoSave !== false,
         free: Math.floor((free.bavail * free.bsize) / 1048576),
-        dbSize: lstatSync(join(root, 'memory.sqlite')).size,
+        dataRoot: storage,
+        dbSize: lstatSync(join(storage, 'memory.sqlite')).size,
         logs: input.logs ? logs(root) : [],
         counts: db
           .prepare(
@@ -237,6 +295,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     if (
       typeof action !== 'string' ||
       ![
+        'confirmVault','reviewLegacy','shareLegacy',
+        'moveMemory',
         'savePersonal',
         'restorePersonal',
         'pick',
@@ -289,16 +349,34 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         if (req) rmSync(join(home(), 'requests', req.id), { force: true });
         return { message: '已移除请求。' };
       }
-      async function switchTo(target: string) {
-        if (target === root) {
+      async function switchTo(target: string,reload=false) {
+        if (!reload && target === root) {
           remember(root);
           return { message: '当前项目已就绪。' };
         }
-        if (process.env.HETU_DESKTOP === '1' && process.send) return switchDesktop(target);
+        if (process.env.HETU_DESKTOP === '1' && process.send) return switchDesktop(target,reload);
         const next = openLocalProject(target);
         const url = await launch(next.dashboardEnv);
         remember(target);
         return url;
+      }
+      if(action==='confirmVault'){
+        if(!needsVault||!s.canWrite||!s.canCreate||str('confirm')!=='核实私有库')throw Error('DENIED');
+        const vault=privateHost(root,str('keyPath'));
+        installation=vault.HETU_PRIVATE_INSTALLATION;
+        keyPath=vault.HETU_PRIVATE_KEY_FILE;
+        needsVault=false;
+        return {message:'私有库已核实。请重启相关助手。'};
+      }
+      if(action==='reviewLegacy'||action==='shareLegacy'){
+        if (!s.canWrite || !s.canCreate) throw Error('DENIED');
+        return action==='reviewLegacy'? await legacy.review(str('after')):legacy.share(str('revision'),str('nonce'),str('confirm'));
+      }
+      if (action === 'moveMemory') {
+        const sharedOnly=str('confirm')==='仅迁移共享记忆';
+        if (!s.canCreate || !s.canWrite || (!sharedOnly && str('confirm')!=='迁移到工作区')) throw Error('DENIED');
+        relocate(root,()=>connectionSnapshot(root).online.size>0,sharedOnly);
+        return await switchTo(root,true);
       }
       if (action === 'workspace' || action === 'bind') {
         const request = requests().find((r) => r.id === str('id') && r.folder === folder);
@@ -374,10 +452,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
               : '数据库异常，请停止写入并检查备份。',
         };
       if (action === 'new' || action === 'open') {
-        if (!isAbsolute(dest)) throw Error('INVALID_PATH');
-        if (action === 'open') return await switchTo(dest);
+        const target=projectTarget(root,dest,action==='open');
+        if (action === 'open') return await switchTo(target);
         const next = openLocalProject(
-          dest,
+          target,
           action === 'new'
             ? {
                 workspace: owner,
@@ -392,7 +470,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       }
       if (action === 'import') {
         mkdirSync(projects(), { recursive: true, mode: 0o700 });
-        const target = dest || join(projects(), 'received-' + randomUUID());
+        const target = dest ? projectTarget(root,dest,false) : join(projects(), 'received-' + randomUUID());
         return { ...(await importCopy(str('receipt'), str('keyPath'), target, base)), target };
       }
       if (action === 'preferences') {
@@ -463,6 +541,9 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         const b = links.find((v) => v.name === str('name') && v.agent === str('agent'));
         if (!b) throw Error('NOT_CONNECTED');
         if (b.client === 'mcp') {
+          const id=JSON.parse(readFileSync(join(root,b.name),'utf8')).id;
+          if(typeof id!=='string'||!id)throw Error('NOT_CONNECTED');
+          revokeLink(db,id);
           revokeMcp(root, b.name, b.agent);
           db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=?').run(
             owner,

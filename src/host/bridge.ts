@@ -1,3 +1,4 @@
+import { withEnvelope } from './context-output.ts';
 import { openHost } from './runtime.ts';
 import { syncContext } from './context-sync.ts';
 import { runtimeBudget } from './budget.ts';
@@ -36,7 +37,7 @@ export async function bridge() {
         if (event === 'prompt') captureTurn(host, session, 'user', text);
         return { mode, automatic: false, context: null };
       }
-      const context = await syncContext(
+      const context = await withEnvelope(context=>({mode,context}),()=>syncContext(
         host,
         {
           taskId,
@@ -45,7 +46,7 @@ export async function bridge() {
         },
         undefined,
         true,
-      );
+      ));
       if (event === 'prompt') captureTurn(host, session, 'user', text);
       seen(host, 'last_read');
       if (event !== 'prompt') seen(host, 'last_resume');

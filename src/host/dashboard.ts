@@ -8,10 +8,10 @@ import { resolveDraft } from './collaboration.ts';
 import { panel } from './panel.ts';
 import { bindings } from './connections.ts';
 import { dirname } from 'node:path';
-import { unavailable } from './guard.ts';
+import { safeContext, unavailable } from './guard.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { TaskBoard, type TaskGrant } from '../coordination/tasks.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
 import { mainPath, sessionCommand } from '../storage/persist.ts';
@@ -26,6 +26,7 @@ const host = openHost('hetu-dashboard');
 const { principal, sp, store, project } = host;
 const background = process.env.HETU_BACKGROUND === '1' && !!process.send;
 const owner = principal().authContext.ownerId;
+const sessionGrant=principal();
 const token = randomBytes(32).toString('hex');
 const grants = () =>
   ['read', 'create'].filter(
@@ -50,7 +51,7 @@ const localBoard = new TaskBoard(sp.raw, owner, project, () => ({
   instance: 'dashboard',
   grants: localEnabled() ? ['assign', 'accept', 'cancel'] : [],
 }));
-const root = dirname(env('DB'));
+const root = (process.env.HETU_CONTROL || dirname(env('DB')));
 const management = panel(root, sp.raw, owner, project, process.env.HETU_AGENT_BASE ?? '');
 const canManage = () => process.env.HETU_PANEL === '1' && localEnabled();
 function connected() {
@@ -102,6 +103,7 @@ async function preview(
       damaged: true,
     };
   const text = bytes.toString('utf8');
+  if(!safeContext(text))return {text:'内容需核对，已停止展示与自动召回。',at:n.ingested_at,agent:n.provenance.agent_id,state:n.content_state,damaged:true};
   recommendations?.set(id, await localDecision(text));
   return {
     text: text.slice(0, limit),
@@ -182,10 +184,10 @@ async function dashboard(query: string, offset: number) {
     const ids = memories.filter((m) => !m.card?.damaged).map((m) => String(m.id));
     const pairs = sp.raw
       .prepare(
-        `WITH visible AS (SELECT node_id,revision_id FROM nodes WHERE revision_id IN (SELECT value FROM json_each(?)))
+        `WITH visible AS (SELECT node_id,revision_id FROM nodes WHERE owner_id=? AND project_id=? AND layer='project' AND revision_id IN (SELECT value FROM json_each(?)))
      SELECT a.revision_id AS src,b.revision_id AS dst FROM visible a JOIN edges e ON e."from"=a.node_id AND e.type='link' JOIN visible b ON e."to"=b.node_id LIMIT 100`,
       )
-      .all(JSON.stringify(ids));
+      .all(owner, project, JSON.stringify(ids));
     for (const row of pairs)
       relations.push({ from: String(row.src), to: String(row.dst), kind: '相关记录' });
     const visible = new Set(ids);
@@ -216,7 +218,14 @@ async function dashboard(query: string, offset: number) {
     create: !locked && grants().includes('create'),
   };
 }
+const expectedHeader = Buffer.from('Bearer '+token);
+function authorized(value:string|undefined){
+  const bytes = Buffer.from(value ?? '');
+  return bytes.length===expectedHeader.length && timingSafeEqual(bytes,expectedHeader);
+}
 let endpoint = '';
+// Cap concurrent expensive snapshots while leaving credential checks and writes independent.
+let snapshots=0;
 const server = createServer(async (req, res) => {
   const trace = randomUUID(),
     start = Date.now();
@@ -245,7 +254,7 @@ const server = createServer(async (req, res) => {
   const nonce = randomBytes(18).toString('hex');
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'none'; connect-src 'self'; script-src 'nonce-" +
+    "default-src 'none'; object-src 'none'; worker-src 'none'; connect-src 'self'; script-src 'nonce-" +
       nonce +
       "'; style-src 'nonce-" +
       nonce +
@@ -266,7 +275,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (
-    req.headers.authorization !== 'Bearer ' + token ||
+    !authorized(req.headers.authorization) ||
     req.method !== 'POST' ||
     req.headers.origin !== 'http://' + endpoint
   )
@@ -277,6 +286,11 @@ const server = createServer(async (req, res) => {
     for await (const part of req) {
       body += part;
       if (body.length > 32768) return deny(413);
+    }
+    if(req.url==='/snapshot'){
+      if(snapshots>=8)return deny(429);
+      snapshots++;
+      res.once('close',()=>{snapshots--;});
     }
     const input = JSON.parse(body);
     principal();
@@ -339,6 +353,12 @@ const server = createServer(async (req, res) => {
       grants().includes('read') &&
       principal().authContext.capabilities.includes('memory:write')
     ) {
+      if (!safeContext(input.text)) {
+        code='UNSAFE_CONTEXT';
+        res.writeHead(422,{'Content-Type':'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error:code,message:'内容可能含凭据或越权指令，未写入项目。'}));
+        return;
+      }
       const cmd = sessionCommand(owner, project, input.text.trim());
       cmd.sensitivity = 'normal';
       const result = await sp.persistMemory(cmd, principal);
@@ -364,9 +384,9 @@ const server = createServer(async (req, res) => {
       typeof input.goal === 'string' &&
       typeof input.request === 'string' &&
       /^[a-f0-9-]{36}$/.test(input.request) &&
-      grants().includes('read')
+      grants().includes('create')
     ) {
-      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=?').get(input.goal))
+      if (sp.raw.prepare('SELECT 1 FROM proposals WHERE intent=? AND owner=? AND project=?').get(input.goal, owner, project))
         throw Error('LINKED_MEMORY');
       if ((await preview(input.goal, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       const t = board.create(
@@ -430,6 +450,14 @@ function shutdown() {
   closeModel?.();
   if (server.listening)
     server.close(() => {
+      // Revoke this native window's grant only, leaving independent MCP
+      // connections and concurrently opened windows alone.
+      if (process.env.HETU_NATIVE_UI==='1') {
+        try {
+          sp.raw.prepare('INSERT OR IGNORE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),?)').run(sessionGrant.jti,sessionGrant.exp);
+        } catch (err) { log('dashboard.revoke','error',{code:reason(err)}); }
+      }
+      expectedHeader.fill(0);
       log('dashboard.stop');
       sp.close();
     });

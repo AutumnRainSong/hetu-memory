@@ -1,3 +1,4 @@
+import { safeContext } from '../host/guard.ts';
 /** Offline administrator operation for one dedicated project database. No MCP access. */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -102,7 +103,7 @@ function validate(db: Db, { owner, project }: Scope) {
       throw Error('PROJECT_ISOLATION_REQUIRED');
   };
   reject(
-    "nodes WHERE owner_id IS NOT ? OR project_id IS NOT ? OR layer<>'project' OR agent_id IS NOT NULL",
+    "nodes WHERE owner_id IS NOT ? OR project_id IS NOT ? OR layer<>'project' OR visibility='owner' OR agent_id IS NOT NULL",
     owner,
     project,
   );
@@ -204,6 +205,10 @@ function insertRows(db: Db, m: Manifest) {
 function lock(db: Db, id: string, digest: string) {
   db.exec('CREATE TABLE transferred(id TEXT PRIMARY KEY,digest TEXT NOT NULL)');
   db.prepare('INSERT INTO transferred VALUES(?,?)').run(id, digest);
+  freezeTables(db);
+}
+
+export function freezeTables(db: Db) {
   const names = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
     .all();
@@ -372,6 +377,7 @@ async function publish(o: Send, freeze: boolean) {
     for (const row of data.blob_objects) {
       const path = physical(row, o);
       const bytes = await store.readVerified(path, String(row.content_hash));
+      if (!safeContext(bytes.toString('utf8'))) throw Error('UNSAFE_CONTEXT');
       blobs[String(row.content_hash)] = bytes.toString('base64');
     }
     const origin = prev ? String(prev.origin) : randomUUID();
@@ -485,6 +491,7 @@ export async function receive(o: Receive) {
           hash = String(row.content_hash),
           bytes = Buffer.from(m.blobs[hash], 'base64');
         if (sha256(bytes) !== hash) throw Error('INVALID_BLOB');
+        if (!safeContext(bytes.toString('utf8'))) throw Error('UNSAFE_CONTEXT');
         await store.writeAtomic(path, bytes);
         await store.readVerified(path, hash);
       }

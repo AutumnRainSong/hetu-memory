@@ -1,6 +1,19 @@
 import { controller, requestPrediction, shareModel } from './inference-bus.ts';
 import { freemem } from 'node:os';
-import { Worker } from 'node:worker_threads';
+import { fork, type ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
+import { release } from 'node:os';
+
+// Avoid entering native ONNX code on Windows systems without DXCore.
+export function supportsNative(platform: string, version: string, dxcore: boolean) {
+  return platform !== 'win32' || (Number(version.split('.')[2]) >= 18362 && dxcore);
+}
+const nativeReady = supportsNative(
+  process.platform,
+  release(),
+  process.platform !== 'win32' ||
+    existsSync(join(process.env.SystemRoot || 'C:/Windows', 'System32', 'dxcore.dll')),
+);
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { decision, descriptions } from './advisor.ts';
@@ -11,7 +24,7 @@ type Vote = { mode: Suggestion['mode']; margin: number; id: string };
 type Pending = { finish: (value: Vote | number | null) => void; timer: NodeJS.Timeout };
 const pending = new Map<number, Pending>();
 const cache = new Map<string, Promise<Vote | number | null>>();
-let worker: Worker | undefined;
+let worker: ChildProcess | undefined;
 let until = 0,
   failures = 0;
 let next = 0;
@@ -23,7 +36,10 @@ function settle(id: number, value: Vote | number | null) {
   pending.delete(id);
   if (value !== null) failures = 0;
   request.finish(value);
-  if (pending.size === 0) worker?.unref();
+  if (!pending.size) {
+    worker?.channel?.unref();
+    worker?.unref();
+  }
 }
 
 function stop() {
@@ -32,12 +48,13 @@ function stop() {
   worker = undefined;
   for (const id of pending.keys()) settle(id, null);
   cache.clear();
-  if (old) void old.terminate();
+  if (old && old.exitCode === null && !old.killed) old.kill();
 }
 
 export function modelHealth() {
   return {
     loaded: !!worker,
+    nativeReady,
     waiting: pending.size,
     capacity: 32,
     cooldown: Math.max(0, until - Date.now()),
@@ -59,6 +76,7 @@ export async function similarity(a: string, b: string) {
 }
 function evaluate(text: string, peer?: string): Promise<Vote | number | null> {
   if (
+    !nativeReady ||
     Date.now() < until ||
     process.env.HETU_SEMANTIC === '0' ||
     (!worker && freemem() < 384 * 1048576)
@@ -72,10 +90,21 @@ function evaluate(text: string, peer?: string): Promise<Vote | number | null> {
   if (pending.size >= 32) return Promise.resolve(null);
   if (!worker) {
     try {
-      worker = new Worker(new URL('../../models/bge/inference.mjs', import.meta.url), {
+      worker = fork(new URL('../../models/bge/inference.mjs', import.meta.url), {
         execArgv: [],
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+        env: {
+          SystemRoot: process.env.SystemRoot,
+          PATH: process.env.PATH,
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+          HETU_INFERENCE: '1',
+        },
       });
-      worker.on('message', ({ id, result }) => settle(id, result));
+      worker.on('message', (message: { id: number; result: Vote | number | null }) =>
+        settle(message.id, message.result),
+      );
       const current = worker;
       const failed = () => {
         if (current === worker) stop();
@@ -89,12 +118,23 @@ function evaluate(text: string, peer?: string): Promise<Vote | number | null> {
   }
   const id = ++next;
   const request = new Promise<Vote | number | null>((finish) => {
-    pending.set(id, { finish, timer: setTimeout(stop, 2000) });
-    worker!.ref();
-    worker!.postMessage({ id, text, peer });
+    pending.set(id, { finish, timer: setTimeout(stop, 4000) });
+    const current = worker!;
+    current.ref();
+    current.channel?.ref();
+    try {
+      current.send({ id, text, peer }, (err) => {
+        if (err && current === worker) stop();
+      });
+    } catch {
+      stop();
+    }
   });
   if (cache.size >= 256) cache.delete(cache.keys().next().value!);
-  cache.set(key, request);
+  if (worker) cache.set(key, request);
+  void request.then((result) => {
+    if (result === null && cache.get(key) === request) cache.delete(key);
+  });
   return request;
 }
 

@@ -1,4 +1,5 @@
-import {retract} from './repair.ts';
+import { budgetFrame } from './context-output.ts';
+import { retract } from './repair.ts';
 import { changes } from './observe.ts';
 import { similarity } from '../coordination/semantic.ts';
 import { trackTopics, latestDecision } from '../coordination/basis.ts';
@@ -95,6 +96,14 @@ function tx<T>(db: Db, fn: () => T) {
 function locked(db: Db) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
 }
+import {writerExited} from '../storage/reservation.ts';
+// Forced termination on Windows does not deliver a JS signal handler. Only
+// remove the exact session whose local process is confirmed to have exited.
+export function reapExited(db:Db,owner:string,project:string){
+  const rows=db.prepare("SELECT agent,instance,version FROM work_presence WHERE owner=? AND project=? AND instance LIKE 'tok-%'").all(owner,project);
+  for(const row of rows) if(writerExited(String(row.instance)))
+    db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=? AND instance=? AND version=?').run(owner,project,row.agent,row.instance,row.version);
+}
 function listWork(db: Db, owner: string, project: string) {
   const records = db
     .prepare(
@@ -112,7 +121,7 @@ function listWork(db: Db, owner: string, project: string) {
     ORDER BY w.agent,w.instance`,
     )
     .all(owner, project);
-  return records.map(
+  return records.filter(r=>!writerExited(String(r.instance))).map(
     ({ agent, instance, version, scope, expires, checkpoint }) =>
       ({
         agent,
@@ -328,7 +337,13 @@ export function workView(view: Activity) {
     limited: alerts.length > 32,
   };
   if (cap) {
-    while (tokenCount(JSON.stringify(out)) > cap) {
+    // UTF-8 byte length is a conservative upper bound for byte-pair tokens.
+    // Compact status packets should never need to load the full vocabulary.
+    function oversized() {
+      const raw = budgetFrame(out);
+      return Buffer.byteLength(raw) > cap && tokenCount(raw) > cap;
+    }
+    while (oversized()) {
       out.limited = true;
       if (out.alerts.length) out.alerts.pop();
       else if (out.topics.length) out.topics.pop();
@@ -364,7 +379,8 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
   if (name === 'work_status') return workView(activity(host, instance));
   const db = host.sp.raw,
     project = host.project;
-  return tx(db, () => {
+  runtimeBudget(); // Reject invalid configuration before changing any work state.
+  const snapshot = tx(db, (): Activity => {
     const { authContext: a, exp, jti, tasks } = host.principal();
     const owner = a.ownerId,
       agent = a.agentId;
@@ -411,14 +427,14 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
         exp,
         jti,
       );
-      return workView(activity(host, instance));
+      return activity(host, instance);
     }
     if (mine?.version !== args.version) throw Error('STALE_WORK');
     if (name === 'finish_work') {
       db.prepare(
         'DELETE FROM work_presence WHERE owner=? AND project=? AND agent=? AND instance=? AND version=?',
       ).run(owner, project, agent, instance, mine!.version);
-      return { active: false };
+      return activity(host, instance);
     }
     const focus = {
       workingOn: names(args.workingOn),
@@ -446,8 +462,10 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
       ON CONFLICT(owner,project,agent,instance) DO UPDATE SET version=excluded.version,scope=excluded.scope,
       expires=excluded.expires,grant_id=excluded.grant_id,execution=excluded.execution`,
     ).run(owner, project, agent, instance, next, JSON.stringify(focus), exp, jti, execution);
-    return workView(activity(host, instance));
+    return activity(host, instance);
   });
+  // Preserve the transaction's visibility snapshot, format only after releasing the write lock.
+  return workView(snapshot);
 }
 
 export function renewWork(host: Host, instance: string) {
@@ -554,7 +572,7 @@ export async function resolveDraft(host: Host, input: Record<string, unknown>) {
       decision.transition(proposal, 'APPLIED') !== 'APPLIED'
     )
       throw Error('STALE_WORK');
-    if (superseded)retract(db,owner,project,superseded);
+    if (superseded) retract(db, owner, project, superseded);
     clear();
   });
   return { message: '已将选中的方案记为项目决定，其他候选已撤下。' };

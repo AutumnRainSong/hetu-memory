@@ -1,3 +1,4 @@
+import { dataRoot } from './layout.ts';
 // A personal archive is restored into a fresh directory, never merged or used as a transfer package.
 import {
   createCipheriv,
@@ -9,7 +10,7 @@ import {
 import { join, dirname, isAbsolute } from 'node:path';
 import {
   lstatSync,
-  readFileSync,
+  openSync, readSync, closeSync, fstatSync, constants,
   writeFileSync,
   mkdirSync,
   rmSync,
@@ -22,6 +23,7 @@ import { DatabaseSync } from '../storage/sqlite.ts';
 import type { Db } from '../storage/migrate.ts';
 import { authorizedRoot } from './source-package.ts';
 import { projects } from './workspaces.ts';
+import { restrictNewDirectory, secureOutput } from './windows-permissions.ts';
 import { openLocalProject } from './local-project.ts';
 
 const marker = Buffer.from('HeTuPersonal1');
@@ -40,13 +42,29 @@ function read(file: string, max: number) {
   const st = lstatSync(file);
   if (!isAbsolute(file) || !st.isFile() || st.nlink !== 1) throw Error('INVALID_PATH');
   if (st.size > max) throw Error('BACKUP_SIZE');
-  return readFileSync(file);
+  const fd = openSync(file,constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const same=()=>{
+      const current=fstatSync(fd);
+      if(!current.isFile() || current.nlink!==1 || st.dev!==current.dev || st.ino!==current.ino ||
+        st.size!==current.size || st.ctimeMs!==current.ctimeMs) throw Error('INVALID_PATH');
+    };
+    same();
+    const buf=Buffer.alloc(st.size);
+    for(let at=0;at<buf.length;){
+      const len=readSync(fd,buf,at,buf.length-at,at);
+      if(!len)throw Error('INVALID_PATH');
+      at+=len;
+    }
+    same();
+    return buf;
+  } finally {closeSync(fd);}
 }
 export function savePersonal(db: Db, root: string, folder: string) {
   const destination = authorizedRoot(folder, root);
   const scratch = mkdtempSync(join(root, '.snapshot-'));
   const keys = join(root, 'transfer-keys');
-  mkdirSync(keys, { recursive: true, mode: 0o700 });
+  secureOutput(keys);
   if (!lstatSync(keys).isDirectory()) throw Error('INVALID_PATH');
   const id = randomUUID(),
     keyPath = join(keys, id + '.key'),
@@ -61,20 +79,21 @@ export function savePersonal(db: Db, root: string, folder: string) {
       used += bytes.length;
       entries.push([name, bytes.toString('base64')]);
     }
+    const storage = dataRoot(root);
     function walk(prefix: string) {
-      const dir = join(root, prefix);
+      const dir = join(storage,prefix);
       if (!lstatSync(dir).isDirectory() || prefix.length > 1024) throw Error('INVALID_PATH');
       for (const item of readdirSync(dir, { withFileTypes: true })) {
         const name = prefix + '/' + item.name;
         if (item.isDirectory()) walk(name);
-        else include(name);
+        else include(name,storage);
       }
     }
     db.exec('BEGIN IMMEDIATE');
     try {
       if (db.prepare("SELECT 1 FROM tasks WHERE state='RUNNING' LIMIT 1").get())
         throw Error('OPEN_TASKS');
-      const connection = new DatabaseSync(join(root, 'memory.sqlite'));
+      const connection = new DatabaseSync(join(dataRoot(root), 'memory.sqlite'));
       try {
         connection.prepare('VACUUM INTO ?').run(join(scratch, 'memory.sqlite'));
       } finally {
@@ -134,6 +153,7 @@ export function restorePersonal(file: string, keyPath: string) {
   const temp = mkdtempSync(join(projects(), '.restore-')),
     target = join(projects(), 'restored-' + randomUUID());
   try {
+    restrictNewDirectory(temp);
     mkdirSync(join(temp, 'blobs'), { mode: 0o700 });
     let total = 0;
     for (const [name, value] of entries) {

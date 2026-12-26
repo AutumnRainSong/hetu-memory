@@ -1,9 +1,11 @@
+import { secureOutput } from './windows-permissions.ts';
+import { dataRoot } from './layout.ts';
+import { restrictNewDirectory } from './windows-permissions.ts';
 import { join, dirname, isAbsolute } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   writeFileSync,
   readFileSync,
   mkdtempSync,
@@ -34,6 +36,7 @@ export async function importCopy(
   const staging = mkdtempSync(join(dirname(destination), '.hetu-import-'));
   const path = join(staging, 'data');
   try {
+    restrictNewDirectory(staging);
     const info = await receive({
       file,
       key,
@@ -82,12 +85,10 @@ export async function publishProject(
   const id = randomUUID();
   const out = outputFolder ? authorizedRoot(outputFolder, root) : join(root, 'exports'),
     keys = join(root, 'transfer-keys');
-  for (const d of [out, keys]) {
-    if (!existsSync(d)) mkdirSync(d, { mode: 0o700 });
-    if (!lstatSync(d).isDirectory()) throw Error('INVALID_PATH');
-  }
-  const dir = join(out, id);
-  mkdirSync(dir, { mode: 0o700 });
+  secureOutput(keys);
+  if(!outputFolder) secureOutput(out);
+  const dir = join(out,id);
+  secureOutput(dir);
   const sourceZip = join(dir, 'source.zip');
   writeFileSync(sourceZip, zip, { flag: 'wx', mode: 0o600 });
   if (kind === 'clean') return { dir, message: '已导出 ' + sourceZip + ' · ' + digest };
@@ -95,13 +96,13 @@ export async function publishProject(
     keyPath = join(keys, id + '.key');
   writeFileSync(keyPath, key, { flag: 'wx', mode: 0o600 });
   const scope = { owner: s.workspace, project: s.project };
-  const dbPath = join(root, 'memory.sqlite'),
+  const dbPath = join(dataRoot(root), 'memory.sqlite'),
     output = join(dir, 'project.pm');
   try {
     const opts = {
       ...scope,
       dbPath,
-      blobRoot: join(root, 'blobs'),
+      blobRoot: join(dataRoot(root), 'blobs'),
       device: id,
       output,
       key,

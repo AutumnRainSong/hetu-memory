@@ -1,13 +1,14 @@
+import { budgetFrame, withEnvelope } from './context-output.ts';
 import { openPrivateMemory } from './private-memory.ts';
-import { lstatSync, readFileSync } from 'node:fs';
+import { readdirSync, lstatSync, readFileSync } from 'node:fs';
 import { seen } from './continuity.ts';
 import { reviewDependency } from './dependencies.ts';
-import { renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
+import { reapExited, renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
 import { syncContext, syncSchema, changesSchema, memoryChanges } from './context-sync.ts';
 import { contextResource } from './context-resource.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
-import { safeContext } from './guard.ts';
+import { safeContext, safePrivateNote } from './guard.ts';
 import { readMemory, recall } from './recall.ts';
 import { lifecycle, log, reason } from './log.ts';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +23,8 @@ import { openHost } from './runtime.ts';
 lifecycle('mcp');
 const host = openHost('hetu-stdio');
 const { sp, principal, project } = host;
-const instance = randomUUID();
+import { newReserveToken } from '../storage/reservation.ts';
+const instance = newReserveToken();
 const catalog = [
   [
     'report_work',
@@ -87,7 +89,7 @@ const catalog = [
   ['submit_task', 'Submit the last checkpoint for human review', ['taskId']],
   [
     'private_read',
-    'Read one private slot for your identity. Never copy it to public progress.',
+    'Read your private note. If nextOffset is present, repeat with offset=nextOffset and the same version. Never copy to public progress.',
     ['slot'],
   ],
   [
@@ -153,9 +155,27 @@ async function call(name: string, args: Record<string, string>) {
     if (name !== 'work_status') subscription.wake();
     return result;
   }
-  if (name === 'sync_context') return syncContext(host, args, instance);
-  if (name === 'memory_changes') return memoryChanges(host, args);
-  const localRecall = name === 'recall' && process.env.HETU_LOCAL_MCP === '1';
+  if (name === 'sync_context' || name === 'memory_changes') {
+    const data =
+      name === 'sync_context'
+        ? await syncContext(host, args, instance)
+        : await memoryChanges(host, args);
+    const raw = budgetFrame(data);
+    recordUsage(
+      'mcp',
+      {
+        rows: 'items' in data ? data.items : [],
+        chars: raw.length,
+        ...usageCount(raw),
+        clipped: 0,
+      },
+      0,
+    );
+    return data;
+  }
+  const paging=name==='private_read' && (args.offset!==undefined || args.version!==undefined);
+  if (paging && (!Number.isSafeInteger(args.offset) || Number(args.offset)<1 || !Number.isSafeInteger(args.version))) throw Error('invalid');
+  const localRecall = name === 'recall' || name === 'recall_full';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
   const remaining: unknown = localRecall ? args.remainingTokens : undefined;
@@ -174,7 +194,7 @@ async function call(name: string, args: Record<string, string>) {
     !tool ||
     !allowed(name, a.capabilities) ||
     Object.keys(args).length !==
-      tool[2].length + (known === undefined ? 0 : 1) + (remaining === undefined ? 0 : 1) ||
+      tool[2].length + (paging ? 2 : 0) + (known === undefined ? 0 : 1) + (remaining === undefined ? 0 : 1) ||
     tool[2].some(
       (k) => typeof args[k] !== 'string' || !args[k].trim() || Buffer.byteLength(args[k]) > 65536,
     )
@@ -200,9 +220,29 @@ async function call(name: string, args: Record<string, string>) {
         principal,
       );
       try {
-        if (name === 'private_read')
-          return (await notes.load(args.slot)) ?? { version: 0, note: null };
-        if (!/^\d{1,14}$/.test(args.version) || !safeContext(args.text)) throw Error('invalid');
+        if (name === 'private_read') {
+          const value=await notes.load(args.slot) ?? {version:0,note:null};
+          if (paging && (Number(args.version)!==value.version || !value.note)) throw Error('STALE_NOTE');
+          if (!value.note) return value;
+          const {ref,text}=value.note;
+          if (!safePrivateNote(text)) throw Error('UNSAFE_CONTEXT');
+          const start=paging?Number(args.offset):0;
+          if (start>=text.length || /[\uDC00-\uDFFF]/.test(text[start])) throw Error('invalid');
+          const cap=runtimeBudget().cap;
+          const page=(end:number)=>({version:value.version,note:{ref,text:text.slice(start,end)},
+            ...(end<text.length ? {nextOffset:end} : {})});
+          if (fitsBudget(budgetFrame(page(text.length)),cap)) return page(text.length);
+          let lo=start,hi=text.length;
+          while(lo+1<hi) {
+            const mid=(lo+hi)>>>1;
+            if (fitsBudget(budgetFrame(page(mid)),cap)) lo=mid;
+            else hi=mid;
+          }
+          if (/[\uDC00-\uDFFF]/.test(text[lo])) lo--;
+          if (lo===start) throw Error('DEPENDENCY_BUDGET');
+          return page(lo);
+        }
+        if (!/^\d{1,14}$/.test(args.version) || !safePrivateNote(args.text)) throw Error('invalid');
         return {
           version: await notes.save(
             args.slot,
@@ -256,8 +296,13 @@ async function call(name: string, args: Record<string, string>) {
           if (!hit) throw Error('UNSAFE_CONTEXT');
           notes.push(hit.text);
         }
+      const payload = { taskId: id, untrustedReference: notes };
+      const raw = budgetFrame(payload),
+        tokens = tokenCount(raw);
+      if (tokens > runtimeBudget().cap) throw Error('DEPENDENCY_BUDGET');
       board.claimLocal(id, t.revision);
-      return { taskId: id, untrustedReference: notes };
+      recordUsage('mcp', { rows: notes, chars: raw.length, tokens, clipped: 0 }, 0);
+      return payload;
     }
     const current = board.localProgress();
     if (!current || current.task.id !== id) throw Error('TASK_FORBIDDEN');
@@ -322,37 +367,23 @@ async function call(name: string, args: Record<string, string>) {
     return sp.persistMemory(c, check);
   }
   if (name === 'remember') {
+    if (!safeContext(args.text)) throw Error('UNSAFE_CONTEXT');
     const c = sessionCommand(a.ownerId, project, args.text);
     c.sensitivity = 'normal';
     return sp.persistMemory(c, principal);
   }
-  if (name === 'recall_full') {
-    const rows = await recall(host, args.query);
-    const raw = JSON.stringify(rows);
-    recordUsage(
-      'full',
-      {
-        rows,
-        chars: raw.length,
-        tokens: runtimeBudget().cap ? tokenCount(raw) : undefined,
-        clipped: 0,
-      },
-      0,
-    );
-    return rows;
-  }
-  if (name === 'recall') {
-    if (!localRecall) return recall(host, args.query);
+  if (name === 'recall_full' || name === 'recall') {
+    const full = name === 'recall_full';
     const { policy, reuse, cap: configured } = runtimeBudget();
     const cap =
       typeof remaining === 'number' ? Math.min(remaining, configured || remaining) : configured;
     // Authorization, current version and attachment checks always run. A
     // host-provided ID can only subtract from the original result set.
-    const results = await recall(host, args.query, policy.search);
+    const results = await recall(host, args.query, full ? 8 : policy.search);
     const rows = results
       .filter((r) => !reuse || !prefix.has(r.revisionId))
       .map((r) =>
-        r.text.length > policy.excerpt
+        !full && r.text.length > policy.excerpt
           ? {
               ...r,
               text: excerpt(r.text, policy.excerpt, reuse ? args.query : ''),
@@ -362,12 +393,12 @@ async function call(name: string, args: Record<string, string>) {
       );
     const output = fit(
       rows,
-      (rs) => JSON.stringify(rs),
+      (rs) => budgetFrame(rs),
       cap,
       (r, text) => ({ ...r, text, truncated: true }),
       reuse ? args.query : '',
     );
-    recordUsage('mcp', output, results.length - rows.length);
+    recordUsage(full ? 'full' : 'mcp', output, results.length - rows.length);
     return output.rows;
   }
   const id = asNodeId(args.nodeId),
@@ -400,51 +431,85 @@ async function* frames() {
     for (let i = 0; i < parts.length; i++) {
       if (!discard) {
         pending += parts[i];
-        if (pending.length > 512 * 1024) {
+        if (Buffer.byteLength(pending) > 512 * 1024) {
           pending = '';
           discard = true;
         }
       }
       if (i < parts.length - 1) {
-        yield pending;
+        if (discard || pending.trim()) yield pending;
         pending = '';
         discard = false;
       }
     }
   }
-  if (pending || discard) yield pending;
+  if (pending.trim() || discard) yield pending;
 }
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
 const subscription = contextResource(host, send, instance);
-import { mcpLease } from './context-policy.ts';
+import { mcpLease, onlineChannels } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { excerpt, fit, recordUsage, tokenCount } from './context-output.ts';
+import { fitsBudget, excerpt, fit, recordUsage, tokenCount, usageCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;
+function reapLocal() {
+  if (process.env.HETU_LOCAL_MCP!=='1') return;
+  const a=principal().authContext;
+  const root=process.env.HETU_CONTROL || dirname(process.env.HETU_DB!);
+  try {
+    onlineChannels(root,readdirSync(root),Date.now());
+    if (a.capabilities.includes('memory:write')) reapExited(sp.raw,a.ownerId,project);
+  } catch (e) { log('mcp.reap','error',{code:reason(e)}); }
+}
 const renew = setInterval(() => {
   try {
-    if (ready) renewWork(host, instance);
+    if (ready) {renewWork(host, instance);reapLocal();}
   } catch {
     /* expiry handles revocation */
   }
 }, 40000);
 renew.unref();
+let closed = false;
+function cleanup() {
+  if (closed) return;
+  closed = true;
+  clearInterval(renew);
+  subscription.stop();
+  try {
+    releaseWork(host, instance);
+  } finally {
+    closeLease?.();
+    sp.close();
+  }
+}
+function shutdown() {
+  try {
+    cleanup();
+  } finally {
+    process.exit(0);
+  }
+}
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
 try {
   for await (const line of lines) {
     let id: string | number | null = null;
     try {
       const msg = JSON.parse(line);
-      if (msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') throw Error('invalid');
+      if(typeof msg?.id==='string'||Number.isSafeInteger(msg?.id))id=msg.id;
+      if (msg?.jsonrpc !== '2.0' || typeof msg.method!=='string') throw Error('invalid');
       if (msg.id === undefined) continue;
+      if (typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) throw Error('invalid');
       id = msg.id;
       const reply = (result: unknown) => send({ jsonrpc: '2.0', id, result });
       if (msg.method === 'initialize') {
         principal();
         log('mcp.initialize', 'ok', { actor: principal().authContext.agentId });
+        if (!ready) reapLocal();
         if (process.env.HETU_LOCAL_MCP === '1')
-          closeLease ??= mcpLease(dirname(process.env.HETU_DB!), principal);
+          closeLease ??= mcpLease((process.env.HETU_CONTROL || dirname(process.env.HETU_DB!)), principal);
         subscription.stop();
         ready = true;
         reply({
@@ -458,7 +523,13 @@ try {
       } else if (!ready) throw Error('initialize first');
       else if (msg.method.startsWith('resources/')) {
         try {
-          reply(await subscription.handle(msg.method, msg.params));
+          const handle=()=>subscription.handle(msg.method,msg.params);
+          if(msg.method==='resources/read'){
+            const uri=msg.params?.uri;
+            const data=await withEnvelope(value=>({jsonrpc:'2.0',id,result:{contents:[{uri,mimeType:'application/json',text:JSON.stringify(value)}]}}),handle);
+            if(!fitsBudget(JSON.stringify({jsonrpc:'2.0',id,result:data})+'\n',runtimeBudget().cap)) throw Error('DEPENDENCY_BUDGET');
+            reply(data);
+          } else reply(await handle());
         } catch {
           send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Resource unavailable' } });
         }
@@ -480,7 +551,8 @@ try {
                         type: 'object',
                         properties: {
                           ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
-                          ...(name === 'recall' && process.env.HETU_LOCAL_MCP === '1'
+                          ...(name==='private_read' ? {offset:{type:'integer',minimum:1},version:{type:'integer',minimum:1}} : {}),
+                          ...(name === 'recall' || name === 'recall_full'
                             ? {
                                 remainingTokens: {
                                   type: 'integer',
@@ -515,7 +587,12 @@ try {
           event = 'mcp.' + (catalog.find((t) => t[0] === msg.params?.name)?.[0] ?? 'unknown');
         log(event, 'start', { trace });
         try {
-          const data = await call(msg.params.name, msg.params.arguments ?? {});
+          const wrap=(value:unknown)=>({jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],isError:false}});
+          const data = await withEnvelope(wrap,()=>call(msg.params.name, msg.params.arguments ?? {}));
+          if(['recall','recall_full','sync_context','memory_changes','work_status','read_dependency','private_read','my_tasks'].includes(msg.params.name)){
+            const cap=Math.min(runtimeBudget().cap,msg.params.arguments?.remainingTokens??Infinity);
+            if(!fitsBudget(JSON.stringify(wrap(data))+'\n',cap))throw Error('DEPENDENCY_BUDGET');
+          }
           if (
             ['sync_context', 'recall', 'recall_full', 'read_dependency'].includes(msg.params.name)
           )
@@ -544,15 +621,21 @@ try {
               {
                 type: 'text',
                 text:
-                  (e instanceof Error && e.message === 'STALE_DEPENDENCY'
-                    ? 'STALE_DEPENDENCY: sync_context, read_dependency and confirm_dependency before submitting #'
-                    : e instanceof Error && e.message === 'DEPENDENCY_BUDGET'
-                      ? 'DEPENDENCY_BUDGET: increase memory token cap #'
-                      : e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY'
-                        ? 'CONTEXT_CHANGED_RETRY #'
-                        : e instanceof Error && e.message === 'STALE_WORK'
-                          ? 'STALE_WORK: refresh work_status before retrying #'
-                          : 'Request rejected or unavailable #') + trace,
+                  (e instanceof Error && e.message === 'IN_PROGRESS'
+                    ? 'IN_PROGRESS: 同一份记忆正在保存，请稍后重试。本机写入进程退出后可立即重试，无法确认时请等 60 秒。#'
+                    : e instanceof Error && e.message === 'INVALID_TOKEN_CAP'
+                      ? 'INVALID_TOKEN_CAP: 请填写 0 或 128 至 32768。#'
+                      : e instanceof Error && e.message === 'UNSAFE_CONTEXT'
+                        ? 'UNSAFE_CONTEXT: 共享内容疑似包含凭据或越权指令，请移除后重试。#'
+                        : e instanceof Error && e.message === 'STALE_DEPENDENCY'
+                          ? 'STALE_DEPENDENCY: sync_context, read_dependency and confirm_dependency before submitting #'
+                          : e instanceof Error && e.message === 'DEPENDENCY_BUDGET'
+                            ? 'DEPENDENCY_BUDGET: increase memory token cap #'
+                            : e instanceof Error && e.message === 'CONTEXT_CHANGED_RETRY'
+                              ? 'CONTEXT_CHANGED_RETRY #'
+                              : e instanceof Error && e.message === 'STALE_WORK'
+                                ? 'STALE_WORK: refresh work_status before retrying #'
+                                : 'Request rejected or unavailable #') + trace,
               },
             ],
           });
@@ -560,13 +643,10 @@ try {
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
     } catch (e) {
       log('mcp.request', 'error', { code: reason(e) });
-      send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid request' } });
+      const malformed = e instanceof SyntaxError && !!line;
+      send({ jsonrpc: '2.0', id, error: malformed ? {code:-32700,message:'Parse error'} : {code:-32600,message:'Invalid request'} });
     }
   }
 } finally {
-  subscription.stop();
-  releaseWork(host, instance);
-  clearInterval(renew);
-  closeLease?.();
-  sp.close();
+  cleanup();
 }

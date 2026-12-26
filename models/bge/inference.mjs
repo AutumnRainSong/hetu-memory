@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { parentPort } from 'node:worker_threads';
+
 import { Tokenizer } from '@huggingface/tokenizers';
 import * as ort from 'onnxruntime-node';
 
@@ -56,18 +56,19 @@ export async function classify(text) {
   };
 }
 
-if (parentPort) {
+if (process.send && process.env.HETU_INFERENCE === '1') {
+  process.once('disconnect', () => process.exit(0));
   let queue = Promise.resolve();
-  parentPort.on('message', ({ id, text, peer }) => {
+  process.on('message', ({ id, text, peer }) => {
     queue = queue.then(async () => {
       try {
-        if (peer === undefined) return parentPort.postMessage({ id, result: await classify(text) });
+        if (peer === undefined) return process.send({ id, result: await classify(text) });
         const a = await embed(text),
           b = await embed(peer);
         const similarity = a && b ? a.reduce((sum, x, i) => sum + x * b[i], 0) : null;
-        parentPort.postMessage({ id, result: similarity });
+        process.send({ id, result: similarity });
       } catch {
-        parentPort.postMessage({ id, result: null });
+        process.send({ id, result: null });
       }
     });
   });

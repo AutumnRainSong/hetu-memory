@@ -1,3 +1,4 @@
+import { privateHost } from './vault.ts';
 import { aliasPattern } from './connections.ts';
 import { readSignal } from './context-policy.ts';
 import { join } from 'node:path';
@@ -17,8 +18,12 @@ try {
   }
   Object.assign(
     process.env,
-    openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias).agentEnv,
+    openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias,false,undefined,alias?id:undefined,alias && process.argv[5]==='--event' ? 'bridge':undefined).agentEnv,
   );
+  if (alias && !process.env.HETU_PRIVATE_KEY_FILE && !process.env.HETU_PRIVATE_INSTALLATION) {
+    try { Object.assign(process.env,privateHost(root)); }
+    catch { log('private.open','error',{code:'UNSAFE_KEY'}); }
+  }
   process.env.HETU_LOCAL_MCP = '1';
   if (process.argv[5] === '--event' && alias) {
     const { bridge } = await import('./bridge.ts');
