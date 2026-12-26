@@ -2,6 +2,7 @@ import { createWorkspace, dataRoot, regular } from './layout.ts';
 import { restrictNewDirectory, secureLibrary } from './windows-permissions.ts';
 import { projectBudget, validLevel, validCap } from './budget.ts';
 import {
+  createHash,
   createPrivateKey,
   createPublicKey,
   generateKeyPairSync,
@@ -77,6 +78,13 @@ export function hasLocalProject(directory: string) {
   return existsSync(join(directory, 'project.json'));
 }
 
+export function linkToken(link:string) {
+  return createHash('sha256').update('hetu-link:'+link).digest('hex');
+}
+export function revokeLink(db:DatabaseSync,id:string) {
+  if(!id)return;
+  db.prepare('INSERT OR REPLACE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),unixepoch()+86400)').run(linkToken(id));
+}
 export function openLocalProject(
   directory: string,
   initial?: LocalProjectSettings,
@@ -85,6 +93,7 @@ export function openLocalProject(
   alias = '',
   received = false,
   folder?: string,
+  linkId?: string,
 ) {
   const root = resolve(directory);
   const settingsFile = join(root, 'project.json');
@@ -131,12 +140,12 @@ export function openLocalProject(
       mode: 0o600,
     });
   }
+  secureLibrary(root,!!initial,data);
   const privateKey = createPrivateKey(readFileSync(privateFile));
   const publicPem = createPublicKey(privateKey).export({ format: 'pem', type: 'spki' });
   if (!existsSync(publicFile)) writeFileSync(publicFile, publicPem, { flag: 'wx' });
   if (readFileSync(publicFile, 'utf8') !== publicPem) throw Error('项目公钥与签名密钥不匹配。');
 
-  secureLibrary(root,!!initial);
   const blobRoot = join(data, 'blobs');
   mkdirSync(blobRoot, { recursive: true, mode: 0o700 });
   const registering = !!initial || !!(enroll && client);
@@ -216,7 +225,7 @@ export function openLocalProject(
       JSON.stringify({
         aud,
         exp: Math.floor(Date.now() / 1000) + 86400,
-        jti: randomUUID(),
+        jti: aud==='hetu-stdio' && client && linkId ? linkToken(linkId) : randomUUID(),
         authContext,
         tasks,
       }),

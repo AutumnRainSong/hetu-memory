@@ -23,7 +23,7 @@ import { DatabaseSync } from '../storage/sqlite.ts';
 import type { Db } from '../storage/migrate.ts';
 import { authorizedRoot } from './source-package.ts';
 import { projects } from './workspaces.ts';
-import { restrictNewDirectory, secureLibrary } from './windows-permissions.ts';
+import { restrictNewDirectory, secureOutput } from './windows-permissions.ts';
 import { openLocalProject } from './local-project.ts';
 
 const marker = Buffer.from('HeTuPersonal1');
@@ -64,7 +64,7 @@ export function savePersonal(db: Db, root: string, folder: string) {
   const destination = authorizedRoot(folder, root);
   const scratch = mkdtempSync(join(root, '.snapshot-'));
   const keys = join(root, 'transfer-keys');
-  mkdirSync(keys, { recursive: true, mode: 0o700 });
+  secureOutput(keys);
   if (!lstatSync(keys).isDirectory()) throw Error('INVALID_PATH');
   const id = randomUUID(),
     keyPath = join(keys, id + '.key'),
@@ -189,7 +189,6 @@ export function restorePersonal(file: string, keyPath: string) {
       pair.publicKey.export({ format: 'pem', type: 'spki' }),
       { flag: 'wx' },
     );
-    secureLibrary(temp, true);
     openLocalProject(temp);
     renameSync(temp, target);
     return { target, message: '已恢复为独立记忆库。请核对内容、重新关联工作目录并授权 Agent。' };

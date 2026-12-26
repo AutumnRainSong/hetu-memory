@@ -69,7 +69,7 @@ export function leaseStatusOf(reserveAt: number | null, now: number = Math.floor
 /** 生成一个随机 reservation token（不可复用、不可预测）。 */
 const machine = createHash('sha256').update(hostname()).digest('hex').slice(0, 16);
 
-function writerExited(token: string) {
+export function writerExited(token: string) {
   const match = /^tok-[0-9a-f-]{36}\.([0-9a-f]{16})\.(\d{1,10})$/.exec(token);
   if (!match || match[1] !== machine) return false;
   const pid = Number(match[2]);

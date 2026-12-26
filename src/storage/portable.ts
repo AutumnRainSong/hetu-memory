@@ -1,3 +1,4 @@
+import { safeContext } from '../host/guard.ts';
 /** Offline administrator operation for one dedicated project database. No MCP access. */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -376,6 +377,7 @@ async function publish(o: Send, freeze: boolean) {
     for (const row of data.blob_objects) {
       const path = physical(row, o);
       const bytes = await store.readVerified(path, String(row.content_hash));
+      if (!safeContext(bytes.toString('utf8'))) throw Error('UNSAFE_CONTEXT');
       blobs[String(row.content_hash)] = bytes.toString('base64');
     }
     const origin = prev ? String(prev.origin) : randomUUID();
@@ -489,6 +491,7 @@ export async function receive(o: Receive) {
           hash = String(row.content_hash),
           bytes = Buffer.from(m.blobs[hash], 'base64');
         if (sha256(bytes) !== hash) throw Error('INVALID_BLOB');
+        if (!safeContext(bytes.toString('utf8'))) throw Error('UNSAFE_CONTEXT');
         await store.writeAtomic(path, bytes);
         await store.readVerified(path, hash);
       }

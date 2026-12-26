@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { it, expect } from 'vitest';
 import {
   mkdtempSync,
@@ -38,20 +39,26 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
   const { base, root, folder, dest, dbPath } = setup();
   const db = new DatabaseSync(dbPath);
   try {
-    rmSync(join(root, '.permissions-v2'));
+    writeFileSync(join(root, '.permissions-v2'), 'ok');
+    const keys = join(root, 'transfer-keys');
+    mkdirSync(keys);
+    const secret = join(keys, 'test.key');
+    writeFileSync(secret, 'test fixture', { mode: 0o644 });
     if (process.platform !== 'win32') chmodSync(dbPath, 0o644);
     openLocalProject(root);
-    if (process.platform !== 'win32') expect(statSync(dbPath).mode & 0o777).toBe(0o600);
-    else
+    if (process.platform !== 'win32') {
+      expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+      expect(statSync(secret).mode & 0o777).toBe(0o600);
+    } else
       expect(
         execFileSync(
           'powershell.exe',
           [
             '-NoProfile',
             '-Command',
-            '[IO.File]::GetAccessControl($env:CHECK_DB).AreAccessRulesProtected',
+            '[IO.File]::GetAccessControl($env:CHECK_DB).AreAccessRulesProtected -and [IO.File]::GetAccessControl($env:CHECK_KEY).AreAccessRulesProtected',
           ],
-          { env: { ...process.env, CHECK_DB: dbPath }, encoding: 'utf8' },
+          { env: { ...process.env, CHECK_DB: dbPath, CHECK_KEY: secret }, encoding: 'utf8' },
         ).trim(),
       ).toBe('True');
     expect(() => relocate(root, () => true)).toThrow('MOVE_BUSY');
@@ -147,3 +154,47 @@ it('rejects live takeover then fences a killed writer immediately without waitin
     rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 30000);
+
+it('refuses a replaced private host key and verifies an old store only against an independent backup', () => {
+  const { base, root } = setup();
+  const env = { ...process.env, HOME: base, USERPROFILE: base };
+  const script =
+    "import {privateHost} from './src/host/vault.ts';console.log(privateHost(process.argv[1],process.argv[2]).HETU_PRIVATE_KEY_FILE)";
+  const open = (copy?: string) =>
+    execFileSync(
+      process.execPath,
+      [
+        '--experimental-transform-types',
+        '--input-type=module',
+        '-e',
+        script,
+        root,
+        ...(copy ? [copy] : []),
+      ],
+      { env, encoding: 'utf8', stdio: 'pipe' },
+    ).trim();
+  try {
+    const key = open(),
+      original = readFileSync(key);
+    writeFileSync(key, Buffer.alloc(32));
+    expect(() => open()).toThrow();
+    writeFileSync(key, original);
+    expect(open()).toBe(key);
+    const id = createHash('sha256')
+      .update(realpathSync(root))
+      .update(readFileSync(join(root, 'public.pem')))
+      .digest('hex');
+    const install = join(base, '.hetu', 'private', id);
+    mkdirSync(join(install, 'AgentMemory'), { recursive: true });
+    writeFileSync(join(install, 'host.key'), original);
+    writeFileSync(join(install, 'AgentMemory', 'prior.sqlite'), 'test');
+    rmSync(join(root, 'vault-id'));
+    expect(() => open()).toThrow();
+    expect(() => open(join(install, 'host.key'))).toThrow();
+    const backup = join(base, 'prior.key');
+    writeFileSync(backup, original);
+    expect(open(backup)).toBe(join(install, 'host.key'));
+  } finally {
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 60000);

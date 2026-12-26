@@ -18,7 +18,7 @@ try {
   }
   Object.assign(
     process.env,
-    openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias).agentEnv,
+    openLocalProject(root, undefined, alias ? 'mcp' : undefined, true, alias,false,undefined,alias?id:undefined).agentEnv,
   );
   if (alias && !process.env.HETU_PRIVATE_KEY_FILE && !process.env.HETU_PRIVATE_INSTALLATION) {
     try { Object.assign(process.env,privateHost(root)); }

@@ -1,6 +1,6 @@
 import type { RevisionId } from '../storage/types.ts';
 import { cut } from './context-output.ts';
-import { safeContext, sensitive, unavailable } from './guard.ts';
+import { safeContext, unavailable } from './guard.ts';
 import { localModel } from './embedding.ts';
 import { hybridRecall } from '../storage/fusion.ts';
 import { BlobStore, ownerKeyFor } from '../storage/blob-store.ts';
@@ -67,7 +67,7 @@ export function readSource(
 export async function readMemory(
   host: ReturnType<typeof openHost>,
   revisionId: RevisionId,
-  automatic: boolean,
+  _automatic: boolean,
   sources?: Map<RevisionId, string>,
 ) {
   const source = readSource(host, revisionId);
@@ -79,7 +79,7 @@ export async function readMemory(
     .catch((e) => unavailable(e, revisionId));
   if (!text) return null;
   const body = text.toString('utf8');
-  if (automatic ? !safeContext(body) : sensitive(body)) return null;
+  if (!safeContext(body)) return null;
   const clipped = cut(body, 4096);
   return {
     nodeId: n.node_id,

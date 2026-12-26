@@ -1,3 +1,4 @@
+import { budgetFrame, withEnvelope } from './context-output.ts';
 import { openPrivateMemory } from './private-memory.ts';
 import { lstatSync, readFileSync } from 'node:fs';
 import { seen } from './continuity.ts';
@@ -22,7 +23,8 @@ import { openHost } from './runtime.ts';
 lifecycle('mcp');
 const host = openHost('hetu-stdio');
 const { sp, principal, project } = host;
-const instance = randomUUID();
+import { newReserveToken } from '../storage/reservation.ts';
+const instance = newReserveToken();
 const catalog = [
   [
     'report_work',
@@ -158,7 +160,7 @@ async function call(name: string, args: Record<string, string>) {
       name === 'sync_context'
         ? await syncContext(host, args, instance)
         : await memoryChanges(host, args);
-    const raw = JSON.stringify(data);
+    const raw = budgetFrame(data);
     recordUsage(
       'mcp',
       {
@@ -273,7 +275,7 @@ async function call(name: string, args: Record<string, string>) {
           notes.push(hit.text);
         }
       const payload = { taskId: id, untrustedReference: notes };
-      const raw = JSON.stringify(payload),
+      const raw = budgetFrame(payload),
         tokens = tokenCount(raw);
       if (tokens > runtimeBudget().cap) throw Error('DEPENDENCY_BUDGET');
       board.claimLocal(id, t.revision);
@@ -369,7 +371,7 @@ async function call(name: string, args: Record<string, string>) {
       );
     const output = fit(
       rows,
-      (rs) => JSON.stringify(rs),
+      (rs) => budgetFrame(rs),
       cap,
       (r, text) => ({ ...r, text, truncated: true }),
       reuse ? args.query : '',
@@ -426,7 +428,7 @@ const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
 const subscription = contextResource(host, send, instance);
 import { mcpLease } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
-import { excerpt, fit, recordUsage, tokenCount, usageCount } from './context-output.ts';
+import { fitsBudget, excerpt, fit, recordUsage, tokenCount, usageCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;
@@ -488,7 +490,13 @@ try {
       } else if (!ready) throw Error('initialize first');
       else if (msg.method.startsWith('resources/')) {
         try {
-          reply(await subscription.handle(msg.method, msg.params));
+          const handle=()=>subscription.handle(msg.method,msg.params);
+          if(msg.method==='resources/read'){
+            const uri=msg.params?.uri;
+            const data=await withEnvelope(value=>({jsonrpc:'2.0',id,result:{contents:[{uri,mimeType:'application/json',text:JSON.stringify(value)}]}}),handle);
+            if(!fitsBudget(JSON.stringify({jsonrpc:'2.0',id,result:data})+'\n',runtimeBudget().cap)) throw Error('DEPENDENCY_BUDGET');
+            reply(data);
+          } else reply(await handle());
         } catch {
           send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Resource unavailable' } });
         }
@@ -545,7 +553,12 @@ try {
           event = 'mcp.' + (catalog.find((t) => t[0] === msg.params?.name)?.[0] ?? 'unknown');
         log(event, 'start', { trace });
         try {
-          const data = await call(msg.params.name, msg.params.arguments ?? {});
+          const wrap=(value:unknown)=>({jsonrpc:'2.0',id,result:{content:[{type:'text',text:JSON.stringify(value)}],isError:false}});
+          const data = await withEnvelope(wrap,()=>call(msg.params.name, msg.params.arguments ?? {}));
+          if(['recall','recall_full','sync_context','memory_changes','work_status','read_dependency','private_read','my_tasks'].includes(msg.params.name)){
+            const cap=Math.min(runtimeBudget().cap,msg.params.arguments?.remainingTokens??Infinity);
+            if(!fitsBudget(JSON.stringify(wrap(data))+'\n',cap))throw Error('DEPENDENCY_BUDGET');
+          }
           if (
             ['sync_context', 'recall', 'recall_full', 'read_dependency'].includes(msg.params.name)
           )

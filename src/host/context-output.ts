@@ -1,3 +1,14 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+// Use the actual response envelope while selecting rows, without affecting
+// subscription polling, other transports or standalone storage callers.
+const envelopes = new AsyncLocalStorage<(data: unknown) => unknown>();
+export function withEnvelope<T>(wrap: (data: unknown) => unknown, run: () => T) {
+  return envelopes.run(wrap, run);
+}
+export function budgetFrame(data: unknown) {
+  const wrap = envelopes.getStore();
+  return wrap ? JSON.stringify(wrap(data)) + '\n' : JSON.stringify(data);
+}
 import { createRequire } from 'node:module';
 import { log } from './log.ts';
 const require = createRequire(import.meta.url);
@@ -6,10 +17,15 @@ const require = createRequire(import.meta.url);
 let initialized = false;
 export function tokenCount(text: string): number {
   if (!text) return 0;
-  const { countTokens } =
-    require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
-  initialized = true;
-  return countTokens(text, { disallowedSpecial: new Set() });
+  try {
+    const { countTokens } =
+      require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
+    initialized = true;
+    return countTokens(text, { disallowedSpecial: new Set() });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error;
+    return Buffer.byteLength(text);
+  }
 }
 // Every o200k_base token consumes at least one UTF-8 byte. This proves fit
 // without loading a vocabulary into every concurrent short-lived process.

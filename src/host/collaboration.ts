@@ -1,3 +1,4 @@
+import { budgetFrame } from './context-output.ts';
 import { retract } from './repair.ts';
 import { changes } from './observe.ts';
 import { similarity } from '../coordination/semantic.ts';
@@ -95,6 +96,14 @@ function tx<T>(db: Db, fn: () => T) {
 function locked(db: Db) {
   return !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
 }
+import {writerExited} from '../storage/reservation.ts';
+// Forced termination on Windows does not deliver a JS signal handler. Only
+// remove the exact session whose local process is confirmed to have exited.
+export function reapExited(db:Db,owner:string,project:string){
+  const rows=db.prepare("SELECT agent,instance,version FROM work_presence WHERE owner=? AND project=? AND instance LIKE 'tok-%'").all(owner,project);
+  for(const row of rows) if(writerExited(String(row.instance)))
+    db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=? AND instance=? AND version=?').run(owner,project,row.agent,row.instance,row.version);
+}
 function listWork(db: Db, owner: string, project: string) {
   const records = db
     .prepare(
@@ -112,7 +121,7 @@ function listWork(db: Db, owner: string, project: string) {
     ORDER BY w.agent,w.instance`,
     )
     .all(owner, project);
-  return records.map(
+  return records.filter(r=>!writerExited(String(r.instance))).map(
     ({ agent, instance, version, scope, expires, checkpoint }) =>
       ({
         agent,
@@ -331,7 +340,7 @@ export function workView(view: Activity) {
     // UTF-8 byte length is a conservative upper bound for byte-pair tokens.
     // Compact status packets should never need to load the full vocabulary.
     function oversized() {
-      const raw = JSON.stringify(out);
+      const raw = budgetFrame(out);
       return Buffer.byteLength(raw) > cap && tokenCount(raw) > cap;
     }
     while (oversized()) {

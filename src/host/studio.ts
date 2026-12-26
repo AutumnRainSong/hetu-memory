@@ -387,6 +387,27 @@ function renderStudio(d){
  add(row,'b',p.title+(active?'　·　当前项目':''));
  locationPair(row,'工作文件夹',p.folder||'未关联');
  locationPair(row,'项目记忆库',p.memory);
+ if(active&&p.embedded)add(row,'p','清理前请先备份。git clean -fdx 会删除项目记忆，请排除 .hetu/。');
+ if(active&&d.legacyCount&&!d.locked){
+ add(row,'p','归属待确认的旧记录 '+d.legacyCount+' 条，暂不共享。');
+ add(row,'button','核对旧记录').onclick=async()=>{
+ if(working)return;
+ working=true;
+ try{
+ let after='';
+ for(;;){
+ const r=await control('reviewLegacy',{after});
+ if(r.done){say('当前可处理记录已核对。其余内容继续隔离。');break}
+ after=r.revision;
+ if(r.blocked){if(!confirm('记录过长或含敏感信息。保留隔离并继续？'))break;continue}
+ if(prompt('记录仅供核对。确认所有项目成员可读时输入「共享此条」\n'+r.text)==='共享此条')
+ await control('shareLegacy',{revision:r.revision,nonce:r.nonce,confirm:'共享此条'});
+ else if(!confirm('保留隔离并继续？'))break
+ }
+ await refreshStatus();await load()
+ }catch(e){say(e.message,true)}finally{working=false}
+ };
+ }
  if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button','迁移到工作区').onclick=()=>{
  if(confirm('请关闭 Agent，迁移共享记忆和附件至 '+p.folder+'/.hetu？原库将保留为只读备份。请确认目录不会同步给无关人员。'))run('moveMemory',{confirm:'迁移到工作区'},go)};
  if(active){locationPair(row,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');

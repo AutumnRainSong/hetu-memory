@@ -34,7 +34,7 @@ type Entry = {
   truncated?: boolean;
 };
 export function historyBlock(rows: Entry[]) {
-  return rows.length ? warning + JSON.stringify(rows).replaceAll('<', '\\u003c') : '';
+  return rows.length ? warning + JSON.stringify(rows).replace(/[<>\u2028\u2029\u0085]/g, c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')) : '';
 }
 export function sessionCache(binding: string, sid: string) {
   if (!sid) return null;
@@ -51,7 +51,7 @@ export function contextNotes(
   sid: string,
   previous: ReturnType<typeof readSignal>,
   now: number,
-  options: { reuse?: boolean; prompt?: string; cap?: number; ownRevision?: string } = {},
+  options: { reuse?: boolean; prompt?: string; cap?: number; ownRevision?: string;wire?:(message:string)=>string } = {},
 ) {
   const p = typeof mode === 'string' ? policies[mode] : mode;
   const session = sid ? hash(sid) : '',
@@ -115,7 +115,7 @@ export function contextNotes(
   }
   const result = fit(
     candidates,
-    historyBlock,
+    rows=>options.wire ? options.wire(historyBlock(rows)) : historyBlock(rows),
     cap,
     (row, text) => ({ ...row, text, truncated: true }),
     options.reuse === false ? '' : options.prompt,
@@ -185,28 +185,15 @@ export function onlineChannels(root: string, names: string[], now: number) {
     if (typeof lease?.id !== 'string' || !lease.id) continue;
     const t = lease.at;
     if (!Number.isSafeInteger(t) || now < t) continue;
-    if (now - t >= 30000) {
-      if (Date.now() - t >= 120000) {
-        try {
-          process.kill(Number(name.slice(4, -6)), 0);
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
-            try {
-              if (readSignal(join(root, name))?.at === t) rmSync(join(root, name), { force: true });
-            } catch {
-              /* Retry on next refresh. */
-            }
-          }
-        }
-      }
-      continue;
-    }
-    if (online.has(lease.id)) continue;
     try {
-      process.kill(Number(name.slice(4, -6)), 0);
-      online.add(lease.id);
-    } catch {
-      // The process is gone or its existence could not be confirmed.
+      process.kill(Number(name.slice(4,-6)),0);
+      if(now-t<30000) online.add(lease.id);
+    } catch (err) {
+      if((err as NodeJS.ErrnoException).code!=='ESRCH')continue;
+      try {
+        const latest=readSignal(join(root,name));
+        if(latest?.at===t && latest.id===lease.id)rmSync(join(root,name),{force:true});
+      }catch { /* retry on next refresh */ }
     }
   }
   return online;

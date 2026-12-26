@@ -14,9 +14,10 @@ import { rmSync, mkdirSync } from 'node:fs';
 import { build, access, inspectTurns } from './continuity.ts';
 import { modelHealth } from '../coordination/semantic.ts';
 import { authorizeObservation, changes } from './observe.ts';
-import { overview } from './collaboration.ts';
+import { overview,reapExited } from './collaboration.ts';
 import { privateHost } from './vault.ts';
 import { dataRoot } from './layout.ts';
+import { legacyReview } from './legacy-review.ts';
 import { relocate } from './relocate.ts';
 import { purgeRetiredStore } from './private-memory.ts';
 import { join, isAbsolute } from 'node:path';
@@ -39,7 +40,7 @@ import {
   retire,
   revokeMcp,
 } from './connections.ts';
-import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
+import { openLocalProject, revokeLink, writeJson, type LocalProjectSettings } from './local-project.ts';
 import { budgetAt, projectBudget, policies, modeOf, validCap, validLevel } from './budget.ts';
 import { scanSource } from './source-package.ts';
 import { publishProject, importCopy } from './exchange.ts';
@@ -182,12 +183,16 @@ async function launch(env: Record<string, string>) {
 }
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
   let busy = false;
-  let installation:string|undefined,keyPath:string|undefined;
+  const legacy=legacyReview(db,root,owner,project);
+  let installation:string|undefined,keyPath:string|undefined,needsVault=false;
   try {
     const vault = privateHost(root);
     installation = vault.HETU_PRIVATE_INSTALLATION;
     keyPath = vault.HETU_PRIVATE_KEY_FILE;
-  } catch { log('private.open','error',{code:'UNSAFE_KEY'}); }
+  } catch(e) {
+    needsVault=e instanceof Error&&e.message==='VAULT_CONFIRM_REQUIRED';
+    log('private.open','error',{code:needsVault?'VAULT_CONFIRM_REQUIRED':'UNSAFE_KEY'});
+  }
   const settings = join(root, 'project.json');
   const locked = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
   return async (input: Record<string, unknown>, trace: string) => {
@@ -196,6 +201,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
     if (s.agent !== base || s.workspace !== owner || s.project !== project)
       throw Error('INVALID_PROJECT');
+    if ((action==='status'||action==='moveMemory')&&!locked())reapExited(db,owner,project);
     const snapshot = connectionSnapshot(root);
     const links = bindings(root, base, snapshot);
     if (action === 'status') {
@@ -214,6 +220,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
         desktop: desktopStatus(root),
+        legacyCount:legacy.count(),
+        needsVault,
         privateHost: !!(installation && keyPath),
         privateLocation: installation && keyPath ? join(installation, 'AgentMemory') : undefined,
         build,
@@ -258,6 +266,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     if (
       typeof action !== 'string' ||
       ![
+        'confirmVault','reviewLegacy','shareLegacy',
         'moveMemory',
         'savePersonal',
         'restorePersonal',
@@ -321,6 +330,18 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         const url = await launch(next.dashboardEnv);
         remember(target);
         return url;
+      }
+      if(action==='confirmVault'){
+        if(!needsVault||!s.canWrite||!s.canCreate||str('confirm')!=='核实私有库')throw Error('DENIED');
+        const vault=privateHost(root,str('keyPath'));
+        installation=vault.HETU_PRIVATE_INSTALLATION;
+        keyPath=vault.HETU_PRIVATE_KEY_FILE;
+        needsVault=false;
+        return {message:'私有库已核实。请重启相关助手。'};
+      }
+      if(action==='reviewLegacy'||action==='shareLegacy'){
+        if (!s.canWrite || !s.canCreate) throw Error('DENIED');
+        return action==='reviewLegacy'? await legacy.review(str('after')):legacy.share(str('revision'),str('nonce'),str('confirm'));
       }
       if (action === 'moveMemory') {
         if (!s.canCreate || !s.canWrite || str('confirm')!=='迁移到工作区') throw Error('DENIED');
@@ -490,6 +511,9 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         const b = links.find((v) => v.name === str('name') && v.agent === str('agent'));
         if (!b) throw Error('NOT_CONNECTED');
         if (b.client === 'mcp') {
+          const id=JSON.parse(readFileSync(join(root,b.name),'utf8')).id;
+          if(typeof id!=='string'||!id)throw Error('NOT_CONNECTED');
+          revokeLink(db,id);
           revokeMcp(root, b.name, b.agent);
           db.prepare('DELETE FROM work_presence WHERE owner=? AND project=? AND agent=?').run(
             owner,

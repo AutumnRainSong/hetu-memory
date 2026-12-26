@@ -12,7 +12,10 @@ import { connectionFile } from '../src/host/guard.ts';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openLocalProject, writeJson } from '../src/host/local-project.ts';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from '../src/storage/sqlite.ts';
+import { dataRoot } from '../src/host/layout.ts';
+import { openLocalProject, writeJson, revokeLink } from '../src/host/local-project.ts';
 import { log } from '../src/host/log.ts';
 
 export function connect(root, folder, client, remove = false, alias = '') {
@@ -30,7 +33,8 @@ export function connect(root, folder, client, remove = false, alias = '') {
   };
   const program = fileURLToPath(new URL('../src/host/hook.ts', import.meta.url));
   const binding = connectionFile(root, cwd, client);
-  const current = existsSync(binding) ? JSON.parse(readFileSync(binding, 'utf8')).alias || '' : '';
+  const currentLink = existsSync(binding) ? JSON.parse(readFileSync(binding,'utf8')) : {};
+  const current = currentLink.alias || '';
   if (remove) alias = current;
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const command = [
@@ -112,8 +116,14 @@ export function connect(root, folder, client, remove = false, alias = '') {
     writeJson(file, config);
   }
   try {
-    if (!remove) writeJson(binding, { client, cwd, alias });
-    else rmSync(binding, { force: true });
+    if (!remove) writeJson(binding, { client, cwd, alias,id:currentLink.id||randomUUID() });
+    else {
+      if(currentLink.id){
+        const db=new DatabaseSync(join(dataRoot(root),'memory.sqlite'));
+        try{db.exec('PRAGMA busy_timeout=5000');revokeLink(db,currentLink.id);}finally{db.close();}
+      }
+      rmSync(binding,{force:true});
+    }
   } catch (error) {
     if (
       changed &&

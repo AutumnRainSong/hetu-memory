@@ -102,6 +102,7 @@ async function preview(
       damaged: true,
     };
   const text = bytes.toString('utf8');
+  if(!safeContext(text))return {text:'内容需核对，已停止展示与自动召回。',at:n.ingested_at,agent:n.provenance.agent_id,state:n.content_state,damaged:true};
   recommendations?.set(id, await localDecision(text));
   return {
     text: text.slice(0, limit),
@@ -222,6 +223,8 @@ function authorized(value:string|undefined){
   return bytes.length===expectedHeader.length && timingSafeEqual(bytes,expectedHeader);
 }
 let endpoint = '';
+// Cap concurrent expensive snapshots while leaving credential checks and writes independent.
+let snapshots=0;
 const server = createServer(async (req, res) => {
   const trace = randomUUID(),
     start = Date.now();
@@ -282,6 +285,11 @@ const server = createServer(async (req, res) => {
     for await (const part of req) {
       body += part;
       if (body.length > 32768) return deny(413);
+    }
+    if(req.url==='/snapshot'){
+      if(snapshots>=8)return deny(429);
+      snapshots++;
+      res.once('close',()=>{snapshots--;});
     }
     const input = JSON.parse(body);
     principal();

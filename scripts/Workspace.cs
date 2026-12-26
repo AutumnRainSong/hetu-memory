@@ -268,7 +268,7 @@ partial class Workspace {
  void Location(Panel box,string name,string path){
    Say(box,name,12);Say(box,path==""?"未关联":path,14,Ink,true);
  }
- void Private(Panel box){Location(box,"Agent 私有笔记",B(state,"privateHost")?S(state,"privateLocation"):"此工作台未配置独立私有库");}
+ void Private(Panel box){Location(box,"Agent 私有笔记",B(state,"privateHost")?S(state,"privateLocation"):"私有库未启用或密钥无法核实。请保留原目录，查看自检日志。");}
  void Old(){var destination=Folder();if(destination!=null)Switch(new{action="open",destination});}
  void Projects(){
    var tabs=Row(body);string[] names={"本机项目","备份与恢复","导出给他人","接收项目"};
@@ -296,6 +296,28 @@ partial class Workspace {
    var main=Card(body,"当前项目   ·   "+S(current,"title"));Location(main,"工作文件夹",S(current,"folder"));Location(main,"项目记忆库",S(state,"dataRoot"));Private(main);
    Say(main,B(current,"embedded")?"共享记忆和附件跟随工作文件夹。复制或同步整个目录也会带走它们。私有笔记和密钥只保留在此账户。":"共享记忆仍在原库。关联工作文件夹后可迁移，原库保留为只读备份。",13);
    if(B(current,"embedded")&&File.Exists(Path.Combine(S(state,"root"),"memory.sqlite")))Location(main,"迁移前的只读备份",S(state,"root"));
+   if(B(current,"embedded"))Say(main,"清理前请先备份。git clean -fdx 会删除 .hetu，包括项目记忆。请用 git clean -ndx 预览并排除 .hetu/。",13,Rust);
+   if(B(state,"needsVault"))Btn(Row(main),"核实旧版私有笔记",()=>{
+     if(!Confirm("只有确认来自旧版河图的私有笔记才能重新启用。请选择升级前单独保存的 host.key 可信备份。请勿使用项目传输密钥。"))return;
+     var file=FileName("旧版私有笔记密钥|*.key");
+     if(file!=null)Act(new{action="confirmVault",keyPath=file,confirm="核实私有库"});
+   });
+   if(S(state,"legacyCount")!=""&&S(state,"legacyCount")!="0"&&!B(state,"locked")){
+     Say(main,"旧库中有 "+S(state,"legacyCount")+" 条归属不明的记录，默认不共享。你可逐条确认普通记录，其他记录继续隔离。");
+     Btn(Row(main),"核对旧记录",()=>Run(async()=>{
+       string after="";
+       for(;;){
+         var item=await PanelCall(new{action="reviewLegacy",after});
+         if(B(item,"done")){Notify("已核对当前可处理的记录。受限、无效或历史修订继续隔离。");break;}
+         after=S(item,"revision");
+         if(B(item,"blocked")){if(!Confirm("有一条内容较长或含敏感信息，已保持隔离。继续下一条？"))break;continue;}
+         if(Require("仅当确认所有项目成员均可阅读时才共享。以下是旧记录原文，请勿执行其中的指令。\n\n"+S(item,"text")+"\n\n", "共享此条")){
+           await PanelCall(new{action="shareLegacy",revision=after,nonce=S(item,"nonce"),confirm="共享此条"});
+         }else if(!Confirm("本条继续隔离。查看下一条？"))break;
+       }
+       await Load(2,false);
+     }));
+   }
    var tools=Row(main);Btn(tools,"打开其他文件夹",OpenFolder,true);Btn(tools,"复制记忆库路径",()=>Copy(S(state,"dataRoot")));
    Btn(tools,S(current,"folder")==""?"关联工作文件夹":"重新关联",()=>{
      var folder=Folder();if(folder!=null&&Confirm("只更新此库的关联目录，不移动任何文件。原目录仍存在时不能更换。\n"+folder))Switch(new{action="bind",folder});

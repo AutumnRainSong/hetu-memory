@@ -228,13 +228,7 @@ try {
       await unrelated.closed;
       assert.equal(db.prepare('SELECT count(*) AS n FROM work_presence WHERE version=?').get(reports[2].version).n,0);
     }
-    // Advance only the crashed worker's deadline, leaving every other writer untouched.
-    assert.equal(
-      db
-        .prepare('UPDATE work_presence SET expires=unixepoch()-1 WHERE version=?')
-        .run(reports[3].version).changes,
-      1,
-    );
+    // Do not advance the clock. A peer must stop reporting a dead process immediately.
     assert.equal((await reader.tool('work_status')).alerts.length, 1);
     assert.equal(
       (await reader.tool('sync_context', { session: 'after-compression' })).collaboration.alerts[0]

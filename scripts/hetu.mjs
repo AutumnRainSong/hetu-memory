@@ -1,3 +1,4 @@
+import {dataRoot} from '../src/host/layout.ts';
 import { offer, latest, remember } from '../src/host/workspaces.ts';
 import { fork } from 'node:child_process';
 import { connect } from './connect.mjs';
@@ -52,7 +53,14 @@ function readDashboardConfig(file) {
   for (const key of ['HETU_ADVICE', 'HETU_AUTO_SAVE', 'HETU_SEMANTIC']) {
     if (config[key] === '0' || config[key] === '1') values[key] = config[key];
   }
-  if (typeof config.HETU_CONTROL === 'string' && join(config.HETU_CONTROL,'public.pem') === config.HETU_PUBLIC_KEY) values.HETU_CONTROL=config.HETU_CONTROL;
+  if (config.HETU_CONTROL!==undefined) {
+    const root=resolve(file,'..');
+    if(config.HETU_CONTROL!==root || !hasLocalProject(root) ||
+      join(root,'public.pem')!==config.HETU_PUBLIC_KEY ||
+      join(dataRoot(root),'memory.sqlite')!==config.HETU_DB ||
+      join(dataRoot(root),'blobs')!==config.HETU_BLOBS) throw Error('INVALID_PROJECT');
+    values.HETU_CONTROL=root;
+  }
   return values;
 }
 

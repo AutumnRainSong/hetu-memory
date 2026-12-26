@@ -1,3 +1,4 @@
+import { budgetFrame } from './context-output.ts';
 import { randomUUID } from 'node:crypto';
 import { latestDecision } from '../coordination/basis.ts';
 import { readMemory, readSource } from './recall.ts';
@@ -48,7 +49,7 @@ export async function reviewDependency(
     if (!note || note.sourceClipped) throw Error('STALE_DEPENDENCY');
     const result = { topic, revision: version, referenceOnly: note.text, ticket: randomUUID() };
     const { cap } = runtimeBudget();
-    if (cap && tokenCount(JSON.stringify(result)) > cap) throw Error('DEPENDENCY_BUDGET');
+    if (cap && tokenCount(budgetFrame(result)) > cap) throw Error('DEPENDENCY_BUDGET');
     db.prepare(
       'UPDATE memory_basis SET fetched=?,ticket=?,execution=? WHERE task=? AND topic=?',
     ).run(version, result.ticket, row.run, taskId, topic);
