@@ -73,8 +73,9 @@ export function contextResource(host: Host, send: (frame: object) => void, insta
         delay = interval(cached, ++idle);
         return;
       }
-      deadline = nextExpiry(host);
       const work = activity(host, instance);
+      // A forced process exit leaves the database change marker untouched.
+      deadline = Math.min(nextExpiry(host),work.active ? Date.now()+2000 : Infinity);
       cached = work;
       const local = digest(workView(work));
       const changed = marker !== observed || local !== lastWork;

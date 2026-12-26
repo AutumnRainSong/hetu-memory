@@ -47,7 +47,8 @@ export function securePaths(files: string[]) {
     const command = String.raw`
 $ErrorActionPreference='Stop'
 $raw=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd()))
-$paths=ConvertFrom-Json -InputObject $raw
+$PSModuleAutoloadingPreference='None'
+$paths=$raw.Split([char]0)
 $me=[System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $allowed=@($me.Value,'S-1-5-18','S-1-5-32-544')
 $sid=[System.Security.Principal.SecurityIdentifier]
@@ -95,7 +96,7 @@ foreach ($p in $paths) {
             'Modules',
           ),
         },
-        input: Buffer.from(JSON.stringify(files)).toString('base64'),
+        input: Buffer.from(files.join('\0')).toString('base64'),
         windowsHide: true,
         timeout: 120000,
         stdio: 'pipe',

@@ -185,13 +185,18 @@ export function panel(root: string, db: Db, owner: string, project: string, base
   let busy = false;
   const legacy=legacyReview(db,root,owner,project);
   let installation:string|undefined,keyPath:string|undefined,needsVault=false;
-  try {
-    const vault = privateHost(root);
-    installation = vault.HETU_PRIVATE_INSTALLATION;
-    keyPath = vault.HETU_PRIVATE_KEY_FILE;
-  } catch(e) {
-    needsVault=e instanceof Error&&e.message==='VAULT_CONFIRM_REQUIRED';
-    log('private.open','error',{code:needsVault?'VAULT_CONFIRM_REQUIRED':'UNSAFE_KEY'});
+  let vaultChecked=false;
+  function checkVault(){
+    if(vaultChecked)return;
+    vaultChecked=true;
+    try {
+      const vault = privateHost(root);
+      installation = vault.HETU_PRIVATE_INSTALLATION;
+      keyPath = vault.HETU_PRIVATE_KEY_FILE;
+    } catch(e) {
+      needsVault=e instanceof Error&&e.message==='VAULT_CONFIRM_REQUIRED';
+      log('private.open','error',{code:needsVault?'VAULT_CONFIRM_REQUIRED':'UNSAFE_KEY'});
+    }
   }
   const settings = join(root, 'project.json');
   const locked = () => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get();
@@ -201,6 +206,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
     if (s.agent !== base || s.workspace !== owner || s.project !== project)
       throw Error('INVALID_PROJECT');
+    if(action==='status'||action==='purge'||action==='confirmVault')checkVault();
     if ((action==='status'||action==='moveMemory')&&!locked())reapExited(db,owner,project);
     const snapshot = connectionSnapshot(root);
     const links = bindings(root, base, snapshot);

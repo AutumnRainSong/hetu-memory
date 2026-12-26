@@ -467,7 +467,11 @@ try {
     let id: string | number | null = null;
     try {
       const msg = JSON.parse(line);
-      if (msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') throw Error('invalid');
+      if (msg.jsonrpc !== '2.0') throw Error('invalid');
+      if (typeof msg.method !== 'string') {
+        if(typeof msg.id==='string'||Number.isSafeInteger(msg.id))id=msg.id;
+        throw Error('invalid');
+      }
       if (msg.id === undefined) continue;
       if (typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) throw Error('invalid');
       id = msg.id;
