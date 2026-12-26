@@ -19,6 +19,11 @@ using Forms=System.Windows.Forms;
 partial class Workspace {
  string server,auth,query="",draft="",setup="",lastPulse="",filter="";
  D state,doc,current;
+ readonly TextBlock serviceStatus=Text("○  正在连接",13,Muted,true);
+ public void Service(bool online){
+   serviceStatus.Text=online?"●  本机服务在线":"○  本机服务已断开";
+   serviceStatus.Foreground=BrushOf(online?Sea:Rust);
+ }
  bool busy,testing,dirty,errorsOnly;
  int page,offset,part;
  readonly DispatcherTimer heartbeat=new DispatcherTimer{Interval=TimeSpan.FromSeconds(4)};
@@ -53,7 +58,7 @@ partial class Workspace {
  }
  async Task<D> Call(string path,object request){
    string endpoint=server,key=auth;
-   return await Task.Run(()=>{
+   var response=await Task.Run(()=>{
      var json=new JavaScriptSerializer{MaxJsonLength=16777216,RecursionLimit=60};
      var req=(HttpWebRequest)WebRequest.Create(endpoint+"/"+path);
      req.Timeout=60000;req.ReadWriteTimeout=60000;req.Proxy=null;req.AllowAutoRedirect=false;
@@ -64,13 +69,18 @@ partial class Workspace {
        using(var res=req.GetResponse())using(var sr=new StreamReader(res.GetResponseStream()))return (D)json.DeserializeObject(sr.ReadToEnd());
      }catch(WebException e){
        using(var res=e.Response){
-         if(res==null)throw new Exception("无法连接本机服务，请重启河图。若刚才正在保存，请先核对结果。");
+         if(res==null){
+           Dispatcher.BeginInvoke(new Action(()=>{if(endpoint==server)Service(false);}));
+           throw new Exception("无法连接本机服务，请重启河图。若刚才正在保存，请先核对结果。");
+         }
          string code="";
          using(var sr=new StreamReader(res.GetResponseStream())){try{code=S(json.Deserialize<D>(sr.ReadToEnd()),"error");}catch{}}
          throw new Exception(Failure(code)+"  "+code+"  "+res.Headers["X-Hetu-Trace"]);
        }
      }
    });
+   if(endpoint==server)Service(true);
+   return response;
  }
  static string Failure(string code){
   switch(code){
@@ -302,8 +312,9 @@ partial class Workspace {
      var file=FileName("旧版私有笔记密钥|*.key");
      if(file!=null)Act(new{action="confirmVault",keyPath=file,confirm="核实私有库"});
    });
+   if(N(state,"isolatedCount")>0)Say(main,"另有 "+N(state,"isolatedCount")+" 条记录需留在原库，不能转为共享。",14,Rust);
    if(S(state,"legacyCount")!=""&&S(state,"legacyCount")!="0"&&!B(state,"locked")){
-     Say(main,"旧库中有 "+S(state,"legacyCount")+" 条归属不明的记录，默认不共享。你可逐条确认普通记录，其他记录继续隔离。");
+     Say(main,"旧库中有 "+S(state,"legacyCount")+" 条旧记录可以逐条核对。只有你确认的内容才会共享。");
      Btn(Row(main),"核对旧记录",()=>Run(async()=>{
        string after="";
        for(;;){
@@ -322,11 +333,16 @@ partial class Workspace {
    Btn(tools,S(current,"folder")==""?"关联工作文件夹":"重新关联",()=>{
      var folder=Folder();if(folder!=null&&Confirm("只更新此库的关联目录，不移动任何文件。原目录仍存在时不能更换。\n"+folder))Switch(new{action="bind",folder});
    });
-   if(!B(current,"embedded")&&!B(state,"locked")&&S(current,"folder")!="")Btn(tools,"迁移到工作区",()=>{
+   bool mixed=N(state,"isolatedCount")+N(state,"legacyCount")>0;
+   if(!B(current,"embedded")&&!B(state,"locked")&&S(current,"folder")!="")Btn(tools,mixed?"仅迁移共享记忆":"迁移到工作区",()=>{
+     if(mixed){
+       if(Confirm("只复制当前有效、直接记录的项目共享记忆及其附件。任务历史、派生摘要、定向笔记、未确认和隔离记录留在原库。原库将变为只读备份。请先结束未完成的任务并关闭 Agent。确认切换？\n"+Path.Combine(S(current,"folder"),".hetu")))Switch(new{action="moveMemory",confirm="仅迁移共享记忆"},2);
+       return;
+     }
      if(Confirm("请先关闭 Agent。将复制并校验共享记忆及附件，保留原库为只读备份。私有笔记与密钥留在用户目录。请确认此目录不会同步给无关人员。\n"+Path.Combine(S(current,"folder"),".hetu")))Switch(new{action="moveMemory",confirm="迁移到工作区"},2);
    },true);
    Btn(tools,"找回旧版项目",Old);
-   var list=Card(body,"切换项目");var search=Field(list);search.ToolTip="按名称或目录搜索";
+   var list=Card(body,"切换项目");Say(list,"输入项目名称或文件夹路径来筛选",13);var search=Field(list);search.ToolTip="按名称或目录搜索";
    var entries=Put(list,new StackPanel());
    Action populate=()=>{
     entries.Children.Clear();foreach(var p in Rows(O(state,"desktop"),"projects")){
@@ -423,6 +439,13 @@ partial class Workspace {
        if(online)Copy("请调用当前项目河图服务 "+agent+" 的 sync_context，报告实际读取结果和所属项目。若没有工具请说明，不写入虚构进度。");
        else Run(async()=>{Setup(await PanelCall(new{action="resumeMcp",agent}));});
      },true);
+     Btn(actions,"复制 Codex 配置",()=>Run(async()=>{
+       var config=O(await PanelCall(new{action="resumeMcp",agent}),"config");
+       var service=O(O(config,"mcpServers"),agent);
+       Func<string,string> quote=value=>"\""+value.Replace("\\","\\\\").Replace("\"","\\\"")+"\"";
+       Copy("[mcp_servers."+agent+"]\r\ncommand = "+quote(S(service,"command"))+"\r\nargs = ["+string.Join(", ",A(service,"args").Cast<string>().Select(quote))+"]\r\n");
+       Notify("已复制 TOML。粘贴到 Codex 的 config.toml 中，若已有同名配置请替换该段。保存并重启客户端。");
+     }));
      Btn(actions,"分项配置",()=>Run(async()=>{
        var config=O(await PanelCall(new{action="resumeMcp",agent}),"config");var service=O(O(config,"mcpServers"),agent);
        StackPanel box;var modal=Dialog("仅限本机 MCP 设置",out box);
@@ -527,7 +550,7 @@ partial class Workspace {
      if(i==2)Btn(tools,"验收通过",()=>{if(Confirm("确认已经检查成果并验收？"))Act(new{action="accept",id,revision},"task");},true);
      else{
       if(agent!="")Btn(tools,"复制交接指令",()=>Copy(A(doc,"mcpAgents").Contains(agent)?"请调用河图 "+(when=="READY"?"claim_task 接手":"先 save_progress 后 submit_task 提交")+"，taskId 为 "+id:(when=="READY"?"接手任务 ":"提交任务 ")+id),true);
-      foreach(string member in A(doc,"agents"))Btn(tools,"分配给 "+Agent(member),()=>{if(Confirm("将任务交给 "+Agent(member)+"？"))Act(new{action="assign",agent=member,id,revision},"task");});
+      foreach(string member in A(doc,"agents"))if(member!=agent)Btn(tools,(agent==""?"分配给 ":"改派给 ")+Agent(member),()=>{if(Confirm("将任务交给 "+Agent(member)+"？"))Act(new{action="assign",agent=member,id,revision},"task");});
       if(A(doc,"agents").Length==0)Say(list,B(doc,"autoSave")?"请先添加 Agent。":"自动保存已关闭，无法分配。");
      }
      Btn(tools,"取消任务",()=>{if(Confirm("取消此任务？"))Act(new{action="cancel",id,revision},"task");});
@@ -569,7 +592,7 @@ partial class Workspace {
   var box=Card(body,"本机运行状况");
   Say(box,"数据库版本 "+S(state,"schema")+"   ·   可用空间 "+S(state,"free")+" MiB");
   var tools=Row(box);Btn(tools,"检查数据库",()=>Act(new{action="check"}),true);Btn(tools,"操作说明书",Manual);
-  var search=Field(box,filter);search.ToolTip="输入错误码、事件或追踪号";
+  Say(box,"按错误码、事件名称或追踪号筛选",13);var search=Field(box,filter);search.ToolTip="输入错误码、事件或追踪号";
   var only=Check(box,"只看异常",errorsOnly);var display=Card(body,"最近运行记录");
   var list=Put(display,new StackPanel());var copy=Btn(tools,"复制筛选结果",()=>{});
   var text=new StringBuilder();

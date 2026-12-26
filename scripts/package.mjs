@@ -31,6 +31,10 @@ if (win) {
     'v4.0.30319',
     'csc.exe',
   );
+  execFileSync(compiler, [
+    '/nologo', '/target:exe', '/platform:x64', '/codepage:65001',
+    '/out:' + join(out, 'runtime', 'HeTuAcl.exe'), join('src', 'host', 'WindowsAcl.cs'),
+  ]);
   execFileSync(
     compiler,
     [

@@ -43,7 +43,7 @@ it('local user assigns, hands off, verifies the result and disconnects without l
   const hook = (client: string, input: object, session = 'one') => {
     const data = { cwd: dir, session_id: session, hook_event_name: 'UserPromptSubmit', ...input };
     const r = spawnSync(process.execPath, [...base, 'src/host/hook.ts', root, dir, client], {
-      env,
+      env:{...env,HETU_TOKEN_CAP:'bad-cap'},
       input: JSON.stringify(data),
       timeout: 15000,
       encoding: 'utf8',

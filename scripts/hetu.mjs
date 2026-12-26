@@ -4,7 +4,8 @@ import { fork } from 'node:child_process';
 import { connect } from './connect.mjs';
 import { lifecycle, log, reason } from '../src/host/log.ts';
 lifecycle('launcher');
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, renameSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -103,10 +104,15 @@ async function background(project) {
 }
 
 function openDefault() {
-  return openLocalProject(
-    defaultDirectory,
-    hasLocalProject(defaultDirectory) ? undefined : defaultProjectSettings,
-  );
+  if (!hasLocalProject(defaultDirectory)) {
+    // Publish the project directory only after both initial identities commit.
+    const staging=join(homedir(),'.hetu','.initializing-'+randomUUID());
+    mkdirSync(join(homedir(),'.hetu','projects'),{recursive:true,mode:0o700});
+    openLocalProject(staging,defaultProjectSettings);
+    try { renameSync(staging,defaultDirectory); }
+    catch(error) { if (!hasLocalProject(defaultDirectory)) throw error; }
+  }
+  return openLocalProject(defaultDirectory);
 }
 
 async function chooseProject() {
@@ -236,7 +242,7 @@ async function desktop() {
   process.stdin.on('data', stop);
   function activate(root) {
     if (children.has(root)) return children.get(root).ready;
-    const env = openLocalProject(root).dashboardEnv;
+    const env = (root===defaultDirectory ? openDefault() : openLocalProject(root)).dashboardEnv;
     const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
@@ -291,7 +297,7 @@ async function desktop() {
     children.set(root, { child, ready });
     return ready;
   }
-  const initial = latest() || openDefault().root;
+  const initial = latest() || defaultDirectory;
   console.log(await activate(initial));
 }
 async function main(args) {
@@ -345,6 +351,11 @@ try {
 } catch (error) {
   log('launcher.open', 'error', { code: reason(error) });
   console.error(error.message);
-  if (process.argv.includes('--desktop')) process.exit(1);
+  if (process.argv.includes('--desktop')) {
+    const code = /身份已停用|不属于此项目/.test(error.message) ? 'IDENTITY' :
+      /项目文件缺失|公钥|签名密钥/.test(error.message) ? 'RESTORE' : 'OPEN';
+    process.stdout.write('HETU_ERROR_'+code+'\n',()=>process.exit(1));
+    process.exitCode=1;
+  }
   process.exitCode = 1;
 }

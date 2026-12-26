@@ -1,14 +1,14 @@
 import { budgetFrame, withEnvelope } from './context-output.ts';
 import { openPrivateMemory } from './private-memory.ts';
-import { lstatSync, readFileSync } from 'node:fs';
+import { readdirSync, lstatSync, readFileSync } from 'node:fs';
 import { seen } from './continuity.ts';
 import { reviewDependency } from './dependencies.ts';
-import { renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
+import { reapExited, renewWork, workTool, workSchemas, releaseWork } from './collaboration.ts';
 import { syncContext, syncSchema, changesSchema, memoryChanges } from './context-sync.ts';
 import { contextResource } from './context-resource.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { TaskBoard } from '../coordination/tasks.ts';
-import { safeContext } from './guard.ts';
+import { safeContext, safePrivateNote } from './guard.ts';
 import { readMemory, recall } from './recall.ts';
 import { lifecycle, log, reason } from './log.ts';
 import { randomUUID } from 'node:crypto';
@@ -89,7 +89,7 @@ const catalog = [
   ['submit_task', 'Submit the last checkpoint for human review', ['taskId']],
   [
     'private_read',
-    'Read one private slot for your identity. Never copy it to public progress.',
+    'Read your private note. If nextOffset is present, repeat with offset=nextOffset and the same version. Never copy to public progress.',
     ['slot'],
   ],
   [
@@ -173,6 +173,8 @@ async function call(name: string, args: Record<string, string>) {
     );
     return data;
   }
+  const paging=name==='private_read' && (args.offset!==undefined || args.version!==undefined);
+  if (paging && (!Number.isSafeInteger(args.offset) || Number(args.offset)<1 || !Number.isSafeInteger(args.version))) throw Error('invalid');
   const localRecall = name === 'recall' || name === 'recall_full';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
@@ -192,7 +194,7 @@ async function call(name: string, args: Record<string, string>) {
     !tool ||
     !allowed(name, a.capabilities) ||
     Object.keys(args).length !==
-      tool[2].length + (known === undefined ? 0 : 1) + (remaining === undefined ? 0 : 1) ||
+      tool[2].length + (paging ? 2 : 0) + (known === undefined ? 0 : 1) + (remaining === undefined ? 0 : 1) ||
     tool[2].some(
       (k) => typeof args[k] !== 'string' || !args[k].trim() || Buffer.byteLength(args[k]) > 65536,
     )
@@ -218,9 +220,29 @@ async function call(name: string, args: Record<string, string>) {
         principal,
       );
       try {
-        if (name === 'private_read')
-          return (await notes.load(args.slot)) ?? { version: 0, note: null };
-        if (!/^\d{1,14}$/.test(args.version) || !safeContext(args.text)) throw Error('invalid');
+        if (name === 'private_read') {
+          const value=await notes.load(args.slot) ?? {version:0,note:null};
+          if (paging && (Number(args.version)!==value.version || !value.note)) throw Error('STALE_NOTE');
+          if (!value.note) return value;
+          const {ref,text}=value.note;
+          if (!safePrivateNote(text)) throw Error('UNSAFE_CONTEXT');
+          const start=paging?Number(args.offset):0;
+          if (start>=text.length || /[\uDC00-\uDFFF]/.test(text[start])) throw Error('invalid');
+          const cap=runtimeBudget().cap;
+          const page=(end:number)=>({version:value.version,note:{ref,text:text.slice(start,end)},
+            ...(end<text.length ? {nextOffset:end} : {})});
+          if (fitsBudget(budgetFrame(page(text.length)),cap)) return page(text.length);
+          let lo=start,hi=text.length;
+          while(lo+1<hi) {
+            const mid=(lo+hi)>>>1;
+            if (fitsBudget(budgetFrame(page(mid)),cap)) lo=mid;
+            else hi=mid;
+          }
+          if (/[\uDC00-\uDFFF]/.test(text[lo])) lo--;
+          if (lo===start) throw Error('DEPENDENCY_BUDGET');
+          return page(lo);
+        }
+        if (!/^\d{1,14}$/.test(args.version) || !safePrivateNote(args.text)) throw Error('invalid');
         return {
           version: await notes.save(
             args.slot,
@@ -426,15 +448,24 @@ async function* frames() {
 const lines = frames();
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + '\n');
 const subscription = contextResource(host, send, instance);
-import { mcpLease } from './context-policy.ts';
+import { mcpLease, onlineChannels } from './context-policy.ts';
 import { runtimeBudget, validCap } from './budget.ts';
 import { fitsBudget, excerpt, fit, recordUsage, tokenCount, usageCount } from './context-output.ts';
 import { dirname } from 'node:path';
 let closeLease: (() => void) | undefined;
 let ready = false;
+function reapLocal() {
+  if (process.env.HETU_LOCAL_MCP!=='1') return;
+  const a=principal().authContext;
+  const root=process.env.HETU_CONTROL || dirname(process.env.HETU_DB!);
+  try {
+    onlineChannels(root,readdirSync(root),Date.now());
+    if (a.capabilities.includes('memory:write')) reapExited(sp.raw,a.ownerId,project);
+  } catch (e) { log('mcp.reap','error',{code:reason(e)}); }
+}
 const renew = setInterval(() => {
   try {
-    if (ready) renewWork(host, instance);
+    if (ready) {renewWork(host, instance);reapLocal();}
   } catch {
     /* expiry handles revocation */
   }
@@ -467,11 +498,8 @@ try {
     let id: string | number | null = null;
     try {
       const msg = JSON.parse(line);
-      if (msg.jsonrpc !== '2.0') throw Error('invalid');
-      if (typeof msg.method !== 'string') {
-        if(typeof msg.id==='string'||Number.isSafeInteger(msg.id))id=msg.id;
-        throw Error('invalid');
-      }
+      if(typeof msg?.id==='string'||Number.isSafeInteger(msg?.id))id=msg.id;
+      if (msg?.jsonrpc !== '2.0' || typeof msg.method!=='string') throw Error('invalid');
       if (msg.id === undefined) continue;
       if (typeof msg.id !== 'string' && !Number.isSafeInteger(msg.id)) throw Error('invalid');
       id = msg.id;
@@ -479,6 +507,7 @@ try {
       if (msg.method === 'initialize') {
         principal();
         log('mcp.initialize', 'ok', { actor: principal().authContext.agentId });
+        if (!ready) reapLocal();
         if (process.env.HETU_LOCAL_MCP === '1')
           closeLease ??= mcpLease((process.env.HETU_CONTROL || dirname(process.env.HETU_DB!)), principal);
         subscription.stop();
@@ -522,6 +551,7 @@ try {
                         type: 'object',
                         properties: {
                           ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                          ...(name==='private_read' ? {offset:{type:'integer',minimum:1},version:{type:'integer',minimum:1}} : {}),
                           ...(name === 'recall' || name === 'recall_full'
                             ? {
                                 remainingTokens: {
@@ -613,7 +643,8 @@ try {
       } else send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } });
     } catch (e) {
       log('mcp.request', 'error', { code: reason(e) });
-      send({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid request' } });
+      const malformed = e instanceof SyntaxError && !!line;
+      send({ jsonrpc: '2.0', id, error: malformed ? {code:-32700,message:'Parse error'} : {code:-32600,message:'Invalid request'} });
     }
   }
 } finally {

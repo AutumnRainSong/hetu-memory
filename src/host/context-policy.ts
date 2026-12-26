@@ -34,7 +34,7 @@ type Entry = {
   truncated?: boolean;
 };
 export function historyBlock(rows: Entry[]) {
-  return rows.length ? warning + JSON.stringify(rows).replace(/[<>\u2028\u2029\u0085]/g, c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')) : '';
+  return rows.length ? warning + JSON.stringify(rows).replace(/[<>\u2028\u2029\u0085\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')) : '';
 }
 export function sessionCache(binding: string, sid: string) {
   if (!sid) return null;

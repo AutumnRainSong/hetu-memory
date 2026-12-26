@@ -388,6 +388,7 @@ function renderStudio(d){
  locationPair(row,'工作文件夹',p.folder||'未关联');
  locationPair(row,'项目记忆库',p.memory);
  if(active&&p.embedded)add(row,'p','清理前请先备份。git clean -fdx 会删除项目记忆，请排除 .hetu/。');
+ if(active&&d.isolatedCount)add(row,'p','另有 '+d.isolatedCount+' 条记录留在原库，不可共享。');
  if(active&&d.legacyCount&&!d.locked){
  add(row,'p','归属待确认的旧记录 '+d.legacyCount+' 条，暂不共享。');
  add(row,'button','核对旧记录').onclick=async()=>{
@@ -408,7 +409,12 @@ function renderStudio(d){
  }catch(e){say(e.message,true)}finally{working=false}
  };
  }
- if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button','迁移到工作区').onclick=()=>{
+ const mixed=d.legacyCount||d.isolatedCount;
+ if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button',mixed?'仅迁移共享记忆':'迁移到工作区').onclick=()=>{
+ if(mixed){
+ if(confirm('请结束任务、关闭 Agent。仅迁移当前有效的直接项目共享记忆，任务历史、派生摘要、定向及隔离记录保留在原库只读备份中。确认切换至 '+p.folder+'/.hetu？'))run('moveMemory',{confirm:'仅迁移共享记忆'},go);
+ return;
+ }
  if(confirm('请关闭 Agent，迁移共享记忆和附件至 '+p.folder+'/.hetu？原库将保留为只读备份。请确认目录不会同步给无关人员。'))run('moveMemory',{confirm:'迁移到工作区'},go)};
  if(active){locationPair(row,'Agent 私有笔记',d.privateLocation||'此工作台未配置私有库');
  add(row,'button','复制记忆库路径','plain').onclick=()=>copy(p.memory)}

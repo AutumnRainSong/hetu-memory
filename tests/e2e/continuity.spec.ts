@@ -109,6 +109,11 @@ it('switches hosts across compaction, scopes transcript access and checks exclus
     return out.status === 0 ? JSON.parse(out.stdout) : null;
   }
   try {
+    writeFileSync(join(root,'project.json'),JSON.stringify({...settings,tokenCap:50}));
+    expect(event('session_start').mode).toBe('priority');
+    expect(JSON.parse(readFileSync(join(root,'project.json'),'utf8')).tokenCap).toBe(50);
+    expect(readdirSync(join(root,'logs')).some(f=>readFileSync(join(root,'logs',f),'utf8').includes('bridge.budget'))).toBe(true);
+    writeFileSync(join(root,'project.json'),JSON.stringify(settings));
     expect(event('prompt', { text: 'no retention' }).mode).toBe('priority');
     expect((await run('sources')).rows).toHaveLength(0);
     await expect(run('access', { mode: 'exclusive', capture: false })).rejects.toThrow(

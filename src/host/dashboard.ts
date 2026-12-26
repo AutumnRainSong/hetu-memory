@@ -26,6 +26,7 @@ const host = openHost('hetu-dashboard');
 const { principal, sp, store, project } = host;
 const background = process.env.HETU_BACKGROUND === '1' && !!process.send;
 const owner = principal().authContext.ownerId;
+const sessionGrant=principal();
 const token = randomBytes(32).toString('hex');
 const grants = () =>
   ['read', 'create'].filter(
@@ -449,6 +450,14 @@ function shutdown() {
   closeModel?.();
   if (server.listening)
     server.close(() => {
+      // Revoke this native window's grant only, leaving independent MCP
+      // connections and concurrently opened windows alone.
+      if (process.env.HETU_NATIVE_UI==='1') {
+        try {
+          sp.raw.prepare('INSERT OR IGNORE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),?)').run(sessionGrant.jti,sessionGrant.exp);
+        } catch (err) { log('dashboard.revoke','error',{code:reason(err)}); }
+      }
+      expectedHeader.fill(0);
       log('dashboard.stop');
       sp.close();
     });

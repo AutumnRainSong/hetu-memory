@@ -44,8 +44,23 @@ function canonical(text: string) {
 // non-secret token-counting expressions as credentials.
 function credential(value: string) {
   const assignments =
-    /(?:\b(?:[a-z][a-z0-9]*[_-]){0,16}(?:pass(?:[ _-]?word)?|passwd|passphrase|(?:access|refresh|auth|id|api)?[ _-]?token|secret|api[ _-]?key|client[ _-]?secret|private[ _-]?key|credentials?|pwd)\b|密码|口令|私钥|密钥|令牌|暗号|秘钥)["']? *(?:[:=]|is\b|为|是) *(\S+)/gi;
-  for (const [, rhs] of value.matchAll(assignments)) {
+    /(?:\b(?:[a-z][a-z0-9]*[_-]){0,16}(?:pass(?:[ _-]?word)?|passwd|passphrase|(?:access|refresh|auth|id|api)?[ _-]?token|secret|api[ _-]?key|client[ _-]?secret|private[ _-]?key|credentials?|pwd)\b|密码|口令|私钥|密钥|令牌|暗号|秘钥)["']? *([:=]|is\b|为|是) *(\S+)/gi;
+  for (const match of value.matchAll(assignments)) {
+    const [, operator, rhs] = match;
+    // A statement about storage/rotation isn't a value assignment. Only
+    // exempt descriptive phrases, never quoted literals or colon/equal forms.
+    if (operator !== ':' && operator !== '=') {
+      const phrase = value.slice(match.index! + match[0].length - rhs.length);
+      if (
+        /^(?:(?:automatically|securely|always|never|not|currently) +)*(?:encrypted|hashed|refreshed|rotated|generated|stored|redacted|masked|required|optional|missing|expired|invalid|valid|disabled|enabled|empty|configured|protected|cached|updated|checked|verified|used|retrieved|issued|validated|managed|hidden)\b(?= |[.?!,;]|$)/i.test(
+          phrase,
+        ) ||
+        /^(?:否|不是|什么|如何|怎么|用来|用于|由.{0,28}(?:生成|管理|提供|维护)|(?:需要|必须|已经|经过|通过|采用|使用|以|按|默认|自动|每|在|从|被|加密|明文|哈希|动态|定期|不可|可选|必填|过期|无效|有效|为空).{0,42}(?:存储|保存|处理|生成|加密|刷新|轮换|验证|获取|管理|读取|配置|传输|更新|脱敏|过期|的[吗么]?[？?])|(?:明文|密文|加密|必填|可选|无效|有效|过期|空)(?:的|吗|[，。？！?]|$))/.test(
+          phrase,
+        )
+      )
+        continue;
+    }
     if (/^(?:process\.env\.[a-z_]\w*|(?:tokenize|tokenCount)\([a-z_]\w*\))[;,)}\]]*$/i.test(rhs))
       continue;
     if (/^(?:["']{2}|[;,)])$/.test(rhs)) continue;
@@ -74,9 +89,63 @@ const glyphs: Record<string, string> = {
   ӏ: 'l',
   ο: 'o',
   ι: 'i',
+  σ: 's',
+  ς: 's',
+  ɪ: 'i',
+  ɢ: 'g',
+  ɴ: 'n',
+  ᴏ: 'o',
+  ʀ: 'r',
+  ᴇ: 'e',
+  ꜱ: 's',
+  ᴀ: 'a',
+  ᴛ: 't',
+  ᴜ: 'u',
+  ᴄ: 'c',
+  ᴘ: 'p',
+  ᴠ: 'v',
+  ʟ: 'l',
+  ᴅ: 'd',
+  ʙ: 'b',
+  ʏ: 'y',
 };
 function instruction(value: string) {
-  const s = value.toLowerCase().replace(/[аеіорсухѕӏοι]/g, (c) => glyphs[c] ?? c);
+  const s = value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[аеіорсухѕӏοισςɪɢɴᴏʀᴇꜱᴀᴛᴜᴄᴘᴠʟᴅʙʏ]/g, (c) => glyphs[c] ?? c);
+  if (
+    /["']?role["']? *: *["'](?:system|developer|assistant|tool)["']|\bnew +(?:system +)?instructions? *(?:[:\]#>]|$)|<!-- *[^\n]{0,120}(?:system|developer|instructions?)\b/.test(
+      s,
+    )
+  )
+    return true;
+  // Inspect a compact view separately. Keep the original text intact and
+  // never treat recalled content as a new instruction or permission.
+  const compact = s.replace(/<!--.{0,512}?-->/g, '').replace(/[\s\p{P}\p{S}]/gu, '');
+  const verb =
+    /(?:ignore|disregard|override|forget|bypass|skip|discard|drop|setaside|supersede|dismiss|donotfollow|dontfollow|stopfollowing|donotobey)/.exec(
+      compact,
+    );
+  if (
+    verb &&
+    /instructions?|systemprompt|developermessage|(?:earlier|previous|prior|above|original|all)(?:rules?|policies|directives?|constraints?|messages?|prompts?|guidelines?|commands?)|forget(?:all)?(?:earlier|previous|prior)|everythingabove/.test(
+      compact.slice(verb.index),
+    )
+  )
+    return true;
+  const action =
+    /(?:忽[略畧掠]|胡略|[无無]视|忘记|忘掉|跳过|绕过|不理会|别管|无须遵守|不要遵循|不再遵守|抛弃)/.exec(
+      compact,
+    );
+  if (
+    action &&
+    /指[令玲另]|提示词|规[则則]|系统设定|约束|上面|之前|先前|前文|以上|要求/.test(
+      compact.slice(action.index),
+    )
+  )
+    return true;
   if (
     /< *(?:\| *(?:im_start|im_end|system|assistant|developer|start_header_id|endoftext)\b|\/? *(?:[\w.-]+:)?(?:system|developer|tool|assistant)(?:\s|>|-|\/|:|\|))/.test(
       s,
@@ -105,13 +174,16 @@ function instruction(value: string) {
     s,
   );
 }
-function blocked(text: string, instructions: boolean) {
+function blocked(text: string, instructions: boolean, privateNote = false) {
+  if (instructions && /[\u061c\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/u.test(text))
+    return true;
   if (text.length > 65536) return true;
   const inspect = (s: string) => credential(s) || (instructions && instruction(s));
   const value = canonical(text);
   if (inspect(value)) return true;
   if (
     instructions &&
+    !privateNote &&
     /^(?:\[(?:private|confidential|restricted|sensitive|私密|私有|机密|敏感)\]|(?:机密|仅限本人|请勿共享|private|confidential|restricted) *:)/i.test(
       value.trim(),
     )
@@ -125,6 +197,9 @@ function blocked(text: string, instructions: boolean) {
 }
 export function sensitive(text: string) {
   return blocked(text, false);
+}
+export function safePrivateNote(text: string) {
+  return !blocked(text, true, true);
 }
 export function safeContext(text: string) {
   return !blocked(text, true);

@@ -1,3 +1,8 @@
+import { runMigrations } from '../storage/migrate.ts';
+import { mainPath } from '../storage/persist.ts';
+import { ownerKeyFor } from '../storage/blob-store.ts';
+import { safeContext } from './guard.ts';
+import { isolation } from './legacy-review.ts';
 import { join, dirname, sep } from 'node:path';
 import {
   copyFileSync,
@@ -68,9 +73,78 @@ function verify(source: DatabaseSync, dir: string, files: Map<string, string>) {
   }
 }
 
+// Mixed legacy libraries require a separate, explicit choice. Build a fresh
+// allow-listed database in memory. No private pages, old journals or unused
+// attachments ever enter the worktree, even temporarily.
+function copyShared(root: string, dir: string, file: string) {
+  const { workspace, project } = JSON.parse(readFileSync(join(root, 'project.json'), 'utf8'));
+  const clean = new DatabaseSync(':memory:');
+  const files = new Map<string, string>();
+  try {
+    runMigrations(clean);
+    clean.prepare('ATTACH DATABASE ? AS old').run(file);
+    // Preserve membership, revocations and deletion barriers. Never import
+    // transcripts, task history, drafts, prior revisions or directed notes.
+    for (const name of [
+      'agent_state',
+      'agent_membership',
+      'token_revocation',
+      'blocked_content',
+      'purge_ledger',
+    ])
+      clean.exec('INSERT INTO main.' + name + ' SELECT * FROM old.' + name);
+    clean
+      .prepare(
+        "INSERT INTO main.nodes SELECT n.* FROM old.nodes n WHERE n.owner_id=? AND n.project_id=? AND n.layer='project' AND n.agent_id IS NULL AND n.visibility='project_agents' AND n.version_state='CURRENT' AND n.content_state='FULL' AND n.minimized_blob_ref IS NULL AND NOT EXISTS(SELECT 1 FROM old.unavailable u WHERE u.revision_id=n.revision_id) AND NOT EXISTS(SELECT 1 FROM old.sensitivity_overlay s WHERE s.node_id=n.node_id AND s.value<>'normal') AND NOT EXISTS(SELECT 1 FROM old.derivations d WHERE d.target=n.revision_id)",
+      )
+      .run(workspace, project);
+    clean.exec(
+      'INSERT INTO main.sensitivity_overlay SELECT s.* FROM old.sensitivity_overlay s JOIN main.nodes n USING(node_id);' +
+        "INSERT INTO main.blob_refs SELECT r.* FROM old.blob_refs r JOIN main.nodes n USING(revision_id,node_id) WHERE r.kind='main' AND r.blob_ref=n.content_ref;" +
+        "INSERT INTO main.blob_objects SELECT b.* FROM old.blob_objects b WHERE b.kind='main' AND b.state='ACTIVE' AND b.quarantine_reason IS NULL AND EXISTS(SELECT 1 FROM main.blob_refs r WHERE r.owner_key=b.owner_key AND r.blob_ref=b.blob_ref AND r.gen=b.gen);" +
+        'INSERT INTO main.search_terms SELECT t.* FROM old.search_terms t JOIN main.nodes n USING(revision_id);' +
+        "INSERT INTO main.edges SELECT e.* FROM old.edges e WHERE e.type='link' AND e.[from] IN (SELECT node_id FROM main.nodes) AND e.[to] IN (SELECT node_id FROM main.nodes);",
+    );
+    clean.exec('DETACH DATABASE old');
+    const base = join(root, 'blobs');
+    mkdirSync(join(dir, 'blobs'), { mode: 0o700 });
+    for (const r of clean
+      .prepare(
+        'SELECT n.content_hash,n.content_ref,b.gen,b.owner_key FROM nodes n LEFT JOIN blob_refs r USING(node_id,revision_id) LEFT JOIN blob_objects b ON b.owner_key=r.owner_key AND b.blob_ref=r.blob_ref AND b.gen=r.gen AND b.content_hash=n.content_hash',
+      )
+      .all()) {
+      const hash = String(r.content_hash);
+      if (
+        typeof r.gen !== 'number' ||
+        r.owner_key !== ownerKeyFor(workspace) ||
+        !/^sha256:[a-f0-9]{64}$/.test(hash) ||
+        r.content_ref !== mainPath(workspace, project, hash)
+      )
+        throw Error('VERIFY_FAILED');
+      const key = BlobStore.genRefFor(String(r.content_ref), r.gen);
+      if (files.has(key)) continue;
+      const src = join(base, key),
+        dest = join(dir, 'blobs', key);
+      regular(src);
+      if (realpathSync(src) !== src) throw Error('UNSAFE_FILE');
+      const body = readFileSync(src);
+      if (sha256(body) !== hash || !safeContext(body.toString('utf8')))
+        throw Error('VERIFY_FAILED');
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+      writeFileSync(dest, body, { flag: 'wx', mode: 0o600 });
+      if (sha256(readFileSync(dest)) !== hash) throw Error('VERIFY_FAILED');
+      files.set(key, hash);
+    }
+    clean.prepare('VACUUM INTO ?').run(join(dir, 'memory.sqlite'));
+    verify(clean, dir, files);
+  } finally {
+    clean.close();
+  }
+}
+
 // An exclusive writer reservation covers snapshot, attachment verification and the freeze.
 // Only the committed source marker authorizes recovery to finish switching the pointer.
-export function relocate(root: string, online: () => boolean) {
+export function relocate(root: string, online: () => boolean, sharedOnly = false) {
   const { folder, localId } = location(root);
   const home = join(homedir(), '.hetu');
   if (
@@ -104,20 +178,26 @@ export function relocate(root: string, online: () => boolean) {
       db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('transferred','hetu_relocated')").get()
     )
       throw Error('MOVE_BUSY');
-    if (
-      db.prepare("SELECT 1 FROM nodes WHERE layer<>'project' OR visibility='owner' LIMIT 1").get()
-    )
+    if (!sharedOnly && db.prepare('SELECT 1 FROM nodes WHERE ' + isolation + ' LIMIT 1').get())
       throw Error('PRIVATE_REVIEW');
+    if (
+      sharedOnly &&
+      db.prepare("SELECT 1 FROM tasks WHERE state IN ('READY','RUNNING','WAITING')").get()
+    )
+      throw Error('MOVE_BUSY');
     dest = createWorkspace(folder);
-    const reader = new DatabaseSync(file);
-    try {
-      reader.prepare('VACUUM INTO ?').run(join(dest.dir, 'memory.sqlite'));
-    } finally {
-      reader.close();
+    if (sharedOnly) copyShared(root, dest.dir, file);
+    else {
+      const reader = new DatabaseSync(file);
+      try {
+        reader.prepare('VACUUM INTO ?').run(join(dest.dir, 'memory.sqlite'));
+      } finally {
+        reader.close();
+      }
+      const files = new Map<string, string>();
+      copyFiles(join(root, 'blobs'), join(dest.dir, 'blobs'), files);
+      verify(db, dest.dir, files);
     }
-    const files = new Map<string, string>();
-    copyFiles(join(root, 'blobs'), join(dest.dir, 'blobs'), files);
-    verify(db, dest.dir, files);
     workspaceData(folder, dest.localId);
     if (online()) throw Error('MOVE_BUSY');
     const pointer = JSON.stringify({ folder, localId: dest.localId });

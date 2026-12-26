@@ -45,6 +45,18 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
     const secret = join(keys, 'test.key');
     writeFileSync(secret, 'test fixture', { mode: 0o644 });
     if (process.platform !== 'win32') chmodSync(dbPath, 0o644);
+    else {
+      db.exec('PRAGMA journal_mode=WAL;UPDATE agent_state SET disabled=disabled');
+      for (const file of [root, dbPath + '-wal', dbPath + '-shm']) {
+        expect(existsSync(file)).toBe(true);
+        execFileSync('icacls.exe', [
+          file,
+          '/grant',
+          file === root ? '*S-1-5-32-545:(OI)(CI)RX' : '*S-1-5-32-545:RX',
+          '/Q',
+        ]);
+      }
+    }
     openLocalProject(root);
     if (process.platform !== 'win32') {
       expect(statSync(dbPath).mode & 0o777).toBe(0o600);
@@ -56,7 +68,7 @@ it('repairs old permissions, refuses occupied and conflicting paths, checks blob
           [
             '-NoProfile',
             '-Command',
-            '[IO.File]::GetAccessControl($env:CHECK_DB).AreAccessRulesProtected -and [IO.File]::GetAccessControl($env:CHECK_KEY).AreAccessRulesProtected',
+            '$paths=@($env:CHECK_DB,$env:CHECK_KEY,($env:CHECK_DB+"-wal"),($env:CHECK_DB+"-shm"),(Split-Path $env:CHECK_DB)); foreach($p in $paths){ $acl=Get-Acl -LiteralPath $p; if(!$acl.AreAccessRulesProtected -or ($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | Where-Object {$_.IdentityReference.Value -eq "S-1-5-32-545"})){throw "ACL"} }; $true',
           ],
           { env: { ...process.env, CHECK_DB: dbPath, CHECK_KEY: secret }, encoding: 'utf8' },
         ).trim(),
@@ -198,3 +210,97 @@ it('refuses a replaced private host key and verifies an old store only against a
     rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   }
 }, 60000);
+
+import { vi } from 'vitest';
+import { openHost } from '../../src/host/runtime.ts';
+import { legacyReview } from '../../src/host/legacy-review.ts';
+import { sessionCommand } from '../../src/storage/persist.ts';
+import { readdirSync } from 'node:fs';
+
+it('publishes only checked shared records of a mixed legacy library after separate consent', async () => {
+  const { base, root, dbPath, dest } = setup();
+  try {
+    for (const [name, value] of Object.entries(openLocalProject(root).agentEnv))
+      vi.stubEnv(name, value);
+    const host = openHost('hetu-stdio');
+    const db = host.sp.raw;
+    try {
+      const save = async (text: string) => {
+        const cmd = sessionCommand('personal', 'my-project', text);
+        cmd.sensitivity = 'normal';
+        return (await host.sp.persistMemory(cmd, host.principal)).revisionId;
+      };
+      await save('工作区共享记录');
+      const rev = await save('待确认的旧记录');
+      const hidden = await save('只留在旧库的隔离记录');
+      db.prepare("UPDATE nodes SET visibility='owner' WHERE revision_id IN (?,?)").run(rev, hidden);
+      db.prepare("UPDATE nodes SET agent_id='my-agent' WHERE revision_id=?").run(hidden);
+      const review = legacyReview(db, root, 'personal', 'my-project');
+      expect(review.count()).toBe(1);
+      expect(review.isolated()).toBe(1);
+      expect((await review.review('')).revision).toBe(rev);
+    } finally {
+      host.sp.close();
+    }
+    expect(() => relocate(root, () => false)).toThrow('PRIVATE_REVIEW');
+    expect(existsSync(dest)).toBe(false);
+    relocate(root, () => false, true);
+    const original = new DatabaseSync(dbPath, { readOnly: true });
+    const moved = new DatabaseSync(join(dest, 'memory.sqlite'), { readOnly: true });
+    try {
+      expect(original.prepare('SELECT count(*) AS n FROM nodes').get()?.n).toBe(3);
+      expect(moved.prepare('SELECT visibility FROM nodes').all()).toEqual([
+        { visibility: 'project_agents' },
+      ]);
+      const attachments = readdirSync(join(dest, 'blobs'), {
+        recursive: true,
+        withFileTypes: true,
+      }).filter((f) => f.isFile());
+      expect(attachments).toHaveLength(1);
+      expect(readFileSync(join(attachments[0].parentPath, attachments[0].name), 'utf8')).toBe(
+        '工作区共享记录',
+      );
+    } finally {
+      original.close();
+      moved.close();
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 30000);
+
+it('recovers interrupted first launch only for the default empty space and respects retirement', () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'hetu-recovery-')));
+  try {
+    const check = execFileSync(
+      process.execPath,
+      [
+        '--experimental-transform-types',
+        '--input-type=module',
+        '-e',
+        [
+          "import {homedir} from 'node:os'; import {join} from 'node:path';",
+          "import {rmSync} from 'node:fs'; import assert from 'node:assert/strict';",
+          "import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';",
+          "import {DatabaseSync} from './src/storage/sqlite.ts';",
+          'assert.equal(homedir(),process.argv[1]);',
+          "const root=join(homedir(),'.hetu','projects','my-project');",
+          'const app=openLocalProject(root,defaultProjectSettings);',
+          "rmSync(app.agentConfig);rmSync(join(root,'dashboard.env.json'));",
+          'const db=new DatabaseSync(app.agentEnv.HETU_DB);',
+          "db.exec('DELETE FROM agent_membership;DELETE FROM agent_state');",
+          'openLocalProject(root);',
+          "assert.equal(db.prepare('SELECT count(*) n FROM agent_membership').get().n,2);",
+          "db.exec('UPDATE agent_state SET disabled=1');",
+          "assert.throws(()=>openLocalProject(root),/身份已停用/);db.close();console.log('ok');",
+        ].join('\n'),
+        base,
+      ],
+      { env: { ...process.env, HOME: base, USERPROFILE: base }, encoding: 'utf8', timeout: 30000 },
+    );
+    expect(check.trim()).toBe('ok');
+  } finally {
+    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  }
+}, 35000);

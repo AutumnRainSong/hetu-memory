@@ -63,7 +63,7 @@ async function handle() {
     activeConnection(binding) && readSignal(binding)?.alias === registration.alias && readSignal(binding)?.id===registration.id;
   Object.assign(
     process.env,
-    openLocalProject(root, undefined, client, false, registration.alias,false,undefined,registration.id).agentEnv,
+    openLocalProject(root, undefined, client, false, registration.alias,false,undefined,registration.id,'hook').agentEnv,
   );
   const host = openHost('hetu-stdio');
   const { sp, principal, project } = host;
@@ -73,12 +73,6 @@ async function handle() {
     const sid = typeof input.session_id === 'string' ? input.session_id.trim() : '';
     const previous = sessionCache(binding, sid);
     if (modeFor(host).mode !== 'priority') return {};
-    try { runtimeBudget(); }
-    catch (err) {
-      if (!(err instanceof Error) || err.message !== 'INVALID_TOKEN_CAP') throw err;
-      process.env.HETU_TOKEN_CAP='4096';
-      log('hook.budget','error',{code:'INVALID_TOKEN_CAP'});
-    }
     const { policy, reuse, cap } = runtimeBudget();
     recordHook(binding, input.hook_event_name);
     const canWork =

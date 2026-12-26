@@ -20,7 +20,7 @@ import { dataRoot } from './layout.ts';
 import { legacyReview } from './legacy-review.ts';
 import { relocate } from './relocate.ts';
 import { purgeRetiredStore } from './private-memory.ts';
-import { join, isAbsolute } from 'node:path';
+import { join, isAbsolute, dirname, relative, resolve, parse, sep } from 'node:path';
 import { fork } from 'node:child_process';
 import {
   openSync,
@@ -29,6 +29,7 @@ import {
   readSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   lstatSync,
   statfsSync,
 } from 'node:fs';
@@ -181,6 +182,27 @@ async function launch(env: Record<string, string>) {
     });
   });
 }
+// Project folders are chosen by a local operator, including legacy folders
+// outside the catalogue. Reject system roots, indirect paths, and nested
+// control/vault directories before the first write or project switch.
+function projectTarget(root:string, target:string, existing:boolean) {
+  if (!isAbsolute(target) || /[\x00-\x1f]/.test(target) ||
+      (process.platform==='win32' && (/^[\\/]{2}/.test(target) || target.slice(2).includes(':'))))
+    throw Error('INVALID_PATH');
+  const full=resolve(target);
+  const checked=existing?full:dirname(full);
+  if (full===parse(full).root || full.split(sep).includes('..') ||
+      !lstatSync(checked).isDirectory() || relative(realpathSync(checked),checked)!=='') throw Error('INVALID_PATH');
+  const inside=(p:string,q:string)=>{
+    const rel=relative(p,q);
+    return !rel || (!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep));
+  };
+  if((full!==root && (inside(root,full)||inside(full,root))) ||
+    (full.split(sep).some(p=>p.toLowerCase()==='.hetu') && relative(projects(),dirname(full))!==''))
+    throw Error('OVERLAP');
+  if (existing && !lstatSync(join(full,'project.json'),{throwIfNoEntry:false})?.isFile()) throw Error('INVALID_PROJECT');
+  return full;
+}
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
   let busy = false;
   const legacy=legacyReview(db,root,owner,project);
@@ -227,6 +249,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       return {
         desktop: desktopStatus(root),
         legacyCount:legacy.count(),
+        isolatedCount:legacy.isolated(),
         needsVault,
         privateHost: !!(installation && keyPath),
         privateLocation: installation && keyPath ? join(installation, 'AgentMemory') : undefined,
@@ -350,8 +373,9 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         return action==='reviewLegacy'? await legacy.review(str('after')):legacy.share(str('revision'),str('nonce'),str('confirm'));
       }
       if (action === 'moveMemory') {
-        if (!s.canCreate || !s.canWrite || str('confirm')!=='迁移到工作区') throw Error('DENIED');
-        relocate(root,()=>connectionSnapshot(root).online.size>0);
+        const sharedOnly=str('confirm')==='仅迁移共享记忆';
+        if (!s.canCreate || !s.canWrite || (!sharedOnly && str('confirm')!=='迁移到工作区')) throw Error('DENIED');
+        relocate(root,()=>connectionSnapshot(root).online.size>0,sharedOnly);
         return await switchTo(root,true);
       }
       if (action === 'workspace' || action === 'bind') {
@@ -428,10 +452,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
               : '数据库异常，请停止写入并检查备份。',
         };
       if (action === 'new' || action === 'open') {
-        if (!isAbsolute(dest)) throw Error('INVALID_PATH');
-        if (action === 'open') return await switchTo(dest);
+        const target=projectTarget(root,dest,action==='open');
+        if (action === 'open') return await switchTo(target);
         const next = openLocalProject(
-          dest,
+          target,
           action === 'new'
             ? {
                 workspace: owner,
@@ -446,7 +470,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       }
       if (action === 'import') {
         mkdirSync(projects(), { recursive: true, mode: 0o700 });
-        const target = dest || join(projects(), 'received-' + randomUUID());
+        const target = dest ? projectTarget(root,dest,false) : join(projects(), 'received-' + randomUUID());
         return { ...(await importCopy(str('receipt'), str('keyPath'), target, base)), target };
       }
       if (action === 'preferences') {

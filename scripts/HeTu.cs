@@ -5,12 +5,30 @@ using System.Drawing;
 using System.Diagnostics;
 using System.Windows.Forms;
 using System.Threading;
+using System.Runtime.InteropServices;
 using System.Windows.Threading;
 [assembly:System.Reflection.AssemblyVersion("1.1.2.0")]
 [assembly:System.Reflection.AssemblyProduct("河图记忆")]
 class HeTu {
  static readonly string root=AppDomain.CurrentDomain.BaseDirectory;
  static Process node;
+ // x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION. Assign only the launcher
+ // and its children. Other apps opened by the UI are outside the job.
+ [StructLayout(LayoutKind.Explicit,Size=144)]
+ struct JobLimits { [FieldOffset(16)] public uint Flags; }
+ [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr security,string name);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref JobLimits limits,int size);
+ [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+ [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+ static IntPtr job;
+ static void BindService(){
+   job=CreateJobObject(IntPtr.Zero,null);
+   var limits=new JobLimits{Flags=0x2000};
+   if(job==IntPtr.Zero || !SetInformationJobObject(job,9,ref limits,Marshal.SizeOf(typeof(JobLimits))) || !AssignProcessToJobObject(job,node.Handle)){
+     if(job!=IntPtr.Zero)CloseHandle(job);
+     job=IntPtr.Zero; // Restricted outer job. Retain the stdin/IPC shutdown path.
+   }
+ }
  static Process Run(bool offer){
    var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--experimental-transform-types \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
    start.WorkingDirectory=offer?Environment.CurrentDirectory:root;
@@ -61,10 +79,10 @@ class HeTu {
      tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>reveal();
      var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(450)};
      window.Closing+=(s,e)=>{if(!quitting&&!test){e.Cancel=true;window.Hide();if(!window.Hinted){window.Hinted=true;tray.ShowBalloonTip(4000,"河图仍在运行","双击托盘图标重新打开，右键可退出。",ToolTipIcon.Info);}}};
-     node=Run(false);
+     node=Run(false);BindService();
      timer.Tick+=(s,e)=>{
        if(quitting)return;
-       if(node.HasExited){timer.Stop();if(!test)MessageBox.Show("本机服务已关闭或授权已到期。请重新打开河图。","河图记忆");exit(2);return;}
+       if(node.HasExited){timer.Stop();window.Service(false);if(!test)MessageBox.Show("本机服务已关闭或授权已到期。请重新打开河图。","河图记忆");exit(2);return;}
        if(activate.WaitOne(0))reveal();
      };
      window.Loaded+=async(s,e)=>{
@@ -72,7 +90,9 @@ class HeTu {
       window.Started=true;
       try{
        var address=await node.StandardOutput.ReadLineAsync();
-       if(address==null)throw new Exception("本机服务启动失败，请检查目录权限。");
+       if(address=="HETU_ERROR_IDENTITY")throw new Exception("项目身份已停用或工作空间不匹配。请核对账号和项目，保留原库。");
+       if(address=="HETU_ERROR_RESTORE")throw new Exception("项目文件缺失或签名不匹配。请从同一份完整备份恢复，切勿删除原库。");
+       if(address==null||address=="HETU_ERROR_OPEN")throw new Exception("本机服务未就绪。请检查程序是否完整，并查看用户目录 .hetu 下的 logs 启动记录。");
        // Drain subsequent project activation notices without ever writing credentials to logs.
        var drain=node.StandardOutput.ReadToEndAsync();
        await window.Start(address,test);
@@ -80,12 +100,12 @@ class HeTu {
        GC.KeepAlive(drain);
       }catch(Exception err){
        if(test)File.WriteAllText("native-failure.txt",err.GetType().Name+" "+err.Message+"\n"+err.StackTrace);
-       else MessageBox.Show("工作台启动失败，请检查程序是否完整及本机数据目录权限。\n"+err.Message,"河图记忆");
+       else MessageBox.Show("河图没有启动成功。\n"+err.Message,"河图记忆");
        exit(3);
       }
      };
      try{return app.Run(window);}
-     finally{timer.Stop();tray.Visible=false;if(!node.HasExited){node.StandardInput.Close();if(!node.WaitForExit(5000)&&!node.HasExited){node.Kill();node.WaitForExit(2000);}}node.Dispose();}
+     finally{timer.Stop();tray.Visible=false;if(!node.HasExited){node.StandardInput.Close();if(!node.WaitForExit(5000)&&!node.HasExited){node.Kill();node.WaitForExit(2000);}}node.Dispose();if(job!=IntPtr.Zero)CloseHandle(job);}
     }
    }
   }catch(Exception e){if(args.Length==0)MessageBox.Show("启动失败，请完整解压后重试。\n"+e.Message,"河图记忆");return 1;}

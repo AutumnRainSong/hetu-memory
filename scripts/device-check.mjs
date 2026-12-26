@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { connectionFile } from '../src/host/guard.ts';
+import { randomUUID } from 'node:crypto';
 import { build } from '../src/host/continuity.ts';
 import { openLocalProject, defaultProjectSettings } from '../src/host/local-project.ts';
 import { localDecision, modelHealth } from '../src/coordination/semantic.ts';
@@ -89,6 +91,23 @@ try {
       assert.equal(code, 0);
     }
   }
+  // Exercise the real short-lived hook against this disposable project only.
+  report.step = 'hook';
+  const id = randomUUID();
+  openLocalProject(root, undefined, 'claude', true, 'check');
+  writeFileSync(connectionFile(root, folder, 'claude'), JSON.stringify({client:'claude',alias:'check',id}),{flag:'wx',mode:0o600});
+  report.hookMs = [];
+  for (let i=0;i<3;i++) {
+    const start=performance.now();
+    const answer=execFileSync(process.execPath,[...options,join(app,'src/host/hook.ts'),root,folder,'claude','check'],{
+      env:{...env,HETU_ADVICE:'0',HETU_TOKEN_CAP:'invalid'},
+      input:JSON.stringify({cwd:folder,session_id:'check-'+i,hook_event_name:'UserPromptSubmit',prompt:'分片'}),
+      windowsHide:true,encoding:'utf8',timeout:15000,stdio:'pipe',
+    });
+    report.hookMs.push(Math.round(performance.now()-start));
+    assert.ok(JSON.parse(answer).hookSpecificOutput.additionalContext.includes('分片'));
+  }
+  report.checks.push('hook');
   report.status = 'PASS';
   delete report.step;
 } catch (e) {

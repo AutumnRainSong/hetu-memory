@@ -6,6 +6,10 @@ import { dataRoot } from './layout.ts';
 import { join } from 'node:path';
 import { safeContext } from './guard.ts';
 
+// A complete copy is allowed only for projects without isolated records.
+export const isolation =
+  "layer<>'project' OR visibility='owner' OR agent_id IS NOT NULL OR EXISTS(SELECT 1 FROM sensitivity_overlay s WHERE s.node_id=nodes.node_id AND s.value<>'normal')";
+
 // Local operator only. No automatic reinterpretation of legacy "owner" rows.
 // The operator sees one verified current record and must approve that exact revision.
 export function legacyReview(db: Db, root: string, owner: string, project: string) {
@@ -15,7 +19,9 @@ export function legacyReview(db: Db, root: string, owner: string, project: strin
     scope +
     " AND agent_id IS NULL AND version_state='CURRENT' AND content_state='FULL' AND revision_id NOT IN (SELECT revision_id FROM unavailable) AND NOT EXISTS(SELECT 1 FROM sensitivity_overlay s WHERE s.node_id=nodes.node_id AND s.value<>'normal')";
   const count = () =>
-    Number(db.prepare('SELECT count(*) AS n FROM nodes WHERE ' + scope).get(owner, project)?.n);
+    Number(db.prepare('SELECT count(*) AS n FROM nodes WHERE ' + eligible).get(owner, project)?.n);
+  const isolated = () =>
+    Number(db.prepare('SELECT count(*) AS n FROM nodes WHERE ' + isolation).get()?.n) - count();
   async function review(after: string) {
     ticket = undefined;
     const row = db
@@ -71,5 +77,5 @@ export function legacyReview(db: Db, root: string, owner: string, project: strin
     if (result.changes !== 1) throw Error('STALE');
     return { message: '已将这一条记忆设为项目共享。' };
   }
-  return { count, review, share };
+  return { count, isolated, review, share };
 }

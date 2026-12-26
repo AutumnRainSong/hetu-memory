@@ -15,8 +15,10 @@ const require = createRequire(import.meta.url);
 // Loading the full vocabulary in every short-lived hook would slow down the
 // default path. No provider calls. Interpret special token strings as text.
 let initialized = false;
+let missingTokenizer = false;
 export function tokenCount(text: string): number {
   if (!text) return 0;
+  if (missingTokenizer) return Buffer.byteLength(text);
   try {
     const { countTokens } =
       require('gpt-tokenizer/encoding/o200k_base') as typeof import('gpt-tokenizer/encoding/o200k_base');
@@ -24,6 +26,8 @@ export function tokenCount(text: string): number {
     return countTokens(text, { disallowedSpecial: new Set() });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND') throw error;
+    missingTokenizer = true;
+    log('context.tokenizer', 'error', { code: 'TOKENIZER_UNAVAILABLE_BYTE_BOUND' });
     return Buffer.byteLength(text);
   }
 }
@@ -78,7 +82,13 @@ export function fit<T extends Row>(
     return { rows, chars: full.length, ...usageCount(full), clipped: 0 };
   if (!cap) return { rows, chars: full.length, tokens: undefined, clipped: 0 };
   const tokens = tokenCount(full);
-  if (tokens <= cap) return { rows, chars: full.length, tokens, clipped: 0 };
+  if (tokens <= cap)
+    return {
+      rows,
+      chars: full.length,
+      ...(missingTokenizer ? { upperBound: tokens } : { tokens }),
+      clipped: 0,
+    };
   // Find a fitting prefix in logarithmic probes, then trim just the next row.
   let start = 0,
     end = rows.length;
@@ -102,7 +112,12 @@ export function fit<T extends Row>(
   }
   const sent = serialize(kept),
     used = tokenCount(sent);
-  return { rows: kept, chars: sent.length, tokens: used, clipped: tokens - used };
+  return {
+    rows: kept,
+    chars: sent.length,
+    ...(missingTokenizer ? { upperBound: used } : { tokens: used }),
+    clipped: tokens - used,
+  };
 }
 export function recordUsage(
   channel: 'auto' | 'mcp' | 'full',
@@ -112,8 +127,12 @@ export function recordUsage(
   log('context.' + channel, 'ok', {
     count: result.rows.length,
     chars: result.chars,
-    tokens: result.tokens,
-    upperBound: result.tokens === undefined ? result.upperBound : undefined,
+    tokens: missingTokenizer ? undefined : result.tokens,
+    upperBound: missingTokenizer
+      ? (result.upperBound ?? result.tokens)
+      : result.tokens === undefined
+        ? result.upperBound
+        : undefined,
     clipped: result.clipped,
     reused,
   });

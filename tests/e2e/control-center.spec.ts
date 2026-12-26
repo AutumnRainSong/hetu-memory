@@ -164,6 +164,8 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
       post('panel', { action, ...params }, status);
     const status = () => panel('status');
     expect((await status()).mode).toBe('balanced');
+    await panel('new',{destination:join(root,'blobs','nested'),project:'other'},409);
+    await panel('new',{destination:join(dir,'.hetu','shadow'),project:'other'},409);
     const launched = await panel('new', { destination: join(dir, 'other'), project: 'other' });
     const other = new URL(launched.url);
     const request = (op: string, input: object) =>
@@ -261,6 +263,18 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(await a.tool('private_save',personal)).toEqual({version:1});
     expect((await a.tool('private_read',{slot:'draft'})).note.text).toBe(personal.text);
     expect(await b.tool('private_read',{slot:'draft'})).toEqual({version:0,note:null});
+    const personalLong='[私密] '+'同一份长笔记🌊'.repeat(950);
+    expect(await a.tool('private_save',{...personal,slot:'long',text:personalLong})).toEqual({version:1});
+    let page=await a.tool('private_read',{slot:'long'});
+    expect(page.nextOffset).toBeGreaterThan(0);
+    expect(await a.tool('private_read',{slot:'long',offset:page.nextOffset,version:2})).toBeNull();
+    let read=page.note.text;
+    for(let i=0;page.nextOffset && i<100;i++) {
+      page=await a.tool('private_read',{slot:'long',offset:page.nextOffset,version:page.version});
+      read+=page.note.text;
+    }
+    expect(read).toBe(personalLong);
+    expect(await b.tool('private_read',{slot:'long'})).toEqual({version:0,note:null});
     expect((await status()).privateLocation).toContain(join('.hetu','private'));
     expect(first[0].text.length).toBe(300);
     expect(await b.tool('recall', { ...q, prefixRevisionIds: [first[0].revisionId] })).toEqual([]);
