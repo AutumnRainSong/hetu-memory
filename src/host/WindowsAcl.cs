@@ -50,10 +50,49 @@ static class WindowsAcl {
         else File.SetAccessControl(path, (FileSecurity)acl);
         if (!Secure(Read(path, directory), flags)) throw new IOException("ACL verification failed");
     }
-    static int Main() {
+    // Validate only. Never change the ACL of an installation parent or an
+    // existing application selected by the user.
+    static void InstallAcl(string path, bool directory) {
+        var acl = Read(path, directory);
+        const FileSystemRights changes = FileSystemRights.Write | FileSystemRights.Delete |
+            FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions |
+            FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, true, typeof(SecurityIdentifier))) {
+            if (rule.AccessControlType == AccessControlType.Allow &&
+                (rule.FileSystemRights & changes) != 0 &&
+                !Trusted.Contains((SecurityIdentifier)rule.IdentityReference) &&
+                !rule.IdentityReference.Equals(new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null)))
+                throw new IOException("Shared installation directory");
+        }
+    }
+    static void InstallTarget(string input) {
+        if (input.Length < 4 || input[1] != ':' || input[2] != '\\' || input.Substring(2).Contains(":"))
+            throw new IOException("Local drive required");
+        string target = Path.GetFullPath(input).TrimEnd('\\');
+        var drive = new DriveInfo(Path.GetPathRoot(target));
+        if (drive.DriveType != DriveType.Fixed || target.Length < 4) throw new IOException("Local drive required");
+        DirectoryInfo parent = new DirectoryInfo(target).Parent;
+        while (parent != null && !parent.Exists) parent = parent.Parent;
+        if (parent == null) throw new IOException("Missing parent");
+        for (var part = parent; part != null; part = part.Parent)
+            if ((part.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Indirect parent");
+        InstallAcl(parent.FullName, true);
+        if (!Directory.Exists(target)) return;
+        var dirs = new Stack<string>();
+        dirs.Push(target);
+        while (dirs.Count != 0) {
+            string folder = dirs.Pop();
+            InstallAcl(folder, true);
+            foreach (var file in Directory.EnumerateFiles(folder)) InstallAcl(file, false);
+            foreach (var child in Directory.EnumerateDirectories(folder)) dirs.Push(child);
+        }
+    }
+    static int Main(string[] args) {
         try {
             AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            if (args.Length == 2 && args[0] == "--install") { InstallTarget(args[1]); return 0; }
+            if (args.Length != 0) return 1;
             using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8)) {
                 string line;
                 while ((line = reader.ReadLine()) != null) {

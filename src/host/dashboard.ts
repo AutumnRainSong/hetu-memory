@@ -1,3 +1,4 @@
+import { validFields } from './memory-fields.ts';
 import { repair } from './repair.ts';
 import { outstanding } from '../coordination/basis.ts';
 import { observe } from './observe.ts';
@@ -5,7 +6,7 @@ import { inferLinks } from './collaboration.ts';
 import { startInference } from '../coordination/semantic.ts';
 import { controller } from '../coordination/inference-bus.ts';
 import { resolveDraft } from './collaboration.ts';
-import { panel } from './panel.ts';
+import { panel, recoverCleanup } from './panel.ts';
 import { bindings } from './connections.ts';
 import { dirname } from 'node:path';
 import { safeContext, unavailable } from './guard.ts';
@@ -52,6 +53,7 @@ const localBoard = new TaskBoard(sp.raw, owner, project, () => ({
   grants: localEnabled() ? ['assign', 'accept', 'cancel'] : [],
 }));
 const root = (process.env.HETU_CONTROL || dirname(env('DB')));
+let writingPanel=false;
 const management = panel(root, sp.raw, owner, project, process.env.HETU_AGENT_BASE ?? '');
 const canManage = () => process.env.HETU_PANEL === '1' && localEnabled();
 function connected() {
@@ -72,6 +74,7 @@ async function preview(
   const n = await sp.get({ kind: 'revision', revisionId }, principal().authContext);
   if (
     !n ||
+    !validFields(n.provenance,n.ingested_at,n.stub_summary) ||
     n.scope.layer !== 'project' ||
     n.scope.project_id !== project ||
     n.version_state !== 'CURRENT'
@@ -260,6 +263,10 @@ const server = createServer(async (req, res) => {
       nonce +
       "'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
   );
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'no-store');
@@ -296,6 +303,11 @@ const server = createServer(async (req, res) => {
     principal();
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     if (req.url === '/panel' && canManage()) {
+      const exclusive=input.action!=='status';
+      if(exclusive && writingPanel) {
+        res.statusCode=409; res.end(JSON.stringify({error:'BUSY'})); return;
+      }
+      if(exclusive) writingPanel=true;
       try {
         const result =
           input.action === 'correctMemory' || input.action === 'purgeMemory'
@@ -304,13 +316,18 @@ const server = createServer(async (req, res) => {
               ? await resolveDraft(host, input)
               : await management(input, trace);
         if (input.action !== 'status') log('panel.' + input.action, 'ok', { trace });
+        // A browser switch is explicit. Wait for a ready replacement and
+        // flush its address before closing the old UI. Native windows are IPC-managed.
+        if(input.closePrevious===true && process.env.HETU_DESKTOP!=='1' &&
+           ['open','workspace','moveMemory','bind','new'].includes(input.action) &&
+           result && 'url' in result && result.url) res.once('finish',shutdown);
         res.end(JSON.stringify(result));
       } catch (e) {
         const message = e instanceof Error ? e.message : '';
         code = /^[A-Z_]{2,60}$/.test(message) ? message : reason(e);
         res.statusCode = 409;
         res.end(JSON.stringify({ error: code }));
-      }
+      } finally {if(exclusive) writingPanel=false;}
       return;
     }
     if (
@@ -410,7 +427,7 @@ const scan = setInterval(() => {
   try {
     if (!server.listening || !canManage()) return;
     principal();
-    observe(sp.raw, owner, project);
+    observe(sp.raw, owner, project, root);
     if (!inferring && controller(env('DB'))) {
       inferring = true;
       void inferLinks(sp.raw, owner, project)
@@ -425,6 +442,16 @@ const scan = setInterval(() => {
 }, 3000);
 scan.unref();
 server.listen(0, '127.0.0.1', () => {
+  if (canManage() && !sp.raw.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get()) {
+    try {
+      if (grants().includes('local')) {
+        sp.raw.exec('DELETE FROM token_revocation WHERE exp<unixepoch()');
+        if(sp.raw.prepare("SELECT 1 FROM blob_cleanup_tasks WHERE status<>'done' AND job_state<>'dead_letter' UNION ALL SELECT 1 FROM blob_objects WHERE state='WRITING' LIMIT 1").get())
+          void recoverCleanup(root).then(stats=>log('cleanup.startup',stats.failed?'warning':'ok',{count:stats.removed}))
+            .catch(err=>log('cleanup.startup','error',{code:reason(err)}));
+      }
+    } catch(err) { log('dashboard.maintenance','error',{code:reason(err)}); }
+  }
   if (canManage() && process.env.HETU_SEMANTIC !== '0') closeModel = startInference(env('DB'));
   const addr = server.address();
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');

@@ -1694,11 +1694,7 @@ export class SqliteStorageProvider implements StorageTx {
     // ── R4-A6：补偿 Blob 清理（事务外，真实文件 I/O）──
     let blobComp: ReconcileResult = { pendingRetry: 0, filesRemoved: 0, hadPending: false };
     if (this.blobs) {
-      try {
-        blobComp = await reconcileBlobs(this.db, this.blobs, { limit: 100 });
-      } catch {
-        blobComp = { pendingRetry: 0, filesRemoved: 0, hadPending: true };
-      }
+      blobComp = await reconcileBlobs(this.db, this.blobs, { limit: 100 });
     }
 
     const dbFixed = await this.withTx(async () => {

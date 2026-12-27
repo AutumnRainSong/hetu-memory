@@ -12,6 +12,9 @@ on:
   pull_request:
     # r4/** 的 PR 亦以 main 为 base → 触发本 workflow，满足 "r4/** 进入 pull_request CI"
     branches: [main]
+permissions:
+  contents: read
+
 jobs:
   build-test:
     strategy:
@@ -21,8 +24,10 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - run: npm ci
@@ -47,7 +52,7 @@ jobs:
         run: npm test
         env:
           R4_QA_STRICT: "1"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: runner.os == 'Linux' && github.event_name == 'push'
         with:
           name: dashboard-screens
@@ -66,11 +71,11 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
       - run: npm run model:install
@@ -147,7 +152,15 @@ jobs:
               throw "Failed $File ($($p.ExitCode))"
             }
           }
-          $dest=Join-Path $env:RUNNER_TEMP 'HeTu installed'
+          $dest=Join-Path $env:LOCALAPPDATA 'Programs\HeTu CI installed'
+          $unsafe=Join-Path $env:LOCALAPPDATA 'HeTu CI shared'
+          New-Item -ItemType Directory -Path $unsafe -Force | Out-Null
+          & icacls $unsafe /grant '*S-1-1-0:(OI)(CI)(M)' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture ACL failed' }
+          & .\HeTu\runtime\HeTuAcl.exe --install (Join-Path $unsafe 'app')
+          if ($LASTEXITCODE -eq 0) { throw 'Shared installer parent accepted' }
+          & .\HeTu\runtime\HeTuAcl.exe --install $dest
+          if ($LASTEXITCODE -ne 0) { throw 'Private installer parent rejected' }
           $argsInstall='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$dest+'"'
           Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
           Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
@@ -171,7 +184,7 @@ jobs:
           Invoke-Checked '.\HeTu\HeTu.exe' '--smoke'
           Compress-Archive -Path HeTu -DestinationPath HeTu-windows-x64.zip
       - if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-screens
           path: ${{ runner.temp }}/native-screens/*.png
@@ -179,7 +192,7 @@ jobs:
           retention-days: 3
       - if: runner.os == 'Linux'
         run: tar -czf HeTu-linux-x64.tar.gz HeTu
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: HeTu-${{ runner.os }}
           path: HeTu-*.*
@@ -192,10 +205,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: HeTu-*
           merge-multiple: true
@@ -212,10 +225,20 @@ jobs:
           unzip -tq HeTu-source.zip
           cp docs/HeTu-Guide.pdf .
           sha256sum HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
+          build=$(sed -nE "s/^export const build = '([0-9]{8}[.][0-9]+)';$/\1/p" src/host/continuity.ts)
+          [[ "$build" =~ ^[0-9]{8}\.[0-9]+$ ]]
+          for platform in windows linux; do
+            if [ "$platform" = windows ]; then
+              unzip -p HeTu-windows-x64.zip 'HeTu/src/host/continuity.ts' > "$RUNNER_TEMP/embedded.ts"
+            else
+              tar -xOzf HeTu-linux-x64.tar.gz HeTu/src/host/continuity.ts > "$RUNNER_TEMP/embedded.ts"
+            fi
+            tr -d '\r' < "$RUNNER_TEMP/embedded.ts" | cmp - src/host/continuity.ts
+          done
           cat > release-notes.md <<EOF
           ## 河图记忆 v1.1.2 · Windows 原生桌面版
 
-          构建 **20261224.1**　·　本地库 021　·　交换格式 019
+          构建 **$build**　·　本地库 021　·　交换格式 019
 
           **第一次使用 Windows，选 [安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Setup-x64.exe)**。安装后从开始菜单打开河图。右上角「说明书」可以离线查看 [25 页图文指南](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Guide.pdf)。
 
@@ -234,6 +257,7 @@ jobs:
 
           **升级前** 请退出旧程序，停止助手写入，完整备份项目库、工作文件及外部私有库。旧目录发生变化时请重新配置助手。本次 Windows 程序未签名，请核对来源和 [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)。
           EOF
+          grep -Fq "构建 **$build**" release-notes.md
           backup="$RUNNER_TEMP/previous"
           mkdir -p "$backup"
           gh release download v1.1.2 --dir "$backup" --pattern 'HeTu-*' --pattern SHA256SUMS
@@ -250,7 +274,7 @@ jobs:
           }
           trap restore ERR
           gh release upload v1.1.2 HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
-          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · Windows 原生桌面版（20261224.1）" --notes-file release-notes.md
+          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · Windows 原生桌面版（$build）" --notes-file release-notes.md
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
           mkdir -p verified
           gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
@@ -259,16 +283,3 @@ jobs:
           trap - ERR
           cat SHA256SUMS
           gh release view v1.1.2 --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'
-      - name: Archive superseded downloads after verifying the new release
-        if: github.repository == 'AutumnRainSong/hetu-memory' && contains(github.event.head_commit.message, '20261224.1')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .id)" = 489261349
-          for pair in 487377173:v1.1.1 484195604:v1.1.0 482586143:v1.0.1 481511248:v1.0.0; do
-            path="repos/$GH_REPO/releases/${pair%:*}"
-            test "$(gh api "$path" --jq .tag_name)" = "${pair#*:}"
-            gh api --method PATCH "$path" -F draft=true | jq -e '.draft == true'
-          done

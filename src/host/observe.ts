@@ -1,8 +1,22 @@
 import { lstatSync, realpathSync } from 'node:fs';
+import { readSignal } from './context-policy.ts';
+import { writeJson } from './local-project.ts';
 import { join } from 'node:path';
 import type { Db } from '../storage/migrate.ts';
-import { omit, allowed, authorizedRoot } from './source-package.ts';
+import { omit, allowed, authorizedRoot, localPath } from './source-package.ts';
 
+// The grant lives in the local control directory, never inside a workspace or backup.
+const controls = new WeakMap<Db, string>();
+export function approvedFolder(db: Db, owner: string, project: string, control = controls.get(db)) {
+  if (!control) return '';
+  const grant = readSignal(join(control, 'observation-grant.json'));
+  if (!grant || grant.owner !== owner || grant.project !== project || !localPath(grant.folder))
+    return '';
+  const row = db
+    .prepare('SELECT folder FROM observation WHERE owner=? AND project=?')
+    .get(owner, project);
+  return row && row.folder === grant.folder ? String(row.folder) : '';
+}
 export function authorizeObservation(
   db: Db,
   owner: string,
@@ -16,6 +30,8 @@ export function authorizeObservation(
     db.prepare('DELETE FROM observed_files WHERE owner=? AND project=?').run(owner, project);
     db.prepare('DELETE FROM observation WHERE owner=? AND project=?').run(owner, project);
     if (path) db.prepare('INSERT INTO observation VALUES(?,?,?)').run(owner, project, path);
+    writeJson(join(root, 'observation-grant.json'), { owner, project, folder: path });
+    controls.set(db, root);
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
@@ -43,11 +59,9 @@ function stamp(root: string, topic: string) {
   if (file.isFile()) return [file.ino, file.size, file.mtimeMs, file.ctimeMs].join('/');
 }
 // Inspect only metadata for active paths plus Git HEAD. Never guess who wrote a file.
-export function observe(db: Db, owner: string, project: string) {
-  const root = db
-    .prepare('SELECT folder FROM observation WHERE owner=? AND project=?')
-    .get(owner, project)?.folder;
-  if (typeof root !== 'string' || realpathSync(root) !== root) return;
+export function observe(db: Db, owner: string, project: string, control?: string) {
+  const root = approvedFolder(db, owner, project, control);
+  if (!root || realpathSync(root) !== root) return;
   const topics = new Set(['.git/HEAD']);
   for (const row of db
     .prepare(

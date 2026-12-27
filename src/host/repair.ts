@@ -61,12 +61,12 @@ export async function repair(host: ReturnType<typeof openHost>, input: Record<st
         '已从项目移除。附件清理状态 ' + result.cleanup.status + '。外部副本和备份需单独处理。',
     };
   }
+  if(input.action==='correctMemory'&&typeof input.text==='string'&&!safeContext(input.text)) throw Error('UNSAFE_CONTEXT');
   if (
     input.action !== 'correctMemory' ||
     typeof input.text !== 'string' ||
     !input.text.trim() ||
-    input.text.length > 4000 ||
-    !safeContext(input.text)
+    input.text.length > 4000
   )
     throw Error('INVALID_ACTION');
   const owner = principal().authContext.ownerId;

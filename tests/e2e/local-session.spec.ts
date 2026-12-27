@@ -32,6 +32,7 @@ it('local user assigns, hands off, verifies the result and disconnects without l
   const project = openLocalProject(root, defaultProjectSettings);
   const base = ['--experimental-transform-types'];
   const env = { ...process.env, HOME: dir, USERPROFILE: dir, HETU_ADVICE: '1' };
+  const aliases:Record<string,string>={};
   const connect = (client: string, op = 1) => {
     const r = spawnSync(process.execPath, [...base, 'scripts/hetu.mjs'], {
       input: ['4', root, dir, client, op, ''].join('\n'),
@@ -39,10 +40,15 @@ it('local user assigns, hands off, verifies the result and disconnects without l
       timeout: 15000,
     });
     expect(r.status, r.stderr?.toString()).toBe(0);
+    if(op===1) {
+      const file=readdirSync(root).find(x=>x.startsWith('binding-'+client+'-')&&x.endsWith('.json'))!;
+      aliases[client]=JSON.parse(readFileSync(join(root,file),'utf8')).alias;
+      expect(aliases[client]).toBeTruthy();
+    }
   };
   const hook = (client: string, input: object, session = 'one') => {
     const data = { cwd: dir, session_id: session, hook_event_name: 'UserPromptSubmit', ...input };
-    const r = spawnSync(process.execPath, [...base, 'src/host/hook.ts', root, dir, client], {
+    const r = spawnSync(process.execPath, [...base, 'src/host/hook.ts', root, dir, client, aliases[client]], {
       env:{...env,HETU_TOKEN_CAP:'bad-cap'},
       input: JSON.stringify(data),
       timeout: 15000,
@@ -95,8 +101,8 @@ it('local user assigns, hands off, verifies the result and disconnects without l
     const id = first.id;
     const assign = (revision: number, agent: string) =>
       call('task', { action: 'assign', id, revision, agent });
-    expect((await assign(first.revision, 'my-agent-claude')).ok).toBe(true);
-    expect((await assign(first.revision, 'my-agent-codex')).ok).toBe(false);
+    expect((await assign(first.revision, 'my-agent-claude-'+aliases.claude)).ok).toBe(true);
+    expect((await assign(first.revision, 'my-agent-codex-'+aliases.codex)).ok).toBe(false);
     const claim = { prompt: '接手任务 ' + id };
     expect(hook('codex', claim)).toBe('');
     expect(hook('claude', claim)).toContain('订单导出');
@@ -104,7 +110,7 @@ it('local user assigns, hands off, verifies the result and disconnects without l
     hook('claude', reply('已完成导出'));
     const progress = (await get()).tasks[0];
     expect(progress.progress?.text).toBe('已完成导出');
-    expect((await assign(progress.revision, 'my-agent-codex')).ok).toBe(true);
+    expect((await assign(progress.revision, 'my-agent-codex-'+aliases.codex)).ok).toBe(true);
     expect(hook('codex', claim)).toContain('已完成导出');
     expect(hook('claude', { prompt: '提交任务 ' + id })).toBe('');
     expect(hook('codex', { prompt: '提交任务 ' + id })).toBe('');

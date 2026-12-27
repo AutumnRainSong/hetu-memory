@@ -1,3 +1,4 @@
+import './require-runtime.mjs';
 import {dataRoot} from '../src/host/layout.ts';
 import { offer, latest, remember } from '../src/host/workspaces.ts';
 import { fork } from 'node:child_process';
@@ -5,9 +6,9 @@ import { connect } from './connect.mjs';
 import { lifecycle, log, reason } from '../src/host/log.ts';
 lifecycle('launcher');
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, readFileSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, renameSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, parse, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   defaultProjectSettings,
@@ -128,6 +129,27 @@ async function chooseProject() {
     if (answer.done) return null;
     return answer.value.trim() || fallback;
   }
+  async function askDirectory(label,fallback,create=false,project=false) {
+    for(;;){
+      const input=await ask(label,fallback);
+      if(input==null)return null;
+      const value=input.replace(/^"(.+)"$/,'$1');
+      try {
+        if(!value || /^[\\/]{2}/.test(value) || /[\x00-\x1f<>|"?*]/.test(value)) throw Error();
+        const full=resolve(value), drive=parse(full).root;
+        if(full===drive || (process.platform==='win32' &&
+          full.slice(drive.length).split(/[\\/]/).some(part=>/:|[ .]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part)))) throw Error();
+        let existing=full;
+        if(create) while(existing!==drive&&!lstatSync(existing,{throwIfNoEntry:false}))existing=dirname(existing);
+        if(!lstatSync(existing).isDirectory())throw Error();
+        accessSync(existing,constants.R_OK|constants.W_OK);
+        if(project && full!==defaultDirectory && !hasLocalProject(full)) {
+          console.log('这里找不到河图项目。请选择包含 project.json 的目录，或直接回车使用默认项目。');continue;
+        }
+        return full;
+      }catch{console.log(create?'路径无效或不可写。请检查盘符、文件夹名称和写入权限，再输入一次。':'找不到可读写的工作文件夹。请先创建目录，再输入完整路径。')}
+    }
+  }
   async function askPermission(label, enabled = true) {
     for (;;) {
       const answer = await ask(label + '（y/n）', enabled ? 'y' : 'n');
@@ -183,9 +205,9 @@ async function chooseProject() {
       return null;
     }
     if (choice === '4') {
-      const root = await ask('河图数据目录，默认项目直接回车', defaultDirectory);
+      const root = await askDirectory('河图数据目录，默认项目直接回车', defaultDirectory,true,true);
       if (!root) return null;
-      const folder = await ask('助手工作的文件夹，例如 D:\\work\\shop（请输入已有目录）');
+      const folder = await askDirectory('助手工作的文件夹，例如 D:\\work\\shop（请输入已有目录）');
       if (!folder) return null;
       const client = await ask('选择助手，填 codex 或 claude', 'codex');
       if (!client) return null;
@@ -201,27 +223,16 @@ async function chooseProject() {
       return null;
     }
     if (choice !== '2') throw Error('请输入 1 到 6。');
-    const directory = await ask(
+    const directory = await askDirectory(
       '项目目录，保存数据库和附件，例如 D:\\hetu-data\\notes',
-      defaultDirectory,
+      defaultDirectory,true,
     );
     if (directory === null) return null;
     const root = resolve(directory);
     if (hasLocalProject(root)) return openLocalProject(root);
 
-    const defaults = defaultProjectSettings;
-    const workspace = await ask(
-      '工作空间标识，用来标记这份数据属于谁，例如 team-iqc',
-      defaults.workspace,
-    );
-    if (workspace === null) return null;
-    const project = await ask(
-      '项目标识，用来把记录归到同一项工作，例如 inspection-notes',
-      defaults.project,
-    );
-    if (project === null) return null;
-    const agent = await ask('助手标识，用来记录写入者，例如 agent-review', defaults.agent);
-    if (agent === null) return null;
+    const {workspace,agent}=defaultProjectSettings;
+    const project='p-'+randomUUID();
     const canCreate = await askPermission('是否允许从看板创建待办');
     if (canCreate === null) return null;
     const canWrite = await askPermission('是否允许工作台和助手写入记忆，选 n 仍可查找');
@@ -350,7 +361,8 @@ try {
   await main(process.argv.slice(2));
 } catch (error) {
   log('launcher.open', 'error', { code: reason(error) });
-  console.error(error.message);
+  const hint={OVERLAP:'请选择独立的业务工作文件夹，不能使用河图数据目录、上级目录或磁盘根目录。',ENOENT:'找不到文件或文件夹，请检查路径和盘符。',EINVAL:'路径或参数格式不正确。',EACCES:'当前用户无权访问该目录。',EPERM:'请检查文件占用和读写权限。',INVALID_FOLDER:'请选择已存在的本机文件夹。',ALREADY_CONNECTED:'已有同名连接，请从 Agent 管理核对或重新连接。'};
+  console.error(hint[error.code]||hint[error.message]||error.message);
   if (process.argv.includes('--desktop')) {
     const code = /身份已停用|不属于此项目/.test(error.message) ? 'IDENTITY' :
       /项目文件缺失|公钥|签名密钥/.test(error.message) ? 'RESTORE' : 'OPEN';

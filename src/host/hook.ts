@@ -13,7 +13,7 @@ import { fitsBudget, usageCount, recordUsage, tokenCount, progressText } from '.
 import { stableContext } from './context-sync.ts';
 import { localDecision } from '../coordination/semantic.ts';
 import { connectionFile, activeConnection, safeContext, sensitive } from './guard.ts';
-import { realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { openLocalProject } from './local-project.ts';
@@ -59,6 +59,14 @@ async function handle() {
     String(registration.alias || '') !== (process.argv[5] ?? '')
   )
     throw Error('NOT_CONNECTED');
+  // Historical connections without aliases could share an identity across
+  // folders. Do not use a shared identity until the extra links are removed.
+  const duplicate=readdirSync(root).some(file=>{
+    if(!file.startsWith('binding-'+client+'-') || !file.endsWith('.json') || join(root,file)===binding)return false;
+    const other=readSignal(join(root,file));
+    return other?.client===client && (other.alias||'')===(registration.alias||'');
+  });
+  if(duplicate) throw Error('AMBIGUOUS_CONNECTION');
   const bound = () =>
     activeConnection(binding) && readSignal(binding)?.alias === registration.alias && readSignal(binding)?.id===registration.id;
   Object.assign(

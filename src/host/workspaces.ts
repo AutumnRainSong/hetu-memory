@@ -1,3 +1,4 @@
+import {localPath} from './source-package.ts';
 import {
   existsSync,
   readFileSync,
@@ -24,7 +25,7 @@ const within = (parent: string, child: string) => {
   return !isAbsolute(r) && r !== '..' && !r.startsWith('..' + sep);
 };
 function pathOf(folder: string) {
-  if (!isAbsolute(folder) || !lstatSync(folder).isDirectory()) throw Error('INVALID_FOLDER');
+  if (!localPath(folder) || !lstatSync(folder).isDirectory()) throw Error('INVALID_FOLDER');
   const f = realpathSync(folder);
   if (f.split(sep).some(p=>p.toLowerCase()==='.hetu') || dirname(f) === f || within(f, home()) || within(home(), f)) throw Error('OVERLAP');
   return f;

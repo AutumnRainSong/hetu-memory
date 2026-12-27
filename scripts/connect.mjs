@@ -8,6 +8,8 @@ import {
   copyFileSync,
   constants,
 } from 'node:fs';
+import { bindings } from '../src/host/connections.ts';
+import { localPath } from '../src/host/source-package.ts';
 import { connectionFile } from '../src/host/guard.ts';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -20,6 +22,7 @@ import { log } from '../src/host/log.ts';
 
 export function connect(root, folder, client, remove = false, alias = '') {
   if (!['codex', 'claude'].includes(client)) throw Error('请选择 codex 或 claude。');
+  if(!localPath(folder)) throw Error('INVALID_FOLDER');
   const cwd = realpathSync(folder);
   if (!lstatSync(cwd).isDirectory()) throw Error('INVALID_FOLDER');
   const file = join(cwd, client === 'codex' ? '.codex/hooks.json' : '.claude/settings.local.json');
@@ -35,7 +38,14 @@ export function connect(root, folder, client, remove = false, alias = '') {
   const binding = connectionFile(root, cwd, client);
   const currentLink = existsSync(binding) ? JSON.parse(readFileSync(binding,'utf8')) : {};
   const current = currentLink.alias || '';
+  const {agent:base,workspace,project}=JSON.parse(readFileSync(join(root,'project.json'),'utf8'));
   if (remove) alias = current;
+  else {
+    if(!alias) alias = existsSync(binding) ? current : 'link-'+randomUUID().replaceAll('-','').slice(0,20);
+    const identity = base+'-'+client+(alias?'-'+alias:'');
+    if(bindings(root,base).some(link=>link.agent===identity && join(root,link.name)!==binding))
+      throw Error('ALREADY_CONNECTED');
+  }
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const command = [
     process.execPath,
@@ -118,9 +128,15 @@ export function connect(root, folder, client, remove = false, alias = '') {
   try {
     if (!remove) writeJson(binding, { client, cwd, alias,id:currentLink.id||randomUUID() });
     else {
-      if(currentLink.id){
+      if(existsSync(binding)){
+        const identity=base+'-'+client+(alias?'-'+alias:'');
         const db=new DatabaseSync(join(dataRoot(root),'memory.sqlite'));
-        try{db.exec('PRAGMA busy_timeout=5000');revokeLink(db,currentLink.id);}finally{db.close();}
+        try{
+          db.exec('PRAGMA busy_timeout=5000');
+          if(currentLink.id) revokeLink(db,currentLink.id);
+          if(!bindings(root,base).some(link=>link.agent===identity && join(root,link.name)!==binding))
+            db.prepare('DELETE FROM memory_access WHERE owner=? AND project=? AND agent=?').run(workspace,project,identity);
+        }finally{db.close();}
       }
       rmSync(binding,{force:true});
     }

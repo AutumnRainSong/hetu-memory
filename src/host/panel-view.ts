@@ -29,7 +29,7 @@ export const panelStyle = String.raw`
 #panel #level{width:100%;padding:0;cursor:pointer;display:block;margin:15px 0}
 #panel #budgetValue{font-size:16px;font-weight:650;margin-left:auto;color:#11604d}
 #panel #preview{background:#e9f3ee;border-radius:8px;padding:12px 16px;font-size:14px}
-#panel #tokenCap{width:100px;padding:5px 9px;margin:0 8px}
+#panel #tokenCap{width:120px;padding:5px 9px;margin:0 8px}
 #panel #options small{color:#536962;display:block;line-height:1.7}
 #panel #modes article{padding:13px 10px;background:#f6f8f6;cursor:pointer;margin:0}
 #panel #modes article:has(input:checked){background:#e9f7ef;border-color:#147057;box-shadow:inset 0 0 0 1px #147057}
@@ -95,19 +95,19 @@ export const panelHtml = String.raw`
 <div id="exchange" hidden>
 <div class="switches" role="group" aria-label="项目操作"><button data-part="localProjects">本机项目</button><button data-part="backupCard">备份与恢复</button><button data-part="exportCard">导出给他人</button><button data-part="importCard">接收项目</button></div>
 <article id="localProjects"><div class="summaryLine"><h2>本机项目</h2><button id="newProject" class="primary push">打开文件夹</button></div>
-<p class="sub">工作文件留在原处。河图在本机单独保存项目记忆。切换项目不会把已连接的 Agent 转到其他项目。</p>
+<p class="sub">新项目的共享记忆保存在工作文件夹内的 .hetu，Agent 私有笔记留在本机用户目录。切换项目不会把已连接的 Agent 转到其他项目。</p>
 <div id="recent"></div>
 <button id="bind">为当前记忆关联工作目录</button>
 <details id="legacy"><summary>找回旧版项目</summary><p>选择原来存放 memory.sqlite 和 project.json 的目录。</p><input id="target" type="text" placeholder="选择旧版记忆目录"><button id="openProject">打开旧记忆库</button></details></article>
 <article id="backupCard" hidden><h2>个人记忆备份</h2><p class="sub">仅限本人换机或恢复。包含本项目数据库、附件和留存原文，最多 64 MiB。请先暂停写入，单独备份业务文件和外部私有笔记。给同事使用请到「导出给他人」选择协作副本。</p><button id="personalSave">选择位置并备份</button><button id="personalLoad">从个人备份恢复</button><div id="personalResult"></div></article>
 <article id="exportCard" hidden><h2>导出项目</h2>
 <label>业务代码目录<input type="text" id="sourceDir" placeholder="例如 D:\work\shop，不能包含河图数据目录"></label>
-<label>保存到<input type="text" id="outputDir" placeholder="默认保存在本机项目库的 exports 文件夹"></label>
+<label>保存到<input type="text" id="outputDir" placeholder="留空则保存到本机控制目录下的 exports"></label>
 <select id="kind" aria-label="导出方式"><option value="clean">干净源码 · ZIP</option><option value="copy">协作副本 · 加密包</option><option value="handoff">正式移交 · 原库变只读</option></select>
-<p id="scope"></p><p class="sub">仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
+<p id="scope"></p><p class="sub">每次导出会在所选位置新建一个独立子目录，密钥始终另存。仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
 <button id="review">预览文件</button><div id="manifest"></div>
-<button class="primary" id="publish" disabled>确认导出</button><div id="delivered" role="status"></div></article>
-<article id="importCard" hidden><h2>导入为独立项目</h2><p>只接收可信来源的最新完整包，避免恢复已删除的信息。不会自动合并、覆盖或运行源码。</p>
+<button class="primary" id="publish" disabled>确认导出</button><p id="reviewHint" role="status" class="sub"></p><div id="delivered" role="status"></div></article>
+<article id="importCard" hidden><h2>导入为独立项目</h2><p>此处不核对历史删除基线，旧包可能带回已删除的信息。请向发送方确认是最新完整包。需要比对删除记录时，请使用命令行导入。不会自动合并、覆盖或运行源码。</p>
 <label>选择协作副本或正式移交的回执（与 project.pm 放在一起）。仅源码 ZIP 请直接解压并打开文件夹。<input type="text" id="receipt" placeholder="receipt.json 的完整路径"></label>
 <label>单独收到的传输密钥文件<input type="text" id="keyPath" placeholder="填写 .key 文件路径，不要填写密钥内容"></label>
 <details><summary>自定义保存位置（默认自动创建）</summary><label>新数据目录<input type="text" id="destination" placeholder="尚不存在的目录，父目录须已存在"></label></details>
@@ -127,25 +127,32 @@ export const panelHtml = String.raw`
 <article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 提供工作方式建议，仅供参考，不会派发任务</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><label><input type="checkbox" id="vectorInt8"> 向量检索使用 Int8 预筛选</label>
 <small>只影响已配置向量索引的项目。连续搜索时可减少向量读取，频繁写入时可能更慢。切换后重启 MCP 客户端。</small>
 <button class="primary" id="saveOptions">保存设置</button></article></div>
-<div id="diagnosis" hidden><article><h2>本地推理</h2><p id="modelHealth"></p></article><article><h2>数据健康</h2><button id="check">检查数据库</button></article><article><h2>最近运行日志</h2><p class="sub">最近日志文件中的最多 100 条事件，按追踪号核对。</p><select id="severity"><option value="">全部状态</option><option value="error">只看异常</option></select><input id="logQuery" placeholder="搜索事件、错误码或追踪号"><button id="copyLogs">复制筛选结果</button><div id="events"></div></article></div>
+<div id="diagnosis" hidden><article><h2>本地推理</h2><p id="modelHealth"></p></article><article><h2>数据健康</h2><button id="check">检查数据库</button><div id="cleanupStatus" role="status"></div></article><article><h2>最近运行日志</h2><p class="sub">最近日志文件中的最多 100 条事件，按追踪号核对。</p><select id="severity"><option value="">全部状态</option><option value="error">只看异常</option></select><input id="logQuery" placeholder="搜索事件、错误码或追踪号"><button id="copyLogs">复制筛选结果</button><div id="events"></div></article></div>
 </div></div>
 `;
 export const panelScript = String.raw`
 let page='overview',info,working=false,reviewed='',excluded=[],needsOptions=true,statusSeq=0;
 const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ if($('panel').hidden){$('notice').textContent=message;return} $('feedback').className=error?'error':'';$('feedback').textContent=message };
-const errors={MOVE_BUSY:'请关闭已连接的 Agent，结束运行中的任务和写入后重试。',PRIVATE_REVIEW:'旧库包含归属不明的记录，迁移已暂停。',WORKSPACE_CONFLICT:'工作文件夹已有 .hetu，未覆盖。请从原项目打开。',VERIFY_FAILED:'记忆或附件校验失败，仍使用原库。',INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+const errors={
+AMBIGUOUS_CONNECTION:'旧版的多个工作目录共用了一个身份。请断开这些连接，再逐个添加并授权。',ENOENT:'找不到文件或文件夹。请检查路径、盘符以及文件是否已移动。',ENOTDIR:'这里需要文件夹，请重新选择。',EACCES:'没有访问权限，请选择当前用户可以读写的位置。',EPERM:'系统拒绝访问。请检查权限并关闭占用此文件的程序。',EINVAL:'路径或参数无效，请检查名称和特殊字符。',SQLITE_BUSY:'项目正在写入，请稍后重试。',BUSY:'另一项操作仍在进行，请稍后重试。',
+INVALID_KEY:'密钥文件格式不正确。请选用生成这份备份或项目包时配套的 32 字节 .key 文件。',CLEANUP_PENDING:'附件正在写入或等待清理。请到运行诊断检查后再备份。',INVALID_BLOB:'附件校验失败，请检查原库和备份。',UNSAFE_CONTEXT:'内容可能含凭据或越权指令，未写入。请修改后重试。',INVALID_METADATA:'记忆来源或时间格式不正确，请核对原库。',INVALID_SUMMARY:'摘要无法通过原文校验，请从原项目重新导出。',INVALID_SOURCE_ZIP:'源码包格式或文件路径不安全。请使用河图重新导出。',STALE_DELETION_STATE:'项目包含已撤回的记录，或缺少完整删除基线。请核对最新完整包。',MOVE_BUSY:'请关闭已连接的 Agent，结束运行中的任务和写入后重试。',PRIVATE_REVIEW:'旧库包含归属不明的记录，迁移已暂停。',WORKSPACE_CONFLICT:'工作文件夹已有 .hetu，未覆盖。请从原项目打开。',VERIFY_FAILED:'记忆或附件校验失败，仍使用原库。',INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
- if(!r.ok)throw Error((errors[result.error]||'操作未确认，请核对配置与项目日志。')+' '+(result.error||'')+' #'+r.headers.get('X-Hetu-Trace'));
+ if(!r.ok){
+ const code=String(result.error||'').split(' @ ')[0];
+ throw Error((errors[code]||'操作未完成，请到「运行诊断」核对详情。')+'　追踪号 '+r.headers.get('X-Hetu-Trace'));
+ }
  return result;
 }
 async function run(action,args={},after){
  if(working)return;
  working=true;say('正在处理…');
  try{
- const r=await control(action,args);
+ const switchPage=['workspace','bind','open','moveMemory','new'].includes(action);
+ const r=await control(action,switchPage?{...args,closePrevious:true}:args);
+ if(switchPage&&r.url){(after||go)(r);return}
  say(r.message||'');if(after)after(r);
  if(action!=='review'){await refreshStatus();await load()}
  }catch(e){say(e.message,true)}finally{working=false}
@@ -179,19 +186,19 @@ function collaborationCards(d){
  add(card,'b',friendly(w.agent)+'　');add(card,'small','有效至 '+new Date(w.expires*1000).toLocaleTimeString());
  for(const [title,names] of [['正在修改',w.workingOn],['提供',w.provides],['依赖',w.dependsOn]])
  if(names.length)add(card,'p',title+'　'+names.join('、'));
- for(const item of w.alerts)add(card,'p',({overlap:'范围重叠',dependency:'上游在改',indirect:'间接依赖',possible:'可能相关',file_changed:'文件状态变化'}[item.kind]||'提示')+' · '+item.topic+' · '+item.agent,'badge');
+ for(const item of w.alerts)add(card,'p',({overlap:'范围重叠',dependency:'上游在改',indirect:'间接依赖',possible:'可能相关',file_changed:'文件状态变化'}[item.kind]||'提示')+' · '+item.topic+(item.agent?' · '+friendly(item.agent):''),'badge');
  }
  if(!model.groups.length)add(pending,'p','暂无待确认的方案。');
  for(const g of model.groups){
  const card=add(pending,'article','',g.conflict?'conflict':'');
  add(card,'b',g.topic+'　');add(card,'span',g.conflict?'方案有分歧':'待确认','badge');
  for(const o of g.options){
- add(card,'p',o.agent+' · '+o.body);
+ add(card,'p',friendly(o.agent)+' · '+o.body);
  add(card,'small','有效至 '+new Date(o.expires*1000).toLocaleString()+'　');
  const button=add(card,'button','采纳此方案');
  button.disabled=d.locked;
  button.onclick=()=>{
- if(confirm('采纳 '+o.agent+' 的方案并撤下同主题的其他候选？\n'+o.body))
+ if(confirm('采纳 '+friendly(o.agent)+' 的方案并撤下同主题的其他候选？\n'+o.body))
  run('adoptDraft',{topic:g.topic,stamp:g.stamp,version:o.version});
  };
  }
@@ -244,6 +251,7 @@ let connectionStamp='';function statusCards(d){
  resume.onclick=()=>run('resumeMcp',{agent:b.agent},presentConfig);
  }
  }else add(card,'p',b.folder||b.client.toUpperCase());
+ if(d.links.filter(x=>x.agent===b.agent).length>1)add(card,'p',errors.AMBIGUOUS_CONNECTION,'bad');
  if(b.at)add(card,'small',b.event+' · '+new Date(b.at).toLocaleString());
  const m=b.access,when=v=>v?new Date(v*1000).toLocaleString():'暂无';
  const modeNames={priority:'河图优先',compatible:'兼容',exclusive:'独占（宿主声明）'};
@@ -322,6 +330,15 @@ async function refreshStatus(){
  $('changedFiles').replaceChildren();
  for(const row of d.changes)add($('changedFiles'),'p',row.topic+' · '+new Date(row.changed*1000).toLocaleString());
  $('modelHealth').textContent=(d.semantic?(!d.model.nativeReady?'系统不支持 BGE，使用轻量模型':d.model.cooldown?'暂时回退规则':d.model.loaded?'已加载':'按需加载'):'已关闭')+' · 队列 '+d.model.waiting+' / '+d.model.capacity+' · 控制中心进程内存 '+d.model.rss+' MiB';
+ const maintenance=$('cleanupStatus');maintenance.replaceChildren();
+ if(d.cleanup?.pending){
+   add(maintenance,'p','有 '+d.cleanup.pending+' 项已登记的附件清理尚未完成。');
+   if(!d.locked)add(maintenance,'button','重试待处理的清理').onclick=()=>run('retryCleanup');
+   for(const job of d.cleanup.dead){
+     add(maintenance,'p','清理任务 '+job.id+' 已失败 '+job.attempts+' 次。请先检查权限和磁盘。');
+     if(!d.locked)add(maintenance,'button','重新排队 '+job.id).onclick=()=>run('retryCleanup',{job:job.id});
+   }
+ }
  renderStudio(d);
  statusCards(d);
  collaborationCards(d);
@@ -356,14 +373,19 @@ $('addForm').onsubmit=e=>{
  e.preventDefault();if(working)return;
  $('addLink').close();run('enroll',{client:'mcp',label:val('label')},presentConfig);
 };
+function validateCap(){
+ const cap=$('tokenCap'),n=Number(cap.value);
+ cap.setCustomValidity(n>0&&n<128?'请填 0 使用默认值，或输入 128 到 32768 的整数。':'');
+}
+$('tokenCap').oninput=validateCap;
 $('saveOptions').onclick=()=>{
+ validateCap();
  const cap=$('tokenCap'),n=Number(cap.value);
  if(!cap.reportValidity())return;
- if(n>0&&n<128)return say('请填 0 关闭计量，或输入 128 到 32768 的整数。',true);
  return run('preferences',{level:Number(val('level')),tokenCap:n,prefixReuse:$('prefixReuse').checked,vectorInt8:$('vectorInt8').checked,advice:$('advice').checked,autoSave:$('autoSave').checked,semantic:$('semantic').checked});
 };
 $('check').onclick=()=>run('check');
-function invalidate(){reviewed='';$('publish').disabled=true}
+function invalidate(){reviewed='';$('publish').disabled=true;$('reviewHint').textContent='请点击「预览文件」核对清单，再确认导出。'}
 $('sourceDir').oninput=()=>{invalidate();excluded=[];$('manifest').replaceChildren()};
 $('kind').onchange=()=>{invalidate();$('scope').textContent={clean:'仅源码。无河图记忆、任务或授权。',copy:'包含共享记录与任务，原库继续可写。两份数据独立，不自动同步。',handoff:'包含共享记录与任务。成功后原库永久只读。请先备份并停止其他写入。'}[val('kind')]};
 $('kind').onchange();
@@ -375,9 +397,9 @@ $('review').onclick=()=>{
  const el=$('manifest');el.replaceChildren();
  add(el,'p',r.files.length+' 个文件 · '+r.size+' 字节 · '+r.digest);
  const box=add(el,'details','');box.open=true;add(box,'summary','查看或排除文件');const list=add(box,'div','','filelist');
- for(const name of r.files){const label=add(list,'label','');const c=add(label,'input','');c.type='checkbox';c.checked=true;label.append(' '+name);c.onchange=()=>{invalidate();excluded=c.checked?excluded.filter(s=>s!==name):[...excluded,name]} }
- const omitted=add(el,'details','');add(omitted,'summary','已排除 '+r.skipped.length+' 项');add(omitted,'pre',r.skipped.join('\n'));
- reviewed=r.digest;$('publish').disabled=false;
+ for(const name of r.files){const label=add(list,'label','');const c=add(label,'input','');c.type='checkbox';c.checked=true;label.append(' '+name);c.onchange=()=>{invalidate();$('reviewHint').textContent='文件选择已改变。请再次点击「预览文件」，核对更新后的清单。';excluded=c.checked?excluded.filter(s=>s!==name):[...excluded,name]} }
+ const omitted=add(el,'details','');add(omitted,'summary','已排除 '+r.skipped.length+' 项');add(omitted,'pre',r.skipped.map((name,i)=>name+'　·　'+(r.reasons?.[i]||'不在导出范围')).join('\n'));
+ reviewed=r.digest;$('publish').disabled=false;$('reviewHint').textContent='已核对 '+r.files.length+' 个文件。';
  });
 };
 $('publish').onclick=()=>{

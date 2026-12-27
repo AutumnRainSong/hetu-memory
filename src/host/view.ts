@@ -48,12 +48,15 @@ ${studioStyle}
 <button id="memory" aria-pressed="false">记忆中心</button><button id="tasks" aria-pressed="false">任务看板</button>
 <div class="foot"><i></i><span id="who">连接中</span><small id="version"></small></div></nav>
 <main><div class="line top"><h1 id="heading">工作台</h1><button id="project" class="push" title="切换项目" aria-haspopup="dialog">正在连接</button><button id="refresh">刷新</button><button hidden id="stop">停止后台</button></div>
+<dialog id="localPath"><h2 id="pathTitle"></h2><p class="sub" id="pathHelp"></p>
+<label>本机完整路径<input id="pathInput" spellcheck="false" autocomplete="off"></label><p role="alert" id="pathError"></p>
+<div class="line"><button id="pathCancel">取消</button><button id="pathAccept" class="primary push">继续</button></div></dialog>
 <dialog id="chooser"><div class="line"><h2>切换项目</h2><button class="push plain" id="closeChooser">关闭</button></div><input type="search" id="filterProjects" placeholder="搜索名称或文件夹" aria-label="搜索项目"><div id="matches"></div><button class="primary" id="pickNew">打开其他文件夹</button></dialog>
 <div id="offers" aria-live="polite"></div>
 <p role="status" id="notice"></p>
 <div id="work" hidden><div class="line hint"><span>看板只显示河图里的交接任务。选择一条项目记忆，就能把它交给 Agent 跟进。</span><button class="push" id="pickTask">从记忆创建任务</button></div><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
-<div id="library" hidden><div class="line"><form id="search"><input type="search" id="query" aria-label="搜索记忆" placeholder="搜索当前项目的记忆" maxlength="256"><button>搜索</button><button class="plain" type="button" id="reset">清空</button></form><button id="compose" class="primary push">写一条记忆</button></div>
+<div id="library" hidden><div class="line"><form id="search"><input type="search" id="query" aria-label="搜索记忆" placeholder="按关键词查找相关记忆" maxlength="256"><button>搜索</button><button class="plain" type="button" id="reset">清空</button></form><button id="compose" class="primary push">写一条记忆</button></div>
 <article id="composer" hidden><h2>要让大家记住什么？</h2><form id="write" hidden><textarea id="note" rows="4" required maxlength="4000" aria-label="写入项目记忆" placeholder="例如，订单导出要保留旧字段，方便老客户继续使用。"></textarea><div class="line"><small>本项目内有权限的 Agent 都可以读取。</small><button type="button" id="cancelNote" class="push">收起</button><button class="primary" id="save">保存到项目</button></div></form></article><p id="taskHelp" hidden>找到一条项目记录，点击「以此创建任务」。也可以先写下要做的事。</p>
 <details id="graph"><summary>查看当前结果中的记忆关系</summary><div id="edges"></div></details><div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
@@ -66,7 +69,15 @@ const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'先
 function add(root,tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;root.append(el);return el}
 async function api(path,args){
  const res=await fetch('/'+path,{method:'POST',body:JSON.stringify(args),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'}});
- if(!res.ok)throw Error(res.headers.get('X-Hetu-Trace')||'');return res.json();
+ if(!res.ok){
+ const trace=res.headers.get('X-Hetu-Trace')||'';
+ const detail=await res.json().catch(()=>({}));
+ const e=Error(trace);
+ if(res.status===422&&detail.error==='UNSAFE_CONTEXT')e.refusal='未保存。内容可能含密钥、密码或越权指令。请移除敏感内容后再保存，草稿已保留。';
+ else if(res.status===403&&data?.locked)e.refusal='项目已移交，当前记忆库只读。草稿已保留。';
+ throw e;
+ }
+ return res.json();
 }
 function showLibrary(on){
  clearConfig();
@@ -105,7 +116,10 @@ function task(root,t){
   }
   if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
    for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+friendly(a),'assign',a);
-   if(!data.agents.length)add(el,'small',data.autoSave?'在「Agent 管理」中添加后即可分配。':'自动保存已关，无法接手任务。');
+   if(!data.agents.length){
+    add(el,'small',data.autoSave?'添加 Agent 后即可分配任务。':'自动保存已关，无法接手任务。');
+    if(data.manage)add(el,'button',data.autoSave?'前往 Agent 管理':'前往记忆与性能').onclick=()=>selectPage(data.autoSave?'connections':'options');
+   }
    if(t.assigned){
     if(!data.mcpAgents?.includes(t.assigned))add(actions,'small',t.state==='READY'?'在对应助手的新会话发送以下整行':'确认最近进度后，在原会话发送以下整行');
     if(data.mcpAgents?.includes(t.assigned)){
@@ -122,14 +136,15 @@ function task(root,t){
   if(label)add(d,'div',label,'sub');
   add(d,'div',(t.recommendation.reviewed?'已用神经网络复核 · ':t.recommendation.source==='user'?'按指定方式 · ':'本地初判 · ')+t.recommendation.model,'sub');
  }
- add(d,'div','任务 ID '+t.id,'sub');add(d,'div','目标版本 '+t.goal,'sub');
- add(d,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
+ const ids=add(d,'details','');add(ids,'summary','技术信息');
+ add(ids,'div','任务 ID '+t.id,'sub');add(ids,'div','目标版本 '+t.goal,'sub');
+ add(ids,'div',t.checkpoint?'检查点 '+t.checkpoint:'尚无检查点','sub');
 }
 function friendly(name){
  if(name==='dashboard-operator')return '我';
  const label=info?.links?.find(b=>b.agent===name)?.label;
  if(label)return info.links.some(b=>b.label===label&&b.agent!==name)?label+' · '+name:label;
- return /-mcp-agent-[0-9a-f]{8}$/.test(name)?'助手 '+name.slice(-8):name||'本机';
+ return /-link-[0-9a-f]{20}$/.test(name)?'助手 '+name.slice(-6):/-mcp-agent-[0-9a-f]{8}$/.test(name)?'助手 '+name.slice(-8):name||'本机';
 }
 function dateOf(m){
  const at=new Date(m.card.at);
@@ -209,7 +224,7 @@ $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;
  try{await api('remember',{text});$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
- catch(err){$('notice').textContent='保存结果未确认，请先刷新查看。追踪号 '+err.message;}
+ catch(err){$('notice').textContent=err.refusal||'保存结果未确认，请先刷新查看。追踪号 '+err.message;}
  finally{$('save').disabled=false;$('note').disabled=false;}
 };
 $('search').onsubmit=e=>{e.preventDefault();load()};

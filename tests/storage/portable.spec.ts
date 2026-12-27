@@ -1,3 +1,4 @@
+import { archive, validateSource } from '../../src/host/source-package.ts';
 import { exportFloor } from '../../src/storage/portable.ts';
 import { expect, it, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -49,7 +50,7 @@ const board = (db: SqliteStorageProvider) =>
   new TaskBoard(db.raw, 'o', 'p', () => ({ auth: a, grants: ['read', 'create'], instance: 'i' }));
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'pm-'));
-  const zip = Buffer.from('PK\x03\x04test');
+  const zip = archive([{name:'app.ts', bytes:Buffer.from('test')}]);
   send = {
     dbPath: join(dir, 'a.db'),
     blobRoot: join(dir, 'blobs'),
@@ -278,7 +279,7 @@ async function forkProject(second = false) {
     }
     const file = destination + '.pm';
     const sourceZip = join(destination, 'source.zip');
-    if (changeSource) writeFileSync(sourceZip, Buffer.from('PK\x03\x04' + device));
+    if (changeSource) writeFileSync(sourceZip, archive([{name:'app.ts', bytes:Buffer.from(device)}]));
     const out = await handoff({
       ...send,
       ...options,
@@ -444,3 +445,42 @@ it('preserves both independent offline forget decisions', async () => {
     target.close();
   }
 }, 60000);
+
+it('rejects a visible copy of withdrawn content, even under a different record ID', async () => {
+  const old = await put('withdrawn project note');
+  const copy = await put('withdrawn project note');
+  expect(copy.nodeId).not.toEqual(old.nodeId);
+  sp.raw.prepare('INSERT INTO invalidated VALUES(?)').run(old.revisionId);
+  await expect(handoff(send)).rejects.toThrow('STALE_DELETION_STATE');
+  expect(existsSync(send.output)).toBe(false);
+});
+it('rejects live duplicates of hidden content and malformed deletion history', async () => {
+  const old = await put('hidden original');
+  await put('hidden original');
+  expect((await sp.forget(old.nodeId,a,{expectedRevision:old.revisionId})).ok).toBe(true);
+  await expect(handoff(send)).rejects.toThrow('STALE_DELETION_STATE');
+  sp.raw.exec('DELETE FROM forgotten_nodes');
+  await expect(handoff(send)).rejects.toThrow('PROJECT_ISOLATION_REQUIRED');
+});
+it('requires a matching content block for each purge record', async () => {
+  sp.raw.prepare("INSERT INTO purge_ledger(node_id,content_hash,operator,reason_category) VALUES('missing',?,'a','user')").run(sha256('deleted'));
+  await expect(handoff(send)).rejects.toThrow('PROJECT_ISOLATION_REQUIRED');
+});
+it('checks the source directory, entry names and CRC as well as its digest', () => {
+  const entry={name:'src/main.ts',bytes:Buffer.from('hello')};
+  expect(()=>validateSource(archive([entry]))).not.toThrow();
+  for(const name of ['../file.ts','/file.ts','D:/file.ts','src/MAIN.ts']){
+    expect(()=>validateSource(archive([entry,{...entry,name}]))).toThrow('INVALID_SOURCE_ZIP');
+  }
+  const altered=archive([entry]);
+  altered[altered.length-22-entry.name.length-5]=0xa0;
+  expect(()=>validateSource(altered)).toThrow('INVALID_SOURCE_ZIP');
+  expect(()=>validateSource(altered.subarray(0,30))).toThrow('INVALID_SOURCE_ZIP');
+});
+
+it('refuses a branch addition with the same bytes as a concurrent withdrawal',async()=>{
+  const {branch,merge}=await forkProject();
+  const left=await branch('obsolete','add'),right=await branch('removed','hide');
+  expect(()=>mergeBranches({...merge,left,right})).toThrow('STALE_DELETION_STATE');
+  expect(existsSync(merge.output)).toBe(false);
+});

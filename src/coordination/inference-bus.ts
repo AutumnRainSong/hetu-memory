@@ -1,6 +1,6 @@
 // A project controller owns the worker. Other local processes use its short-lived,
 // authenticated loopback socket. No prompts or inference results are written to disk.
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { join, dirname } from 'node:path';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,8 @@ import { createInterface } from 'node:readline';
 
 const signal = (file: string) => join((file === process.env.HETU_DB && process.env.HETU_CONTROL) || dirname(file), '.hetu-inference.json');
 const nonce = () => randomBytes(24).toString('hex');
+const matches = (input:string, expected:string) =>
+  /^[0-9a-f]{64}$/.test(input) && timingSafeEqual(Buffer.from(input),Buffer.from(expected));
 const mac = (key: string, s: string) => createHmac('sha256', key).update(s).digest('hex');
 function lines(s: Socket) {
   let size = 0;
@@ -50,7 +52,7 @@ export function shareModel(file: string, predict: (text: string) => Promise<unkn
       challenge = nonce();
     s.write(challenge + '\n');
     reader.once('line', (auth) => {
-      if (auth !== mac(key, 'client' + challenge)) return s.destroy();
+      if (!matches(auth,mac(key, 'client' + challenge))) return s.destroy();
       s.write(mac(key, 'server' + challenge) + '\n');
       reader.once('line', async (line) => {
         try {
@@ -114,7 +116,7 @@ export function requestPrediction<T>(file: string, text: string): Promise<T | nu
       if (!/^[a-f0-9]{48}$/.test(challenge)) return s.destroy();
       s.write(mac(peer.key, 'client' + challenge) + '\n');
       reader.once('line', (auth) => {
-        if (auth !== mac(peer.key, 'server' + challenge)) return s.destroy();
+        if (!matches(auth,mac(peer.key, 'server' + challenge))) return s.destroy();
         s.write(JSON.stringify(text) + '\n');
         reader.once('line', (line) => {
           try {
