@@ -20,6 +20,8 @@ function category(e: unknown) {
       'STALE_TASK_REVISION',
       'CONTEXT_CHANGED_RETRY',
       'STALE_WORK',
+      'STALE_NOTE',
+      'SOURCE_UNAVAILABLE',
       'NO_CHECKPOINT',
       'UNSAFE_CONTEXT',
       'INVALID_TOKEN_CAP',

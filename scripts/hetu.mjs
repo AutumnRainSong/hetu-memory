@@ -1,21 +1,28 @@
 import './require-runtime.mjs';
-import {dataRoot} from '../src/host/layout.ts';
-import { offer, latest, remember } from '../src/host/workspaces.ts';
-import { fork } from 'node:child_process';
-import { connect } from './connect.mjs';
-import { lifecycle, log, reason } from '../src/host/log.ts';
-lifecycle('launcher');
+import { fork, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, lstatSync, mkdirSync, renameSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, parse, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import {
-  defaultProjectSettings,
-  writeJson,
-  hasLocalProject,
-  openLocalProject,
-} from '../src/host/local-project.ts';
+
+// Keep legacy --offer-workspace commands working without loading TS in the bare Node process.
+const quiet = '--disable-warning=ExperimentalWarning';
+const transform = '--experimental-transform-types';
+if (process.argv[2] === '--offer-workspace' &&
+    (!process.execArgv.includes(quiet) || !process.execArgv.includes(transform))) {
+  const run = spawnSync(process.execPath, [quiet, transform, process.argv[1], '--offer-workspace'],
+    { stdio: 'inherit', windowsHide: true });
+  if (run.error) throw run.error;
+  process.exit(run.status ?? 1);
+}
+const { lifecycle, log, reason } = await import('../src/host/log.ts');
+lifecycle('launcher');
+const { dataRoot } = await import('../src/host/layout.ts');
+const { offer, latest, remember } = await import('../src/host/workspaces.ts');
+const { connect } = await import('./connect.mjs');
+const { defaultProjectSettings, writeJson, hasLocalProject, openLocalProject } =
+  await import('../src/host/local-project.ts');
 
 const defaultDirectory = join(homedir(), '.hetu', 'projects', 'my-project');
 
@@ -245,13 +252,19 @@ async function chooseProject() {
 
 async function desktop() {
   const children = new Map();
+  // Keep retiring workers until they actually exit, including the old half of a reload.
+  const workers = new Set();
+  let stopping = false;
   const stop = () => {
-    for (const { child } of children.values()) if (child.connected) child.disconnect();
+    if (stopping) return;
+    stopping = true;
+    for (const child of workers) if (child.connected) child.disconnect();
   };
   process.stdin.resume();
   process.stdin.once('end', stop);
   process.stdin.on('data', stop);
   function activate(root) {
+    if (stopping) throw Error('DESKTOP_CLOSING');
     if (children.has(root)) return children.get(root).ready;
     const env = (root===defaultDirectory ? openDefault() : openLocalProject(root)).dashboardEnv;
     const child = fork(new URL('../src/host/dashboard.ts', import.meta.url), [], {
@@ -267,6 +280,7 @@ async function desktop() {
         HETU_PRIVATE_INSTALLATION: undefined,
       },
     });
+    workers.add(child);
     const ready = new Promise((resolve, reject) => {
       let closed = false;
       function cleanup() {
@@ -279,9 +293,10 @@ async function desktop() {
       }
       const timer = setTimeout(cleanup, 25000);
       child.once('error', cleanup);
-      child.once('exit', () => {
+      child.once('close', () => {
+        workers.delete(child);
         cleanup();
-        if (!children.size) process.exit(0);
+        if (!workers.size) process.exit(0);
       });
       child.on('message', async (m) => {
         if (typeof m === 'string') {
@@ -294,7 +309,13 @@ async function desktop() {
           try {
             const reload = m.reload === true && m.root === root && children.get(root)?.child === child;
             if (reload) children.delete(root);
-            url = await activate(m.root);
+            try {
+              url = await activate(m.root);
+            } catch (err) {
+              if (reload && !children.has(root) && child.connected)
+                children.set(root, { child, ready });
+              throw err;
+            }
             if (reload) setTimeout(() => { if (child.connected) child.disconnect(); }, 1500).unref();
             remember(m.root);
             console.log(url);

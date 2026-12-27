@@ -346,7 +346,16 @@ function openPacket(bytes: Buffer, key: Buffer, header: Buffer): unknown {
   const c = createDecipheriv('aes-256-gcm', key, bytes.subarray(8, 20));
   c.setAAD(header);
   c.setAuthTag(bytes.subarray(20, 36));
-  return JSON.parse(Buffer.concat([c.update(bytes.subarray(36)), c.final()]).toString('utf8'));
+  const data = c.update(bytes.subarray(36));
+  let tail: Buffer;
+  try {
+    tail = c.final();
+  } catch {
+    // A mismatched key and a damaged packet require the same recovery steps.
+    // Don't translate unrelated filesystem, migration or validation failures.
+    throw Error('PACKAGE_MISMATCH');
+  }
+  return JSON.parse(Buffer.concat([data, tail]).toString('utf8'));
 }
 function decrypt(file: string, key: Buffer, expected: string, base?: Base): Manifest {
   const m = expand(openPacket(readPacket(file, expected), key, magic) as Wire, key, base);

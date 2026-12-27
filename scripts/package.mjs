@@ -5,6 +5,9 @@ import { execFileSync } from 'node:child_process';
 const bge = 'models/bge';
 const win = process.platform === 'win32';
 const out = 'HeTu';
+const build = readFileSync('src/host/continuity.ts', 'utf8').match(/export const build = '(\d{8}\.\d+)'/)?.[1];
+if (!build || !readFileSync('docs/HeTu-Guide.pdf').includes(Buffer.from('(HeTu-Windows-Guide ' + build + ')')))
+  throw Error('操作说明书与候选构建号不一致，请更新手册正文和 PDF 主题。');
 mkdirSync(out);
 copyFileSync('docs/HeTu-Guide.pdf', join(out, 'HeTu-Guide.pdf'));
 mkdirSync(join(out, 'runtime'));
@@ -92,7 +95,7 @@ for (const entry of [
 ]) {
   cpSync(entry, join(out, entry), { recursive: true });
 }
-for (const entry of ['README.md', 'docs/SETUP.md']) {
+for (const entry of ['README.md', 'docs/SETUP.md', 'docs/ENDPOINT.md']) {
   const path = join(out, entry);
   const from = entry === 'README.md' ? 'docs/HeTu-Guide.pdf' : '(HeTu-Guide.pdf)';
   const to = entry === 'README.md' ? 'HeTu-Guide.pdf' : '(../HeTu-Guide.pdf)';
@@ -109,7 +112,7 @@ execFileSync(exe, ['--experimental-transform-types', join(out, 'scripts', 'hetu.
 
 if(win) {
   writeFileSync(join(out,'HeTu-Check.cmd'),[
-    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --experimental-transform-types "%~dp0scripts\\device-check.mjs"',
+    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --disable-warning=ExperimentalWarning --experimental-transform-types "%~dp0scripts\\device-check.mjs"',
     'if errorlevel 1 echo Check failed. Please keep this window open.','pause',''
   ].join('\r\n'));
   execFileSync(exe,['--experimental-transform-types',join(out,'scripts','device-check.mjs'),'--ci'],{stdio:'inherit'});

@@ -229,7 +229,16 @@ function authorized(value:string|undefined){
 let endpoint = '';
 // Cap concurrent expensive snapshots while leaving credential checks and writes independent.
 let snapshots=0;
+// HTTP idle cleanup does not cover TCP preconnects without a parsed request.
+const preconnects = new Set<import('node:net').Socket>();
+let stopping = false;
 const server = createServer(async (req, res) => {
+  preconnects.delete(req.socket);
+  if (stopping) {
+    res.writeHead(503, { Connection: 'close' });
+    res.end();
+    return;
+  }
   const trace = randomUUID(),
     start = Date.now();
   const event =
@@ -418,6 +427,11 @@ const server = createServer(async (req, res) => {
     deny(403);
   }
 });
+server.on('connection', socket => {
+  if (stopping) return socket.destroy();
+  preconnects.add(socket);
+  socket.once('close', () => preconnects.delete(socket));
+});
 server.requestTimeout = 15000;
 server.headersTimeout = 10000;
 server.maxConnections = 32;
@@ -465,7 +479,10 @@ server.listen(0, '127.0.0.1', () => {
   }
   expire();
   if (background) {
-    if (process.env.HETU_DESKTOP === '1') process.once('disconnect', shutdown);
+    if (process.env.HETU_DESKTOP === '1') {
+      if (!process.connected) return shutdown();
+      process.once('disconnect', shutdown);
+    }
     process.send!('http://' + endpoint + '/#' + token);
     return;
   }
@@ -473,9 +490,11 @@ server.listen(0, '127.0.0.1', () => {
   console.log('http://' + endpoint + '/#' + token);
 });
 function shutdown() {
+  if (stopping) return;
+  stopping = true;
   clearInterval(scan);
   closeModel?.();
-  if (server.listening)
+  if (server.listening) {
     server.close(() => {
       // Revoke this native window's grant only, leaving independent MCP
       // connections and concurrently opened windows alone.
@@ -488,5 +507,9 @@ function shutdown() {
       log('dashboard.stop');
       sp.close();
     });
+    // Drain active requests, including any save or transfer already underway.
+    server.closeIdleConnections();
+    for (const socket of preconnects) socket.destroy();
+  }
 }
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, shutdown);

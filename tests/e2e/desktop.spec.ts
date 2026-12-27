@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { mkdirSync, mkdtempSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,13 @@ it('accepts a worktree request, isolates same-name projects, reuses the active s
       if (res.status !== status) throw Error(action + ' ' + (await res.text()));
       return res.json() as Promise<any>;
     };
-    execFileSync(process.execPath, [...args, '--offer-workspace'], { cwd: first, env });
+    const { spawnSync } = await import('node:child_process');
+    for (const flags of [args, args.slice(1)]) {
+      const offer = spawnSync(process.execPath, [...flags, '--offer-workspace'], { cwd: first, env, encoding: 'utf8' });
+      expect(offer.status).toBe(0);
+      expect(offer.stdout).toContain('已发送工作目录');
+      expect(offer.stderr).not.toContain('ExperimentalWarning');
+    }
     const initial = await post(url, 'status');
     expect(initial.desktop.offers).toHaveLength(1);
     const request = initial.desktop.offers[0].id;
@@ -86,8 +93,28 @@ it('accepts a worktree request, isolates same-name projects, reuses the active s
     expect(migrated.root).toBe(initial.root);
     expect(migrated.privateLocation).toBe(initial.privateLocation);
     expect((await post(moved.url,'workspace',{folder:first})).url).toBe(a);
-    s.app.stdin.end();
-    await s.closed;
+    // A browser may establish a TCP connection without sending HTTP headers.
+    const origins = [a,b,moved.url].map(address => new URL(address));
+    const idle = origins.map(u => createConnection(Number(u.port), '127.0.0.1'));
+    const errors: string[] = [];
+    const disconnected = idle.map(socket => new Promise<void>(done => {
+      socket.on('error', (error: NodeJS.ErrnoException) => errors.push(error.code ?? 'unknown'));
+      socket.once('close', () => done());
+    }));
+    try {
+      await Promise.all(idle.map(socket => once(socket, 'connect')));
+      idle[1].write('GET / HTTP/1.1\r\n');
+      const startStop = performance.now();
+      s.app.stdin.end();
+      expect(await s.closed).toEqual([0, null]);
+      await Promise.all(disconnected);
+      // An unconsumed partial header can produce a reset instead of EOF on close.
+      expect(errors.filter(code => code !== 'ECONNRESET')).toEqual([]);
+      expect(performance.now()-startStop).toBeLessThan(3000);
+      for (const u of origins) await expect(fetch(u.origin, { signal: AbortSignal.timeout(1500) })).rejects.toThrow();
+    } finally {
+      idle.forEach(socket => socket.destroy());
+    }
     s = start();
     expect((await post((await s.output.next()).value, 'status')).project).toBe(current.project);
   } finally {

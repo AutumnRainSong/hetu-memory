@@ -310,6 +310,10 @@ try {
   await page.locator('#recent').filter({ hasText: '项目记忆库' }).waitFor();
   await shot('projects', '#exchange');
   await click('[data-part="exportCard"]');
+  await page.selectOption('#kind', 'handoff');
+  await click('#handoffBackup');
+  await page.locator('#personalSave').waitFor();
+  await click('[data-part="exportCard"]');
   await page.fill('#sourceDir', code);
   await page.selectOption('#kind', 'copy');
   await click('#review');
@@ -342,6 +346,13 @@ try {
   await page.locator('#importCard summary').click();
   await page.fill('#destination', join(work, 'shop-copy'));
   await shot('import', '#importCard');
+  const wrongKey = join(work, 'wrong.key');
+  writeFileSync(wrongKey, Buffer.alloc(32, 0xaa));
+  await page.fill('#keyPath', wrongKey);
+  await click('#receive');
+  await page.locator('#feedback').filter({hasText:'项目包与密钥不匹配'}).waitFor();
+  assert.ok(!existsSync(join(work, 'shop-copy')));
+  await page.fill('#keyPath', keyPath);
   await click('#receive');
   await page.locator('#feedback').filter({ hasText: '已导入' }).waitFor();
   await page.locator('#received button').waitFor();
