@@ -477,3 +477,10 @@ it('checks the source directory, entry names and CRC as well as its digest', () 
   expect(()=>validateSource(altered)).toThrow('INVALID_SOURCE_ZIP');
   expect(()=>validateSource(altered.subarray(0,30))).toThrow('INVALID_SOURCE_ZIP');
 });
+
+it('refuses a branch addition with the same bytes as a concurrent withdrawal',async()=>{
+  const {branch,merge}=await forkProject();
+  const left=await branch('obsolete','add'),right=await branch('removed','hide');
+  expect(()=>mergeBranches({...merge,left,right})).toThrow('STALE_DELETION_STATE');
+  expect(existsSync(merge.output)).toBe(false);
+});

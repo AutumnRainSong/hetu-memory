@@ -241,7 +241,10 @@ try {
   assert.equal(await page.locator('#configResult').textContent(), '');
   await click('#project');
   await page.fill('#filterProjects', 'shop-src');
-  await page.locator('#matches button').first().click();
+  const currentChoice=page.locator('#matches button').first();
+  assert.equal(await currentChoice.getAttribute('aria-current'),'true');
+  await currentChoice.click();
+  await page.locator('#chooser').waitFor({state:'hidden'});
   await click('#memory');
   await click('#compose');
   await page.fill('#note', '未保存的草稿');

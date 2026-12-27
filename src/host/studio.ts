@@ -302,7 +302,7 @@ function listProjects(){
  for(const p of choices){
  if(!(p.title+' '+p.folder+' '+p.root).toLowerCase().includes(q))continue;
  const b=add(el,'button','');add(b,'b',p.title+(c.root===p.root?'　· 当前':''));add(b,'small',p.folder||p.root);
- b.disabled=c.root===p.root;
+ if(c.root===p.root){b.setAttribute('aria-current','true');b.title='返回当前项目'}
  b.onclick=()=>{$('chooser').close();if(c.root!==p.root)run('open',{destination:p.root},go)};
  }
  if(!el.childElementCount)add(el,'p','没有匹配的项目。可以打开其他文件夹。','empty');
