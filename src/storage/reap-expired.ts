@@ -1,4 +1,4 @@
-import { abortReservation, RESERVE_LEASE_SECONDS } from './reservation.ts';
+import { GRACE, abortReservation, RESERVE_LEASE_SECONDS } from './reservation.ts';
 import type { Db } from './blob-lifecycle.ts';
 
 // Run on an administrator connection before the ordinary cleanup worker.
@@ -7,6 +7,8 @@ import type { Db } from './blob-lifecycle.ts';
 export function reapExpired(db: Db) {
   db.exec('BEGIN IMMEDIATE');
   try {
+    db.prepare("UPDATE blob_objects SET quarantine_reason='INVALID_RESERVATION_TIME' WHERE state='WRITING' " +
+      "AND quarantine_reason IS NULL AND (reserve_at IS NULL OR reserve_at<=0 OR reserve_at>unixepoch()+?)").run(GRACE);
     const rows = db
       .prepare(
         `SELECT kind,owner_key,blob_ref,gen,reserve_token FROM blob_objects b

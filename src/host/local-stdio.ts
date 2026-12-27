@@ -28,7 +28,10 @@ try {
   if (process.argv[5] === '--event' && alias) {
     const { bridge } = await import('./bridge.ts');
     console.log(JSON.stringify(await bridge()));
-  } else await import('./stdio.ts');
+  } else {
+    process.env.HETU_LOCAL_RENEW = '1';
+    await import('./stdio.ts');
+  }
 } catch (e) {
   log('mcp.open', 'error', { code: reason(e) });
   console.error('HETU_OPEN_FAILED');

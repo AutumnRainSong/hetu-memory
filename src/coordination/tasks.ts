@@ -498,7 +498,7 @@ export class TaskBoard {
       return this.log(id, a, 'CREATED');
     });
   }
-  assign(id: string, revision: number, agent: string) {
+  assign(id: string, revision: number, agent: string, returnForReview = false) {
     return this.tx('assign', (a) => {
       const t = this.load(id, revision);
       if (
@@ -509,8 +509,11 @@ export class TaskBoard {
           .get(id)
       )
         throw Error('REPLAN_REQUIRED');
-      if (!this.member(agent) || !['READY', 'RUNNING'].includes(t.state))
+      if (!this.member(agent) ||
+          (returnForReview ? !a.grants.includes('accept') || t.state !== 'WAITING' || !this.isLocal(id) : !['READY', 'RUNNING'].includes(t.state)))
         throw Error('INVALID_ASSIGNMENT');
+      if (returnForReview)
+        this.db.prepare("UPDATE memory_basis SET accepted='',fetched=NULL,ticket=NULL,execution=NULL WHERE task=?").run(id);
       this.visible(t.goal, a);
       if (t.checkpoint) this.visible(t.checkpoint, a);
       this.db
@@ -526,7 +529,7 @@ export class TaskBoard {
           "UPDATE tasks SET assigned=?,state='READY',fence=fence+1,revision=revision+1 WHERE id=?",
         )
         .run(agent, id);
-      const next = this.log(id, a, t.assigned ? 'REASSIGNED' : 'ASSIGNED');
+      const next = this.log(id, a, returnForReview ? 'RETURNED_FOR_REVIEW' : t.assigned ? 'REASSIGNED' : 'ASSIGNED');
       this.db
         .prepare("INSERT INTO host_commands VALUES(?,?,?,?,'PENDING')")
         .run(randomUUID(), id, next.revision, agent);

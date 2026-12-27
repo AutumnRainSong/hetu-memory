@@ -55,7 +55,7 @@ export function mainPath(owner: string, project: string | null, hash: string) {
     ? base
     : base.replace('/blobs/', '/projects/' + sha256(project).slice(7) + '/blobs/');
 }
-export function materialize(input: PersistMemoryCommand, agent: string) {
+export function materialize(input: PersistMemoryCommand, agent: string, nodeId?: MemoryNode["node_id"]) {
   const cmd = structuredClone(input);
   const text = new TextDecoder('utf-8', { fatal: true })
     .decode(Buffer.from(cmd.content))
@@ -79,7 +79,7 @@ export function materialize(input: PersistMemoryCommand, agent: string) {
     scope,
     sensitivity: cmd.sensitivity,
     modality: 'text',
-    node_id: asNodeId('mem_' + randomUUID()),
+    node_id: nodeId ?? asNodeId('mem_' + randomUUID()),
     revision_id: asRevisionId('rev_' + randomUUID()),
     revision_sequence: 1,
     content_hash: hash,

@@ -1,7 +1,7 @@
 import { validFields } from './memory-fields.ts';
 import { repair } from './repair.ts';
 import { outstanding } from '../coordination/basis.ts';
-import { observe } from './observe.ts';
+import { approvedFolder, observe } from './observe.ts';
 import { inferLinks } from './collaboration.ts';
 import { startInference } from '../coordination/semantic.ts';
 import { controller } from '../coordination/inference-bus.ts';
@@ -109,7 +109,9 @@ async function preview(
   if(!safeContext(text))return {text:'内容需核对，已停止展示与自动召回。',at:n.ingested_at,agent:n.provenance.agent_id,state:n.content_state,damaged:true};
   recommendations?.set(id, await localDecision(text));
   return {
-    text: text.slice(0, limit),
+    text: text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, ''),
+    truncated: text.length > limit,
+    totalChars: text.length,
     state: n.content_state,
     at: n.ingested_at,
     agent: n.provenance.agent_id,
@@ -228,12 +230,14 @@ function authorized(value:string|undefined){
 }
 let endpoint = '';
 // Cap concurrent expensive snapshots while leaving credential checks and writes independent.
-let snapshots=0;
+let snapshots=0, requests=0;
 // HTTP idle cleanup does not cover TCP preconnects without a parsed request.
 const preconnects = new Set<import('node:net').Socket>();
 let stopping = false;
 const server = createServer(async (req, res) => {
   preconnects.delete(req.socket);
+  requests++;
+  res.once('close', () => { requests--; });
   if (stopping) {
     res.writeHead(503, { Connection: 'close' });
     res.end();
@@ -348,12 +352,12 @@ const server = createServer(async (req, res) => {
     ) {
       const t = board.snapshot(input.id);
       if (t.revision !== input.revision) throw Error('STALE_TASK_REVISION');
-      if (input.action === 'assign' || input.action === 'accept') {
+      if (['assign','returnForReview','accept'].includes(input.action)) {
         for (const id of [t.goal, t.checkpoint])
           if (id && (await preview(id, 1)).damaged) throw Error('CONTENT_UNAVAILABLE');
       }
-      if (input.action === 'assign' && connected().includes(input.agent)) {
-        localBoard.assign(input.id, t.revision, input.agent);
+      if (['assign','returnForReview'].includes(input.action) && connected().includes(input.agent)) {
+        localBoard.assign(input.id, t.revision, input.agent, input.action === 'returnForReview');
       } else if (input.action === 'accept' || input.action === 'cancel') {
         localBoard.finish(input.id, t.revision, input.action);
       } else return deny(400);
@@ -361,7 +365,7 @@ const server = createServer(async (req, res) => {
       log('task.' + input.action, 'ok', {
         trace,
         ref,
-        actor: input.action === 'assign' ? input.agent : undefined,
+        actor: ['assign','returnForReview'].includes(input.action) ? input.agent : undefined,
       });
       res.end('{}');
       return;
@@ -387,7 +391,7 @@ const server = createServer(async (req, res) => {
       }
       const cmd = sessionCommand(owner, project, input.text.trim());
       cmd.sensitivity = 'normal';
-      const result = await sp.persistMemory(cmd, principal);
+      const result = await sp.remember(cmd, principal, input.requestId);
       ref = result.revisionId;
       res.end(JSON.stringify({ id: ref }));
     } else if (
@@ -424,6 +428,12 @@ const server = createServer(async (req, res) => {
     } else deny(400);
   } catch (e) {
     code = reason(e);
+    if (e instanceof Error && ['STALE_DEPENDENCY','STALE_TASK_REVISION','QUARANTINE','IN_PROGRESS','REQUEST_CONFLICT'].includes(e.message)) {
+      code = e.message;
+      res.writeHead(409, {'Content-Type':'application/json; charset=utf-8'});
+      res.end(JSON.stringify({error:code}));
+      return;
+    }
     deny(403);
   }
 });
@@ -471,17 +481,26 @@ server.listen(0, '127.0.0.1', () => {
   if (!addr || typeof addr === 'string') throw Error('BIND_FAILED');
   endpoint = '127.0.0.1:' + addr.port;
   log('dashboard.ready');
-  const expires = principal().exp * 1000;
   function expire() {
-    const left = expires - Date.now();
-    if (left <= 0) shutdown();
-    else setTimeout(expire, Math.min(left, 2147483647)).unref();
+    if (stopping) return;
+    try {
+      const left = (principal().exp - host.renewalLead) * 1000 - Date.now();
+      setTimeout(expire, Math.max(1, Math.min(left, 2147483647))).unref();
+    } catch { shutdown(); }
   }
   expire();
   if (background) {
     if (process.env.HETU_DESKTOP === '1') {
       if (!process.connected) return shutdown();
       process.once('disconnect', shutdown);
+      process.on('message', (msg: {checkIdle?: number}) => {
+        if (!Number.isSafeInteger(msg?.checkIdle) || stopping || requests || writingPanel || inferring) return;
+        try {
+          if (!approvedFolder(sp.raw, owner, project, root) &&
+              !sp.raw.prepare("SELECT 1 FROM blob_objects WHERE state='WRITING' LIMIT 1").get() &&
+              process.connected) process.send!({idle:msg.checkIdle}, () => {});
+        } catch { /* Keep the worker if its status cannot be verified. */ }
+      });
     }
     process.send!('http://' + endpoint + '/#' + token);
     return;
@@ -500,7 +519,7 @@ function shutdown() {
       // connections and concurrently opened windows alone.
       if (process.env.HETU_NATIVE_UI==='1') {
         try {
-          sp.raw.prepare('INSERT OR IGNORE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),?)').run(sessionGrant.jti,sessionGrant.exp);
+          sp.raw.prepare('INSERT OR IGNORE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),?)').run(sessionGrant.jti,host.currentExpiry());
         } catch (err) { log('dashboard.revoke','error',{code:reason(err)}); }
       }
       expectedHeader.fill(0);

@@ -222,6 +222,40 @@ import { legacyReview } from '../../src/host/legacy-review.ts';
 import { sessionCommand } from '../../src/storage/persist.ts';
 import { readdirSync } from 'node:fs';
 
+it.each(['hetu-dashboard','hetu-stdio'] as const)('renews only a live local %s session without changing privileges', (audience) => {
+  const { base, root } = setup();
+  try {
+    const project = openLocalProject(root);
+    const env = audience === 'hetu-dashboard' ? project.dashboardEnv : project.agentEnv;
+    for (const [name,value] of Object.entries(env)) vi.stubEnv(name,value);
+    vi.stubEnv('HETU_LOCAL_MCP','1');
+    vi.stubEnv('HETU_LOCAL_RENEW',undefined);
+    const external = openHost(audience);
+    vi.stubEnv('HETU_LOCAL_RENEW','1');
+    const local = openHost(audience);
+    const now = vi.spyOn(Date,'now');
+    try {
+      const grant = local.principal();
+      now.mockReturnValue((grant.exp+1)*1000);
+      expect(() => external.principal()).toThrow('denied');
+      expect(() => openHost(audience)).toThrow('invalid binding');
+      const current = local.principal();
+      expect(current.exp).toBeGreaterThan(grant.exp);
+      expect(current).toEqual({...grant,exp:current.exp});
+      now.mockReturnValue(current.exp*1000);
+      writeJson(join(root,'project.json'),{...defaultProjectSettings,canWrite:false});
+      expect(() => local.principal()).toThrow('denied');
+      writeJson(join(root,'project.json'),defaultProjectSettings);
+      local.sp.raw.prepare('INSERT INTO token_revocation VALUES(?,1,?)').run(current.jti,current.exp+3600);
+      expect(() => local.principal()).toThrow('denied');
+      expect(local.currentExpiry()).toBe(current.exp);
+    } finally { now.mockRestore(); local.sp.close(); external.sp.close(); }
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(base,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
 it('publishes only checked shared records of a mixed legacy library after separate consent', async () => {
   const { base, root, dbPath, dest } = setup();
   try {

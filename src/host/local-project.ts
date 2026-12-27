@@ -101,6 +101,35 @@ function emptyBootstrap(db: DatabaseSync, root: string, settings: LocalProjectSe
   return tables.every(({name})=> !db.prepare('SELECT 1 FROM "' + String(name).replaceAll('"','""') + '" LIMIT 1').get());
 }
 
+// Only a process started by the local launcher may continue its existing session.
+// Re-read identity and policy without enrolling an Agent or rewriting any configuration.
+export function localSessionKey(audience: string, auth: AuthContext, tasks: string[], jti: string) {
+  const root = process.env.HETU_CONTROL;
+  if (!root) throw Error('denied');
+  const settingsFile = join(root, 'project.json');
+  const privateFile = join(root, 'project-signing-key.pem');
+  const publicFile = join(root, 'public.pem');
+  const data = dataRoot(root);
+  for (const file of [settingsFile, privateFile, publicFile, join(data,'memory.sqlite')]) regular(file);
+  const settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as LocalProjectSettings;
+  validateSettings(settings);
+  const alias = process.env.HETU_LINK_ALIAS;
+  const dashboard = audience === 'hetu-dashboard';
+  const agent = dashboard ? dashboardIdentity : settings.agent + (alias ? '-mcp-' + alias : '');
+  if (process.env.HETU_DB !== join(data, 'memory.sqlite') ||
+      process.env.HETU_BLOBS !== join(data, 'blobs') || process.env.HETU_PUBLIC_KEY !== publicFile ||
+      settings.workspace !== auth.ownerId || settings.project !== process.env.HETU_PROJECT ||
+      settings.agent !== process.env.HETU_AGENT_BASE || auth.agentId !== agent ||
+      (!dashboard && alias && (!process.env.HETU_LINK_ID || linkToken(process.env.HETU_LINK_ID) !== jti)) ||
+      (!settings.canWrite && auth.capabilities.length) ||
+      (!settings.canCreate && (tasks.includes('create') || tasks.includes('local') || auth.capabilities.includes('memory:purge'))) ||
+      (!dashboard && settings.autoSave === false && tasks.includes('local'))) throw Error('denied');
+  const key = createPrivateKey(readFileSync(privateFile));
+  if (createPublicKey(key).export({ format:'pem', type:'spki' }) !== readFileSync(publicFile,'utf8'))
+    throw Error('denied');
+  return key;
+}
+
 export function openLocalProject(
   directory: string,
   initial?: LocalProjectSettings,
@@ -256,6 +285,7 @@ export function openLocalProject(
     const payload = Buffer.from(
       JSON.stringify({
         aud,
+        localSession: true,
         exp: Math.floor(Date.now() / 1000) + 86400,
         jti: aud==='hetu-stdio' && client && linkId ? linkToken(linkId) : randomUUID(),
         authContext,

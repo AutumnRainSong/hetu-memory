@@ -121,36 +121,33 @@ function logs(root: string) {
   try {
     const dir = join(root, 'logs');
     if (!lstatSync(dir).isDirectory()) return [];
-    const file = readdirSync(dir)
-      .filter((n) => /^hetu-\d{4}-\d\d-\d\d\.jsonl$/.test(n))
-      .sort()
-      .pop();
-    if (!file) return [];
-    const path = join(dir, file),
-      st = lstatSync(path);
-    if (!st.isFile() || st.nlink !== 1 || st.size > 6 * 1024 * 1024) return [];
-    return readFileSync(path, 'utf8')
-      .trim()
-      .split('\n')
-      .slice(-150)
-      .reverse()
-      .flatMap((row) => {
-        try {
-          const { time, event, status, trace, code, ms } = JSON.parse(row);
-          if (
-            !/^[a-zA-Z0-9._-]+$/.test(event) ||
-            (['dashboard.snapshot', 'dashboard.panel'].includes(event) && status === 'ok')
-          )
-            return [];
-          return [{ time, event, status, code, ms, trace }];
-        } catch {
-          return [];
+    const files = readdirSync(dir).filter(n => /^hetu-\d{4}-\d\d-\d\d(?:\.[a-f0-9-]{36})?\.jsonl$/.test(n))
+      .map(name=>({name,time:lstatSync(join(dir,name),{throwIfNoEntry:false})?.mtimeMs??0}))
+      .sort((a,b)=>b.time-a.time).slice(0,3).map(x=>x.name);
+    const result: {time: unknown; event: string; status: unknown; code: unknown; ms: unknown; trace: unknown}[] = [];
+    for (const file of files) {
+      const path = join(dir,file), st=lstatSync(path);
+      if (!st.isFile() || st.nlink !== 1) continue;
+      const fd=openSync(path,'r');
+      try {
+        const size=Math.min(st.size,2*1024*1024), pos=st.size-size;
+        const buffer=Buffer.alloc(size);
+        const count=readSync(fd,buffer,0,size,pos);
+        const records=buffer.subarray(0,count).toString('utf8').split('\n');
+        if(pos)records.shift();
+        for(const row of records.reverse()){
+          try {
+            const {time,event,status,trace,code,ms}=JSON.parse(row);
+            if(typeof event!=='string'||! /^[a-zA-Z0-9._-]+$/.test(event) ||
+               (['dashboard.snapshot','dashboard.panel'].includes(event)&&status==='ok'))continue;
+            result.push({time,event,status,code,ms,trace});
+            if(result.length===100)return result;
+          } catch { /* Ignore incomplete or malformed record. */ }
         }
-      })
-      .slice(0, 100);
-  } catch {
-    return [];
-  }
+      } finally {closeSync(fd);}
+    }
+    return result;
+  } catch {return [];}
 }
 async function launch(env: Record<string, string>) {
   const child = fork(new URL('./dashboard.ts', import.meta.url), [], {
@@ -163,7 +160,7 @@ async function launch(env: Record<string, string>) {
       HETU_PRIVATE_INSTALLATION: undefined,
       HETU_PRIVATE_KEY_FILE: undefined,
       HETU_BACKGROUND: '1',
-      HETU_PANEL: '1',
+      HETU_LOCAL_RENEW: '1', HETU_PANEL: '1',
     },
   });
   return new Promise<{ url: string }>((resolve, reject) => {
@@ -262,6 +259,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .all(owner)
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
+        dataVersion: db.prepare('PRAGMA data_version').get()?.data_version,
         desktop: desktopStatus(root),
         cleanup: {pending: Number(db.prepare("SELECT count(*) n FROM blob_cleanup_tasks WHERE status<>'done'").get()?.n),
           dead: deadLetters(db).map(row=>({id:row.job_id,attempts:row.attempt_count}))},

@@ -426,10 +426,12 @@ it('private notes: isolated identities, restart, stale edits, forgotten source, 
       ).ok,
     ).toBe(true);
     await expect(priv.load('last')).rejects.toThrow('SOURCE_UNAVAILABLE');
+    expect(await priv.load('last', true)).toEqual({version:1,note:null,sourceUnavailable:true});
     priv.erase('last', 1);
     expect(await priv.load('last')).toEqual({ version: 2, note: null });
     sp.raw.exec("INSERT INTO token_revocation VALUES('j',1,4102444800)");
     await expect(priv.load('last')).rejects.toThrow('DENIED');
+    await expect(priv.load('last',true)).rejects.toThrow('DENIED');
   } finally {
     priv.close();
     other.close();
