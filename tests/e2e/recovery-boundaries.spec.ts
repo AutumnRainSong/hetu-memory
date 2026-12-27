@@ -111,6 +111,12 @@ it('separates two hook folders and disconnects only one consent', () => {
     expect(bad.stdout).toContain('找不到可读写的工作文件夹');
     expect(bad.stdout).not.toContain('选择助手');
     for (const f of [a, b, a]) expect(cli(['4', root, f, 'claude', '1']).status).toBe(0);
+    // A prior installation generated the same hook without the warning switch.
+    const legacy = join(a, '.claude', 'settings.local.json');
+    const previous = readFileSync(legacy, 'utf8');
+    expect(previous).toContain('--disable-warning=ExperimentalWarning');
+    writeFileSync(legacy, previous.replaceAll(String.raw`\"--disable-warning=ExperimentalWarning\" `, ''));
+    expect(readFileSync(legacy, 'utf8')).not.toContain('--disable-warning');
     const links = bindings(root, s.agent);
     expect(new Set(links.map((l) => l.agent)).size).toBe(2);
     const db = new DatabaseSync(join(root, 'memory.sqlite'));

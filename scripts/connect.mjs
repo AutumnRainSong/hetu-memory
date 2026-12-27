@@ -49,6 +49,7 @@ export function connect(root, folder, client, remove = false, alias = '') {
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const command = [
     process.execPath,
+    '--disable-warning=ExperimentalWarning',
     '--experimental-transform-types',
     program,
     realpathSync(root),
@@ -78,6 +79,9 @@ export function connect(root, folder, client, remove = false, alias = '') {
     )
       return false;
     const expected = command.match(/"[^"\r\n]*"/g);
+    // Legacy hooks omit only the warning switch. Keep all identity fields pinned.
+    if (fields[1] === quote('--disable-warning=ExperimentalWarning')) fields.splice(1, 1);
+    expected.splice(1, 1);
     return (
       fields.length === expected.length &&
       fields.every((v, i) =>

@@ -28,6 +28,7 @@ function clientConfig(root: string, agent: string, alias: string, id: string) {
       [agent]: {
         command: process.execPath,
         args: [
+          '--disable-warning=ExperimentalWarning',
           '--experimental-transform-types',
           fileURLToPath(new URL('./local-stdio.ts', import.meta.url)),
           root,

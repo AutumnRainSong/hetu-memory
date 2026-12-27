@@ -84,6 +84,7 @@ button.plain:hover,summary:hover{text-decoration:underline;text-underline-offset
 #panel article article,#panel #configBox,#panel #offers article,#offers article,#composer{border:1px solid var(--line);background:#faf9f4;border-radius:9px;padding:18px 22px}
 #panel .conflict{border-color:#c58560}
 #panel .desk{display:flex;align-items:center;justify-content:space-between;gap:24px;min-height:192px;padding:4px 0 27px}
+.desk #activePath.welcomePath{text-wrap:balance;overflow-wrap:normal}
 .desk>div{order:-1;min-width:0;max-width:640px}.desk p{overflow-wrap:anywhere;margin:4px 0 17px;color:var(--muted)}
 #contextName{color:var(--red);font-size:13px;letter-spacing:.1em}
 #panel #activeTitle{font:600 clamp(28px,3vw,40px)/1.24 Georgia,"Songti SC","SimSun","Noto Serif CJK SC",serif;letter-spacing:-.02em;margin:7px 0}
@@ -231,7 +232,9 @@ function part(id){
 }
 for(const b of document.querySelectorAll('[data-part]'))b.onclick=()=>part(b.dataset.part);
 $('olderShortcut').onclick=()=>{selectPage('exchange');$('legacy').open=true;$('target').focus()};
-$('restoreShortcut').onclick=()=>{selectPage('exchange');part('backupCard')};
+function openBackup(){selectPage('exchange');part('backupCard')}
+ $('restoreShortcut').onclick=openBackup;
+ $('handoffBackup').onclick=openBackup;
 $('boardShortcut').onclick=()=>$('tasks').click();
 
 async function copy(text){
@@ -382,7 +385,8 @@ function renderStudio(d){
  $('project').textContent=c.title+'  ▾';
  $('contextName').textContent=d.locked?'已移交 · 只读':first?'开始使用':'当前项目';
  $('activeTitle').textContent=first?'从一个文件夹开始':c.title;
- $('activePath').textContent=first?'选择你正在工作的文件夹，河图将在其中创建 .hetu 保存共享记忆和附件。请留意云盘同步范围。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
+ $('activePath').classList.toggle('welcomePath',first);
+ $('activePath').textContent=first?'共享记忆和附件会保存在工作文件夹的 .hetu 目录。请核对云盘同步范围。':c.folder||'还没有关联工作文件夹。可以在「项目管理」中关联。';
  $('choose').textContent=first?'打开项目文件夹':data?.write?'写一条记忆':'查看记忆';
  $('alternate').textContent=first?'从 Agent 获取目录':'连接 Agent';
  $('intro').hidden=!first;$('everyday').hidden=first;
@@ -407,7 +411,10 @@ function renderStudio(d){
  add(row,'b',p.title+(active?'　·　当前项目':''));
  locationPair(row,'工作文件夹',p.folder||'未关联');
  locationPair(row,'项目记忆库',p.memory);
- if(active&&p.embedded)add(row,'p','清理前请先备份。git clean -fdx 会删除项目记忆，请排除 .hetu/。');
+ if(active&&p.embedded){
+ add(row,'p','git clean -fdx 会删除项目记忆。请排除 .hetu/ 并单独备份工作文件和私有笔记。');
+ add(row,'button','先备份项目').onclick=openBackup;
+ }
  if(active&&d.isolatedCount)add(row,'p','另有 '+d.isolatedCount+' 条记录留在原库，不可共享。');
  if(active&&d.legacyCount&&!d.locked){
  add(row,'p','归属待确认的旧记录 '+d.legacyCount+' 条，暂不共享。');

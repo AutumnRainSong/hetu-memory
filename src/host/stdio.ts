@@ -94,7 +94,7 @@ const catalog = [
   ],
   [
     'private_save',
-    'Store a private note anchored to a visible source. Expected version is a decimal string, initially 0.',
+    'Store a private note anchored to a visible source. Use version 0 (or "0") for a new slot. For updates pass the last private_read version. On VERSION_CONFLICT, read again and reconcile before saving.',
     ['slot', 'version', 'revisionId', 'text'],
   ],
   ['remember', 'Store one project memory', ['text']],
@@ -173,8 +173,11 @@ async function call(name: string, args: Record<string, string>) {
     );
     return data;
   }
+  // Allow the numeric version returned by private_read alongside legacy decimal strings.
+  if (name === 'private_save' && typeof args.version === 'number' && Number.isSafeInteger(args.version))
+    args = { ...args, version: String(args.version) };
   const paging=name==='private_read' && (args.offset!==undefined || args.version!==undefined);
-  if (paging && (!Number.isSafeInteger(args.offset) || Number(args.offset)<1 || !Number.isSafeInteger(args.version))) throw Error('invalid');
+  if (paging && (!Number.isSafeInteger(args.offset) || Number(args.offset)<1 || !Number.isSafeInteger(args.version) || Number(args.version)<1)) throw Error('invalid');
   const localRecall = name === 'recall' || name === 'recall_full';
   const known: unknown =
     localRecall && process.env.HETU_PREFIX_REUSE !== '0' ? args.prefixRevisionIds : undefined;
@@ -554,6 +557,15 @@ try {
                         type: 'object',
                         properties: {
                           ...Object.fromEntries(required.map((k) => [k, { type: 'string' }])),
+                          ...(name === 'private_save' ? {
+                            version: {
+                              description: '首次填 0 或 "0"。更新时传上次 private_read 返回的 version，冲突时重新读取。',
+                              anyOf: [
+                                { type: 'integer', minimum: 0, maximum: 99999999999999 },
+                                { type: 'string', pattern: '^[0-9]{1,14}$' },
+                              ],
+                            },
+                          } : {}),
                           ...(name==='private_read' ? {offset:{type:'integer',minimum:1},version:{type:'integer',minimum:1}} : {}),
                           ...(name === 'recall' || name === 'recall_full'
                             ? {
@@ -624,7 +636,11 @@ try {
               {
                 type: 'text',
                 text:
-                  (e instanceof Error && e.message === 'IN_PROGRESS'
+                  (e instanceof Error && e.message === 'STALE_NOTE'
+                    ? 'VERSION_CONFLICT: 私有笔记版本已变化。请用 private_read 重新读取并核对，更新时传返回的 version，首次保存传 0。#'
+                    : e instanceof Error && e.message === 'SOURCE_UNAVAILABLE'
+                    ? 'SOURCE_UNAVAILABLE: 关联记录已不可用，请重新选择当前可见的项目记忆。#'
+                    : e instanceof Error && e.message === 'IN_PROGRESS'
                     ? 'IN_PROGRESS: 同一份记忆正在保存，请稍后重试。本机写入进程退出后可立即重试，无法确认时请等 60 秒。#'
                     : e instanceof Error && e.message === 'INVALID_TOKEN_CAP'
                       ? 'INVALID_TOKEN_CAP: 请填写 0 或 128 至 32768。#'

@@ -104,7 +104,7 @@ export const panelHtml = String.raw`
 <label>业务代码目录<input type="text" id="sourceDir" placeholder="例如 D:\work\shop，不能包含河图数据目录"></label>
 <label>保存到<input type="text" id="outputDir" placeholder="留空则保存到本机控制目录下的 exports"></label>
 <select id="kind" aria-label="导出方式"><option value="clean">干净源码 · ZIP</option><option value="copy">协作副本 · 加密包</option><option value="handoff">正式移交 · 原库变只读</option></select>
-<p id="scope"></p><p class="sub">每次导出会在所选位置新建一个独立子目录，密钥始终另存。仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
+<p id="scope"></p><button id="handoffBackup" hidden>先备份项目</button><p class="sub">每次导出会在所选位置新建一个独立子目录，密钥始终另存。仅收录部分 UTF-8 源码与文档。跳过隐藏文件、链接、疑似敏感内容和大文件。请人工核对，可取消勾选后重新预览。</p>
 <button id="review">预览文件</button><div id="manifest"></div>
 <button class="primary" id="publish" disabled>确认导出</button><p id="reviewHint" role="status" class="sub"></p><div id="delivered" role="status"></div></article>
 <article id="importCard" hidden><h2>导入为独立项目</h2><p>此处不核对历史删除基线，旧包可能带回已删除的信息。请向发送方确认是最新完整包。需要比对删除记录时，请使用命令行导入。不会自动合并、覆盖或运行源码。</p>
@@ -136,7 +136,7 @@ const val=id=>$(id).value.trim();
 const say=(message,error=false)=>{ if($('panel').hidden){$('notice').textContent=message;return} $('feedback').className=error?'error':'';$('feedback').textContent=message };
 const errors={
 AMBIGUOUS_CONNECTION:'旧版的多个工作目录共用了一个身份。请断开这些连接，再逐个添加并授权。',ENOENT:'找不到文件或文件夹。请检查路径、盘符以及文件是否已移动。',ENOTDIR:'这里需要文件夹，请重新选择。',EACCES:'没有访问权限，请选择当前用户可以读写的位置。',EPERM:'系统拒绝访问。请检查权限并关闭占用此文件的程序。',EINVAL:'路径或参数无效，请检查名称和特殊字符。',SQLITE_BUSY:'项目正在写入，请稍后重试。',BUSY:'另一项操作仍在进行，请稍后重试。',
-INVALID_KEY:'密钥文件格式不正确。请选用生成这份备份或项目包时配套的 32 字节 .key 文件。',CLEANUP_PENDING:'附件正在写入或等待清理。请到运行诊断检查后再备份。',INVALID_BLOB:'附件校验失败，请检查原库和备份。',UNSAFE_CONTEXT:'内容可能含凭据或越权指令，未写入。请修改后重试。',INVALID_METADATA:'记忆来源或时间格式不正确，请核对原库。',INVALID_SUMMARY:'摘要无法通过原文校验，请从原项目重新导出。',INVALID_SOURCE_ZIP:'源码包格式或文件路径不安全。请使用河图重新导出。',STALE_DELETION_STATE:'项目包含已撤回的记录，或缺少完整删除基线。请核对最新完整包。',MOVE_BUSY:'请关闭已连接的 Agent，结束运行中的任务和写入后重试。',PRIVATE_REVIEW:'旧库包含归属不明的记录，迁移已暂停。',WORKSPACE_CONFLICT:'工作文件夹已有 .hetu，未覆盖。请从原项目打开。',VERIFY_FAILED:'记忆或附件校验失败，仍使用原库。',INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'请确认回执、项目包与密钥来自同一次导出。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
+INVALID_KEY:'密钥文件格式不正确。请选用生成这份备份或项目包时配套的 32 字节 .key 文件。',CLEANUP_PENDING:'附件正在写入或等待清理。请到运行诊断检查后再备份。',INVALID_BLOB:'附件校验失败，请检查原库和备份。',UNSAFE_CONTEXT:'内容可能含凭据或越权指令，未写入。请修改后重试。',INVALID_METADATA:'记忆来源或时间格式不正确，请核对原库。',INVALID_SUMMARY:'摘要无法通过原文校验，请从原项目重新导出。',INVALID_SOURCE_ZIP:'源码包格式或文件路径不安全。请使用河图重新导出。',STALE_DELETION_STATE:'项目包含已撤回的记录，或缺少完整删除基线。请核对最新完整包。',MOVE_BUSY:'请关闭已连接的 Agent，结束运行中的任务和写入后重试。',PRIVATE_REVIEW:'旧库包含归属不明的记录，迁移已暂停。',WORKSPACE_CONFLICT:'工作文件夹已有 .hetu，未覆盖。请从原项目打开。',VERIFY_FAILED:'记忆或附件校验失败，仍使用原库。',INVALID_LABEL:'请用文字、数字、空格或 . _ - 填写助手备注，最多 24 个字符。',REQUEST_EXPIRED:'目录请求已过期或已处理。请重新发送目录请求，或直接打开文件夹。',NOT_CONNECTED:'连接已断开，请重新添加。',BACKUP_SIZE:'超出个人备份范围。请关闭所有连接后另存整份项目目录。',INVALID_BACKUP:'请检查备份与密钥是否匹配、文件是否完整。',ORIGINAL_KEY_REQUIRED:'缺少原文密钥 original.key，请从同一份备份恢复。',INVALID_SOURCE:'无法验证原始内容，请核对备份与密钥。',ALREADY_BOUND:'这个项目已有工作目录。请用「打开文件夹」进入其他项目。',OPEN_FAILED:'工作台启动失败，请检查磁盘、权限或旧版连接。',INVALID_RECEIPT:'无法读取项目回执。请选择导出目录中的 receipt.json，并核对旁边的 project.pm。',PACKAGE_MISMATCH:'项目包与密钥不匹配，或文件不完整。请核对同一次导出的 project.pm、receipt.json 和 .key 文件。',LINEAGE_MISMATCH:'项目包与密钥不匹配，或文件不完整。请核对同一次导出的 project.pm、receipt.json 和 .key 文件。',LINKED_MEMORY:'该记录被任务、决定或会话摘要引用，请先核对关联。已采纳的决定请按原主题提交替代方案。',ADAPTER_REQUIRED:'请先用事件适配器完成一次恢复与写入，并确认宿主支持关闭长期记忆。',STALE_WORK:'协作记录已经更新，请刷新后重新核对。',OPEN_TASKS:'还有未结任务，请先改派或验收。',DISCONNECT_FIRST:'请先断开原连接。',OVERLAP:'请分开存放代码与项目数据。',INVALID_FOLDER:'请检查目录或名称格式。',NO_SOURCE:'没有符合条件的文件。',SOURCE_CHANGED:'源码已变化，请重新预览。',PROJECT_ISOLATION_REQUIRED:'请先处理分配中、执行中或待清理的记录。',TOO_LARGE:'超过 5000 个条目或 24 MiB，请缩小目录范围。',DESTINATION_EXISTS:'请指定尚不存在的新目录。',INVALID_ALIAS:'标识以小写字母开头，限 32 位。',HANDOFF_READ_ONLY:'原库已移交，只能读取。',INVALID_PATH:'请检查绝对路径和文件类型。',ALREADY_CONNECTED:'该标识已连接。'};
 async function control(action,input={}){
  const r=await fetch('/panel',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...input})});
  const result=await r.json().catch(()=>({}));
@@ -291,6 +291,7 @@ let connectionStamp='';function statusCards(d){
  else add(card,'small','当前宿主未提供私有库位置和密钥，无法核实清除。');
  continue;
  }
+ add(card,'button','先备份项目').onclick=openBackup;
  const btn=add(card,'button','注销身份');
  btn.disabled=d.locked||a.pending>0||d.links.some(b=>b.agent===a.agent_id);
  btn.onclick=()=>{const check=prompt('永久注销会删除该身份在本机留存的原文。请输入 '+a.agent_id);if(check===a.agent_id)run('retire',{agent:check,confirm:check})};
@@ -387,7 +388,7 @@ $('saveOptions').onclick=()=>{
 $('check').onclick=()=>run('check');
 function invalidate(){reviewed='';$('publish').disabled=true;$('reviewHint').textContent='请点击「预览文件」核对清单，再确认导出。'}
 $('sourceDir').oninput=()=>{invalidate();excluded=[];$('manifest').replaceChildren()};
-$('kind').onchange=()=>{invalidate();$('scope').textContent={clean:'仅源码。无河图记忆、任务或授权。',copy:'包含共享记录与任务，原库继续可写。两份数据独立，不自动同步。',handoff:'包含共享记录与任务。成功后原库永久只读。请先备份并停止其他写入。'}[val('kind')]};
+$('kind').onchange=()=>{invalidate();$('handoffBackup').hidden=val('kind')!=='handoff';$('scope').textContent={clean:'仅源码。无河图记忆、任务或授权。',copy:'包含共享记录与任务，原库继续可写。两份数据独立，不自动同步。',handoff:'包含共享记录与任务。成功后原库永久只读。请先备份并停止其他写入。'}[val('kind')]};
 $('kind').onchange();
 const selection=()=>({folder:val('sourceDir'),exclude:excluded});
 $('review').onclick=()=>{

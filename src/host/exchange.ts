@@ -29,14 +29,24 @@ export async function importCopy(
   agent: string,
 ) {
   if (!localPath(destination) || existsSync(destination)) throw Error('DESTINATION_EXISTS');
-  const r = JSON.parse(readFileSync(trustedFile(receipt, 8192), 'utf8'));
-  if(!localPath(keyPath) || lstatSync(keyPath).size!==32) throw Error('INVALID_KEY');
-  const key = readFileSync(trustedFile(keyPath, 32));
-  if (key.length !== 32 || !['copy', 'handoff'].includes(r.kind)) throw Error('INVALID_RECEIPT');
-  const file = trustedFile(join(dirname(receipt), 'project.pm'), 256 * 1024 * 1024);
-  const staging = mkdtempSync(join(dirname(destination), '.hetu-import-'));
-  const path = join(staging, 'data');
+  const raw = readFileSync(trustedFile(receipt, 8192), 'utf8');
+  let r;
   try {
+    r = JSON.parse(raw);
+  } catch {
+    throw Error('INVALID_RECEIPT');
+  }
+  if (!r || !['copy', 'handoff'].includes(r.kind) ||
+      ![r.owner, r.project, r.digest, r.origin].every(x => typeof x === 'string' && x.length))
+    throw Error('INVALID_RECEIPT');
+  if (!localPath(keyPath) || lstatSync(keyPath).size !== 32) throw Error('INVALID_KEY');
+  const file = trustedFile(join(dirname(receipt), 'project.pm'), 256 * 1024 * 1024);
+  const key = readFileSync(trustedFile(keyPath, 32));
+  let staging: string | undefined;
+  try {
+    if (key.length !== 32) throw Error('INVALID_KEY');
+    staging = mkdtempSync(join(dirname(destination), '.hetu-import-'));
+    const path = join(staging, 'data');
     restrictNewDirectory(staging);
     const info = await receive({
       file,
@@ -67,7 +77,7 @@ export async function importCopy(
     };
   } finally {
     key.fill(0);
-    rmSync(staging, { recursive: true, force: true });
+    if (staging) rmSync(staging, { recursive: true, force: true });
   }
 }
 export async function publishProject(

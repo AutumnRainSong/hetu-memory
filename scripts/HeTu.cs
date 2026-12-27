@@ -30,7 +30,7 @@ class HeTu {
    }
  }
  static Process Run(bool offer){
-   var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--experimental-transform-types \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
+   var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--disable-warning=ExperimentalWarning --experimental-transform-types \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
    start.WorkingDirectory=offer?Environment.CurrentDirectory:root;
    start.CreateNoWindow=true;start.UseShellExecute=false;
    start.RedirectStandardInput=true;start.RedirectStandardOutput=true;

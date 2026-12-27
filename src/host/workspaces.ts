@@ -140,7 +140,7 @@ export function desktopStatus(root: string) {
           quote(nativeApp()) +
           " -WorkingDirectory (Get-Location).Path -ArgumentList '--offer' -PassThru -Wait; if ($hetuRequest.ExitCode -eq 0) { '目录已发送。请到河图确认路径，再添加 Agent。' } else { throw '未发送目录。请在河图中手动打开工作文件夹。' }"
         : quote(process.execPath) +
-          ' --experimental-transform-types ' +
+          ' --disable-warning=ExperimentalWarning --experimental-transform-types ' +
           quote(fileURLToPath(new URL('../../scripts/hetu.mjs', import.meta.url))) +
           ' --offer-workspace',
   };

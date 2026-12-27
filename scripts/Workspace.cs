@@ -95,7 +95,11 @@ partial class Workspace {
    case "OVERLAP":return "请选择独立的工作文件夹，避免与河图数据目录重叠。";
    case "SOURCE_CHANGED":return "文件已变动，请重新预览。";
    case "REQUEST_EXPIRED":return "目录申请已过期，请重新发送。";
-   case "INVALID_BACKUP":case "INVALID_RECEIPT":return "请确认文件完整，且密钥与导出文件来自同一次备份或移交。";
+   case "INVALID_BACKUP":return "请检查个人备份与密钥是否匹配、文件是否完整。";
+   case "INVALID_KEY":return "密钥格式不正确。请选择随备份或项目包生成的 32 字节 .key 文件。";
+   case "INVALID_RECEIPT":return "无法读取项目回执。请选择导出目录中的 receipt.json，并核对旁边的 project.pm。";
+   case "PACKAGE_MISMATCH":case "LINEAGE_MISMATCH":return "项目包与密钥不匹配，或文件不完整。请核对同一次导出的 project.pm、receipt.json 和 .key 文件。";
+   case "ENOENT":return "找不到文件或文件夹。接收项目时请将 project.pm 和 receipt.json 放在同一个目录。";
    case "LINKED_MEMORY":return "这条记录仍被任务或决定使用，请先处理相关引用。";
    case "HANDOFF_READ_ONLY":return "已正式移交，原库只允许读取。";
    case "NOT_CONNECTED":return "原配置已失效，请重新添加助手。";
@@ -188,10 +192,10 @@ partial class Workspace {
    w.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape)w.Close();};
    return w;
  }
- string Prompt(string name,string hint,string start="",int lines=1){
+ string Prompt(string name,string hint,string start="",int lines=1,string accept="确认"){
   StackPanel p;var w=Dialog(name,out p);Heading(p,name);Say(p,hint);
   var f=Field(p,start,lines);var row=Row(p);
-  Btn(row,"确认",()=>w.DialogResult=true,true);Btn(row,"取消",()=>w.Close());w.Loaded+=(s,e)=>f.Focus();
+  Btn(row,accept,()=>w.DialogResult=true,true);Btn(row,"取消",()=>w.Close());w.Loaded+=(s,e)=>f.Focus();
   return w.ShowDialog()==true?f.Text.Trim():null;
  }
  bool Require(string hint,string words){return Prompt("请确认操作",hint+"\n请输入「"+words+"」确认。")==words;}
@@ -210,7 +214,7 @@ partial class Workspace {
   Say(heroText,fresh?"欢  迎  使  用":"当  前  项  目",13,"#D8F9F3",true);
   var heading=Say(heroText,fresh?"从一个文件夹开始":S(current,"title"),30,"#FFFFFF",true);
   heading.MaxWidth=510;heading.HorizontalAlignment=HorizontalAlignment.Left;
-  var path=Say(heroText,fresh?"选择你正在工作的项目，河图将在其中创建 .hetu 保存共享记忆和附件。":S(current,"folder")==""?"未关联工作目录":S(current,"folder"),14,"#D8F4F7");path.MaxWidth=490;path.HorizontalAlignment=HorizontalAlignment.Left;
+  var path=Say(heroText,fresh?"请选择工作文件夹。共享记忆和附件保存在其中的 .hetu 目录。":S(current,"folder")==""?"未关联工作目录":S(current,"folder"),14,"#D8F4F7");path.MaxWidth=490;path.HorizontalAlignment=HorizontalAlignment.Left;
   var commands=Row(heroText);
   if(fresh){Btn(commands,"打开项目文件夹",OpenFolder);Btn(commands,"从 Agent 获取目录",Request);}
   else{if(B(doc,"write"))Btn(commands,"写一条记忆",Compose);Btn(commands,"连接 Agent",()=>Go(3));Btn(commands,"切换项目",()=>Go(2));}
@@ -240,7 +244,7 @@ partial class Workspace {
   Btn(Row(storage),"项目与备份",()=>Go(2));
  }
  void Compose(){
-   var value=Prompt("写一条记忆","本项目有权限的助手可以读取。请勿记录密码和密钥。",draft,5);
+   var value=Prompt("写一条记忆","本项目有权限的助手可以读取。请勿记录密码和密钥。",draft,5,"保存到项目");
    if(string.IsNullOrWhiteSpace(value))return;
    draft=value;
    Run(async()=>{await Call("remember",new{text=value});draft=query="";await Load(1,true);Notify("已保存到项目记忆。");});
@@ -280,6 +284,7 @@ partial class Workspace {
  }
  void Private(Panel box){Location(box,"Agent 私有笔记",B(state,"privateHost")?S(state,"privateLocation"):"私有库未启用或密钥无法核实。请保留原目录，查看自检日志。");}
  void Old(){var destination=Folder();if(destination!=null)Switch(new{action="open",destination});}
+ void BackupPage(){if(busy)return;part=1;Go(2);}
  void Projects(){
    var tabs=Row(body);string[] names={"本机项目","备份与恢复","导出给他人","接收项目"};
    for(int i=0;i<names.Length;i++){int index=i;Btn(tabs,names[i],()=>{part=index;Render(true);},i==part);}
@@ -296,7 +301,7 @@ partial class Workspace {
    if(part==2){Export();return;}
    if(part==3){
     var box=Card(body,"接收他人的项目");
-    Say(box,"请将 project.pm 和 receipt.json 放在一起，通过其他可信渠道单独获取 .key 文件。导入为独立项目，不会覆盖当前项目。仅有源码 ZIP 时直接解压并打开文件夹。");
+    Say(box,"请将 project.pm 和 receipt.json 放在一起，通过其他可信渠道单独获取 .key 文件。导入为独立项目，不覆盖当前项目。这里无法核对其他设备的删除历史，旧包可能带回已撤回内容。请向发送方核实最新版本。仅有源码 ZIP 时直接解压并打开文件夹。");
     Btn(Row(box),"选择回执和传输密钥",()=>{
      var receipt=FileName("项目回执|receipt.json");if(receipt==null)return;
      var keyPath=FileName("传输密钥|*.key");if(keyPath==null||!Confirm("已确认来自可信发送方且为最新副本？"))return;
@@ -306,6 +311,7 @@ partial class Workspace {
    var main=Card(body,"当前项目   ·   "+S(current,"title"));Location(main,"工作文件夹",S(current,"folder"));Location(main,"项目记忆库",S(state,"dataRoot"));Private(main);
    Say(main,B(current,"embedded")?"共享记忆和附件跟随工作文件夹。复制或同步整个目录也会带走它们。私有笔记和密钥只保留在此账户。":"共享记忆仍在原库。关联工作文件夹后可迁移，原库保留为只读备份。",13);
    if(B(current,"embedded")&&File.Exists(Path.Combine(S(state,"root"),"memory.sqlite")))Location(main,"迁移前的只读备份",S(state,"root"));
+   if(B(current,"embedded"))Btn(Row(main),"先备份项目",BackupPage);
    if(B(current,"embedded"))Say(main,"清理前请先备份。git clean -fdx 会删除 .hetu，包括项目记忆。请用 git clean -ndx 预览并排除 .hetu/。",13,Rust);
    if(B(state,"needsVault"))Btn(Row(main),"核实旧版私有笔记",()=>{
      if(!Confirm("只有确认来自旧版河图的私有笔记才能重新启用。请选择升级前单独保存的 host.key 可信备份。请勿使用项目传输密钥。"))return;
@@ -374,7 +380,12 @@ partial class Workspace {
   Btn(choices,"选择代码目录",()=>{var f=Folder();if(f!=null){folder=f;location.Text=f;preview.Children.Clear();}});
   var dest=Say(box,"默认保存在用户目录下当前项目的 exports 文件夹");
   Btn(choices,"保存到…",()=>{var f=Folder();if(f!=null){output=f;dest.Text=f;}});
-  options.SelectionChanged+=(s,e)=>preview.Children.Clear();
+  var backup=Btn(choices,"先备份项目",BackupPage);
+  backup.Visibility=Visibility.Collapsed;
+  options.SelectionChanged+=(s,e)=>{
+    preview.Children.Clear();
+    backup.Visibility=options.SelectedIndex==2?Visibility.Visible:Visibility.Collapsed;
+  };
   Btn(choices,"预览文件",()=>{
     if(folder==""){Notify("请先选择代码目录。",true);return;}
     Run(async()=>{
@@ -384,7 +395,7 @@ partial class Workspace {
      var files=Put(list,new StackPanel());
      foreach(string name in A(res,"files"))rows[name]=Check(files,name,true);
      var omit=More(preview,"被排除的文件");Say(omit,Join(res,"skipped"));
-     Btn(Row(preview),"核对并导出",()=>Run(async()=>{
+     Btn(Row(preview),"确认导出",()=>Run(async()=>{
        var exclude=rows.Where(p=>p.Value.IsChecked!=true).Select(p=>p.Key).ToArray();
        var review=await PanelCall(new{action="review",folder,exclude});
        if(!A(review,"files").Cast<string>().OrderBy(x=>x).SequenceEqual(rows.Keys.Except(exclude).OrderBy(x=>x)))throw new Exception("文件清单已变化，请重新预览。");
@@ -414,7 +425,7 @@ partial class Workspace {
  void Agents(){
   var top=Card(body,"连接到「"+S(current,"title")+"」");
   Say(top,S(current,"folder")==""?"当前未关联工作文件夹，请先核对项目。":S(current,"folder"));
-  Say(top,"每位助手只需添加一次。已有配置可在下方继续连接。");
+  Say(top,"发送目录只提供路径。添加助手并保存配置后，点「检查连接」。在线后复制验证指令，核对最近读取时间和助手回答。");
   var row=Row(top);
   if(!B(state,"locked"))Btn(row,"添加 Agent",()=>{
    var label=Prompt("添加 Agent","允许新助手读写「"+S(current,"title")+"」的共享记忆？\n确认后将复制配置。可填备注，例如开发助手，留空会自动分配身份。");
@@ -429,7 +440,7 @@ partial class Workspace {
   foreach(var link in links.OrderByDescending(l=>S(l,"agent")==setup)){
    string agent=S(link,"agent");var access=O(link,"access");var c=Card(body,Agent(agent));
    bool online=S(link,"status")=="MCP 通道在线",mcp=S(link,"client")=="mcp";
-   Say(c,mcp?(online?(V(access,"last_read")==null?"通道在线，等待读取记忆":"通道在线，已读过项目记忆"):"尚未连通或客户端已关闭"):S(link,"status"),15,online?Sea:Muted,true);
+   Say(c,mcp?(online?(V(access,"last_read")==null?"通道在线，尚未读取。请复制验证指令":"通道在线，已读取项目记忆"):"尚未连通或客户端已关闭"):S(link,"status"),15,online?Sea:Muted,true);
    Say(c,"最近读取    "+Date(V(access,"last_read"))+"      最近写入    "+Date(V(access,"last_write")),13);
    if(B(state,"locked"))continue;
    var actions=Row(c);
@@ -477,6 +488,7 @@ partial class Workspace {
   }
   var retired=More(body,"身份注销与私有数据清理");
   Say(retired,"先移交未结任务并断开连接。注销会停用身份，删除本机已留存的原文，保留公共贡献。");
+  Btn(Row(retired),"先备份项目",BackupPage);
   foreach(var a in Rows(state,"agents")){
     var agent=S(a,"agent_id");
     Say(retired,agent+(B(a,"disabled")?"  · 已注销":"  · 待办 "+N(a,"pending")));
