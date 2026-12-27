@@ -109,7 +109,7 @@ MCP 进程每 10 秒复核授权和续报，30 秒未续报不再显示在线。
 
 换机时先暂停写入、结束运行中的任务。到 **项目管理 → 备份与恢复** 选一个独立目录。授权后，分别保存 `.hetubak` 与控制目录 `transfer-keys` 里的配套密钥。仅供本人使用。含当前项目数据库、附件和已留存的原文，最多 64 MiB、10000 个文件。业务文件和另行配置的外部私有笔记库需单独备份。旧备份可能包含后来撤回的数据，请核实日期。
 
-在另一台设备点 **从个人备份恢复**，依次选本人可信备份和密钥。恢复会创建独立库，生成新签名身份。核对内容、关联目录并重新连接 Agent。工作登记、原文留存授权和目录观察授权不会自动启用。不要使用接手人发来的个人备份，协作请用下方的共享流程。
+在另一台设备点 **从个人备份恢复**，依次选本人可信备份和密钥。备份时仅复制数据库实际引用并校验通过的附件。清理尚未完成时，在「运行诊断」查看并重试。密钥必须是配套的 32 字节二进制 .key 文件。恢复会检查数据库结构、项目归属和附件清单，创建独立库，生成新签名身份。核对内容、关联目录并重新连接 Agent。工作登记、原文留存授权和目录观察授权不会自动启用。不要使用接手人发来的个人备份，协作请用下方的共享流程。
 
 ### 发送端
 
@@ -141,11 +141,13 @@ MCP 进程每 10 秒复核授权和续报，30 秒未续报不再显示在线。
 
 ## 启动菜单
 
-Windows 完整包使用托盘入口。源码和 Linux 的命令行保留原菜单供高级操作。源码可用 `npm run hetu -- --recent` 跳过菜单。原生选择窗口仅在 Windows 完整包中提供。
+Windows 完整包使用托盘入口。源码和 Linux 的命令行保留原菜单供高级操作。源码可用 `npm run hetu -- --recent` 跳过菜单。原生选择窗口仅在 Windows 完整包中提供。浏览器中可从文件管理器复制路径并粘贴到输入框。切换项目成功后，原浏览器服务会停止，共用该服务的其他标签页需要重新打开。命令行菜单第 2 项会在输入目录后检查路径，自动生成项目标识。
 
 ## 单独建一个项目
 
 选择工作文件夹后自动生成项目和身份。用户目录下 `.hetu/projects` 保存连接、签名密钥和项目位置。工作文件夹中的 `.hetu/.gitignore` 默认忽略库内文件，仍须避免强制提交和网盘同步。请勿手动修改映射。清理项目时，`git clean -fdx` 会把记忆库一并删除。请先备份到工作区以外的目录，运行 `git clean -ndx -e .hetu/` 仅预览，并在实际清理时排除 `.hetu/`。
+
+菜单第 4 项每个新工作目录都会分配独立身份。重复连接同一目录会沿用现有配置。旧连接如有身份冲突，先检查未完成的任务，再断开旧连接，按目录分别添加和授权。
 
 ## 自动接续
 
@@ -203,7 +205,7 @@ Windows 和 Linux 安装包已带齐模型，启动后可离线使用。源码�
 
 ## 升级河图
 
-打开安装目录中的 `package.json`，查看 `version` 字段。本次仍为 `1.1.2`。在 **工作台左下角** 核对构建号 **20261226.2**。旧版也有召回滑杆。下载后可以用发布页的 `SHA256SUMS` 核对安装包。
+打开安装目录中的 `package.json`，查看 `version` 字段。本次仍为 `1.1.2`。在 **工作台左下角** 核对构建号 **20261227.1**。旧版也有召回滑杆。下载后可以用发布页的 `SHA256SUMS` 核对安装包。
 
 1. 记下原项目数据目录。先断开原来的事件连接，退出工作台、后台进程和 Agent，备份整个数据目录。
 2. 下载[发布页](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2)中按系统命名的压缩包，完整解压到新的程序目录。不要覆盖数据目录。
@@ -243,7 +245,13 @@ Windows 和 Linux 安装包已带齐模型，启动后可离线使用。源码�
 2. **从旧电脑交付**。从项目目录的 `dashboard.env.json` 取出 `HETU_DB`、`HETU_BLOBS`、`HETU_OWNER` 和 `HETU_PROJECT`，在发送终端用 `$env:HETU_DB = '完整数据库路径'` 的写法逐一设置。将 `HETU_TRANSFER_KEY` 指向密钥文件，`HETU_DEVICE` 填旧电脑标识，例如 `laptop-a`，`HETU_SOURCE_ZIP` 指向 ZIP，`HETU_SOURCE_HASH` 填 `sha256:` 加该 ZIP 的小写 SHA-256。PowerShell 可用 `'sha256:' + (Get-FileHash -LiteralPath $env:HETU_SOURCE_ZIP -Algorithm SHA256).Hash.ToLowerInvariant()` 得出。准备好停止旧库写入时，设置 `$env:HETU_HANDOFF = 'HANDOFF_READ_ONLY'` 并执行 `npm.cmd run portable -- handoff D:\handoff\project.pm`。这会将旧库设为只读。若提示 `HANDOFF_COMMITTED_USE_RECOVER`，保留原路径和临时文件，用 `npm.cmd run portable -- recover D:\handoff\project.pm` 完成输出。
 3. **在新电脑接收**。设置 `$env:HETU_OWNER = 'shop-team'` 和 `$env:HETU_PROJECT = 'shop'`，两处换成旧项目的原值，`HETU_TRANSFER_KEY` 指向新电脑收到的密钥，`HETU_PACKAGE` 指向收到的 `project.pm`。用可信渠道取得发送回执，将其中的 `digest` 和 `origin` 填到 `HETU_PACKAGE_HASH` 和 `HETU_ORIGIN`。首次发送如无 `parent`，运行 `$env:HETU_PARENT = 'initial'`。之后按上次确认接收的包 ID 核对。执行 `npm.cmd run portable -- receive D:\hetu-data\shop-copy`，目标目录须尚未存在。打开下方「为移交收到的数据库生成本机配置」，用新目录和原来的工作空间、项目标识生成连接文件。
 
-共享项目包不含助手私有笔记和旧连接授权。旧包可能仍含后来删除的资料。换设备前应核对已知副本并处置旧包，河图无法自动删除别处的文件。如果项目曾删除过记录，导入前将 `HETU_FLOOR_PACKAGE` 指向已确认的最新完整包，例如 `D:\handoff\latest.pm`，并将 `HETU_FLOOR_HASH` 设为那份包回执中的 `digest`。河图会拒绝缺少该包已知删除记录的导入。仍有其他设备的删除记录没汇总时，先不要导入。
+共享项目包不含助手私有笔记和旧连接授权。旧包可能仍含后来删除的资料。换设备前应核对已知副本并处置旧包，河图无法自动删除别处的文件。图形界面接收项目只校验当前包，无法核对你在其他设备上保存的删除基线。
+
+如果项目曾删除过记录，导入前将 `HETU_FLOOR_PACKAGE` 指向已确认的最新完整包，例如 `D:\handoff\latest.pm`，并将 `HETU_FLOOR_HASH` 设为那份包回执中的 `digest`。河图会拒绝缺少该包已知删除记录的导入。仍有其他设备的删除记录没汇总时，先不要导入。
+
+基线与待导入包必须来自同一项目、同一移交历史，并使用同一把传输密钥。请单独保存可信基线和对应摘要，勿用发送方临时提供的文件替换。新版会核对记录身份和内容指纹，拒绝被撤回内容的可见副本。旧版只保存编号的 `.df` 无法核对内容。请使用上次确认过的完整包作为基线，或在已设置 `HETU_PACKAGE`、`HETU_PACKAGE_HASH` 和 `HETU_TRANSFER_KEY` 后执行 `npm run portable -- floor 新文件.df`，保存返回的摘要。使用 `HETU_FLOOR_DIR` 时须在独立目录中按摘要的 64 位十六进制部分命名每个 `.df`，保留各次已确认的约束。缺少可信原包时请先找回原包。内容指纹无法识别改写后的句子。
+
+源码归档支持常规 ZIP32 的存储和 Deflate 格式，包括河图导出和常规 Git 归档。路径必须相对且唯一，不含链接。导入只做结构与完整性检查，不能保证源码可信，请在执行前自行审阅。
 
 如果两台电脑都曾离线修改，先保留完整基包和两端交付包。支持的合并范围、增量包限制和删除记录规则见[项目移交设计](https://github.com/AutumnRainSong/hetu-memory/blob/main/docs/architecture/multi-agent/PORTABLE-PROJECT-MEMORY-CONTRACT.md)和[删除传播设计](https://github.com/AutumnRainSong/hetu-memory/blob/main/docs/architecture/multi-agent/DATA-DELETION-PROPAGATION-CONTRACT.md)。合并命令接受 `HETU_BASE_PACKAGE`、`HETU_LEFT_PACKAGE`、`HETU_RIGHT_PACKAGE` 以及各自匹配的 `_HASH`。发生任务历史冲突时保留原包并人工处理。
 

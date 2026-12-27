@@ -84,6 +84,7 @@ for (const entry of [
   'docs/ADVANCED.md',
   'docs/ARCHITECTURE.md',
   'scripts/hetu.mjs',
+  'scripts/require-runtime.mjs',
   'scripts/demo.mjs',
   'scripts/device-check.mjs',
   'scripts/connect.mjs',

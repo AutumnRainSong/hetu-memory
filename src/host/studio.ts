@@ -47,8 +47,8 @@ button{transition:background .15s,border-color .15s}button.primary{color:white}b
 #panel #locationInfo{white-space:pre-wrap}#panel .progress{height:6px;margin:13px 0}
 #panel #feedback:not(:empty){position:sticky;top:6px;z-index:3;box-shadow:0 2px 10px #18434210}
 #configResult:not(:empty){padding:18px;background:#122d33;color:#c7eadf;border-radius:12px}
-#logQuery{width:55%;margin:5px 10px}#events{margin-top:16px}.logrow{display:grid;grid-template-columns:155px 70px 1fr 80px;gap:8px;align-items:start;font-size:13px;font-variant-numeric:tabular-nums}
-.logrow details{grid-column:1/-1;margin:0}#events .bad{color:#b45328}.record button{float:right}.record{display:flow-root}
+#logQuery{width:55%;margin:5px 10px}#events{margin-top:16px}.logrow{display:grid;grid-template-columns:minmax(154px,auto) 60px minmax(0,1fr) 70px;gap:8px;align-items:start;font-size:13px;font-variant-numeric:tabular-nums}
+.logrow details{grid-column:1/-1;margin:0}#events .bad{color:#b45328}.record button{float:right}.record:not(.logrow){display:flow-root}#recent .record .moveProject{float:none;display:block;margin:14px 0 0}#pathInput{width:100%;margin:8px 0}#pathError{color:#914d16}#intro p{text-wrap:pretty}.place span{word-break:normal;overflow-wrap:anywhere}
 #panel .field{display:flex;align-items:end;gap:8px}#panel .field button{flex:none;margin:0}
 #panel #links .access{padding-top:3px}
 #panel #usage,#meter,#engine{color:#0e635d;font-weight:600}
@@ -155,14 +155,14 @@ dialog::backdrop{background:#20211950}
 #matches small{display:block}
 @media(max-width:1080px){.duo{grid-template-columns:minmax(0,1fr);gap:26px}.sideNotes{border:0;padding:0}.books{width:25%}#work #board{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:800px){
- #rail{position:static;width:100%;display:flex;flex-direction:row;align-items:center;gap:5px;padding:9px;overflow:auto}
- .brand{margin:0 8px}.brand b,.brand small,.foot,.caption{display:none}
- #rail button{white-space:nowrap;padding:8px;gap:6px}
+ #rail{position:static;width:100%;display:block;padding:9px;overflow:visible}
+ #rail #navigation{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}#rail .brand{display:none}.brand b,.brand small,.foot,.caption{display:none}
+ #rail button{white-space:nowrap;padding:8px 4px;gap:5px;justify-content:center}
  main{margin:0;padding:0 17px 34px}.top{padding:17px 0;margin-bottom:16px}.top h1{font-size:18px}
  .logrow{grid-template-columns:1fr 65px}.top button{font-size:13px;padding:7px}.place{display:block}.place span{display:block}
  #panel #metrics{gap:0;margin-bottom:18px}#panel #metrics button{margin:0;font-size:13px}#panel .switches button{margin-right:5px}
 }
-@media(max-width:580px){.books{display:none}#panel #activeTitle{font-size:28px}#work #board{grid-template-columns:minmax(0,1fr)}#search{flex-basis:100%}#panel #configBox,#composer{padding:14px}#logQuery{display:block;margin:10px 0;width:100%}}
+@media(max-width:580px){#rail button{font-size:12px}#rail button svg{display:none}#rail #navigation{gap:2px}.books{display:none}#panel #activeTitle{font-size:28px}#work #board{grid-template-columns:minmax(0,1fr)}#search{flex-basis:100%}#panel #configBox,#composer{padding:14px}#logQuery{display:block;margin:10px 0;width:100%}}
 `;
 export const studioScript = String.raw`
 const icons={
@@ -249,14 +249,30 @@ $('offerCopy').onclick=()=>{
  $('offerHint').textContent='等待目录。请把指令发给本机 Agent，执行后在此页上方确认。超过 10 分钟请重新执行。';
 };
 function acceptFolder(r){
- if(r.url){const target=new URL(r.url);target.hash+=':connect';location.assign(target.href)}
+ if(r.url){const target=new URL(r.url);target.hash+=':connect';location.replace(target.href)}
  else{selectPage('connections');say('已确认项目目录。请检查现有连接，或点击「添加 Agent」。')}
 }
-function go(r){if(r.url)location.assign(r.url)}
+function go(r){if(r.url)location.replace(r.url)}
 function openFolder(folder){run('workspace',{folder},go)}
+const lastPaths=new Map();
+function manualPath(kind,done){
+ const dialog=$('localPath'),field=$('pathInput');
+ const [title,example]={folder:['选择本机文件夹','D:\\work\\shop'],receipt:['选择项目回执','D:\\transfer\\receipt.json'],backup:['选择个人备份','D:\\backup\\HeTu.hetubak'],key:['选择配套的密钥文件','D:\\keys\\backup.key']}[kind];
+ $('pathTitle').textContent=title;
+ $('pathHelp').textContent='当前在浏览器中。请从文件管理器复制完整路径，例如 '+example+' 或 /home/me/'+example.split('\\').pop()+'。';
+ $('pathError').textContent='';field.placeholder=example;field.value=lastPaths.get(kind)||'';
+ $('pathCancel').onclick=()=>dialog.close();
+ $('pathAccept').onclick=()=>{
+ const value=field.value.trim().replace(/^"(.+)"$/,'$1');
+ if(!/^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(value)){ $('pathError').textContent='请输入完整的本机路径，包含盘符或以 / 开头。';field.focus();return }
+ lastPaths.set(kind,value);dialog.close();done(value);
+ };
+ field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('pathAccept').click()}};
+ dialog.showModal();field.focus();field.select()
+}
 async function pick(kind,done){
  if(working)return;
- if(!info?.desktop.native){const p=prompt('请输入本机完整路径');if(p?.trim())done(p.trim());return}
+ if(!info?.desktop.native){manualPath(kind,done);return}
  try{const r=await control('pick',{kind});if(r.path)done(r.path)}
  catch(e){say(e.message,true)}
 }
@@ -280,9 +296,13 @@ $('openProject').onclick=()=>run('open',{destination:val('target')},go);
 $('seeMemory').onclick=()=>$('memory').click();
 function listProjects(){
  const x=info.desktop,c=x.current,el=$('matches'),q=$('filterProjects').value.toLowerCase().trim();el.replaceChildren();
- for(const p of [c,...x.projects.filter(a=>a.root!==c.root)]){
+ const choices=[c,...x.projects.filter(a=>a.root!==c.root)];
+ const rank=p=>[p.title,p.folder,p.root].some(v=>v&&v.toLowerCase()===q)?0:p.title.toLowerCase().startsWith(q)?1:2;
+ if(q)choices.sort((a,b)=>rank(a)-rank(b)||Number(a.root===c.root)-Number(b.root===c.root));
+ for(const p of choices){
  if(!(p.title+' '+p.folder+' '+p.root).toLowerCase().includes(q))continue;
  const b=add(el,'button','');add(b,'b',p.title+(c.root===p.root?'　· 当前':''));add(b,'small',p.folder||p.root);
+ b.disabled=c.root===p.root;
  b.onclick=()=>{$('chooser').close();if(c.root!==p.root)run('open',{destination:p.root},go)};
  }
  if(!el.childElementCount)add(el,'p','没有匹配的项目。可以打开其他文件夹。','empty');
@@ -323,7 +343,7 @@ function logRows(){
  add(row,'b',({error:'错误',ok:'成功',start:'开始',interrupted:'中断'})[r.status]||r.status,bad?'bad':'');
  add(row,'span',r.event);add(row,'small',r.ms===undefined?'':r.ms+' ms');
  const d=add(row,'details','');d.open=bad;add(d,'summary',bad?(r.code||'操作未完成'):'查看详情');
- if(bad)add(d,'p',errors[r.code]||'请核对目录权限、连接状态与磁盘空间，按追踪号查看相关记录。');
+ if(bad)add(d,'p',errors[String(r.code).split(' @ ')[0]]||'请核对目录权限、连接状态与磁盘空间，按追踪号查看相关记录。');
  add(d,'pre',JSON.stringify(r,null,2));
  }
 }
@@ -410,7 +430,7 @@ function renderStudio(d){
  };
  }
  const mixed=d.legacyCount||d.isolatedCount;
- if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button',mixed?'仅迁移共享记忆':'迁移到工作区').onclick=()=>{
+ if(active&&!p.embedded&&p.folder&&!d.locked)add(row,'button',mixed?'仅迁移共享记忆':'迁移到工作区','moveProject').onclick=()=>{
  if(mixed){
  if(confirm('请结束任务、关闭 Agent。仅迁移当前有效的直接项目共享记忆，任务历史、派生摘要、定向及隔离记录保留在原库只读备份中。确认切换至 '+p.folder+'/.hetu？'))run('moveMemory',{confirm:'仅迁移共享记忆'},go);
  return;

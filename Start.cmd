@@ -8,6 +8,6 @@ if exist "HeTu.exe" (
 )
 where node >nul 2>&1 || (echo Install Node.js 24 LTS first. & pause & exit /b 1)
 if not exist "node_modules\ajv" call npm install
-node --experimental-transform-types scripts\hetu.mjs --recent
+node --disable-warning=ExperimentalWarning --experimental-transform-types scripts\hetu.mjs --recent
 popd
 pause

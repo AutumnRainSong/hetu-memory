@@ -1,3 +1,5 @@
+import { checkFields } from '../host/memory-fields.ts';
+import { validateSource } from '../host/source-package.ts';
 import { safeContext } from '../host/guard.ts';
 /** Offline administrator operation for one dedicated project database. No MCP access. */
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
@@ -128,6 +130,22 @@ function validate(db: Db, { owner, project }: Scope) {
   reject("host_commands WHERE state IN ('UNKNOWN','PENDING')");
   reject("executions WHERE state='RUNNING'");
   reject("tasks WHERE state='RUNNING'");
+  reject(
+    "forgotten_nodes f LEFT JOIN nodes n USING(revision_id) WHERE n.node_id IS NOT f.node_id OR n.content_state IS NOT 'TOMBSTONE' OR n.version_state IS NOT 'CURRENT'",
+  );
+  reject(
+    "nodes n LEFT JOIN forgotten_nodes f USING(revision_id) WHERE n.content_state='TOMBSTONE' AND f.node_id IS NULL",
+  );
+  reject(
+    'purge_ledger p LEFT JOIN blocked_content b ON b.hash=p.content_hash WHERE b.hash IS NULL',
+  );
+  for (const row of db
+    .prepare('SELECT provenance,ingested_at,stub_summary,content_hash FROM nodes')
+    .iterate()) {
+    checkFields(row);
+    if (typeof row.content_hash !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(row.content_hash))
+      throw Error('INVALID_HASH');
+  }
   reject('nodes n JOIN purge_ledger p ON n.node_id=p.node_id');
   reject('nodes n JOIN blocked_content b ON b.hash=n.content_hash');
   reject('digest_jobs WHERE token IS NOT NULL AND expires>unixepoch()');
@@ -201,6 +219,17 @@ function insertRows(db: Db, m: Manifest) {
     }
   }
   validate(db, m);
+  checkFloor(m, m);
+  for (const n of m.data.nodes) {
+    // An unattested summary is a separate text channel. Accept only the native
+    // minimizer's placeholder, or text authenticated by the node's own hash.
+    if (
+      n.stub_summary !== null &&
+      n.stub_summary !== '精简：' + String(n.content_hash).slice(0, 24) &&
+      sha256(String(n.stub_summary)) !== n.content_hash
+    )
+      throw Error('INVALID_SUMMARY');
+  }
 }
 function lock(db: Db, id: string, digest: string) {
   db.exec('CREATE TABLE transferred(id TEXT PRIMARY KEY,digest TEXT NOT NULL)');
@@ -329,6 +358,7 @@ function decrypt(file: string, key: Buffer, expected: string, base?: Base): Mani
     sha256(Buffer.from(m.source, 'base64')) !== m.sourceHash
   )
     throw Error('INVALID_MANIFEST');
+  validateSource(Buffer.from(m.source, 'base64'));
   return m;
 }
 export type Send = Scope & {
@@ -353,6 +383,7 @@ async function publish(o: Send, freeze: boolean) {
   if (!existsSync(o.dbPath) || !existsSync(o.blobRoot) || !o.device || existsSync(o.output))
     throw Error('INVALID_PATH');
   const source = readFileSync(o.sourceZip);
+  validateSource(source);
   if (sha256(source) !== o.approvedSourceHash || source.readUInt32LE(0) !== 0x04034b50)
     throw Error('UNAPPROVED_SOURCE');
   const db = new DatabaseSync(o.dbPath),
@@ -572,23 +603,37 @@ export function exportFloor(
   syncDirectory(o.output);
   return { origin: m.origin, source: m.id, digest: sha256(packet), bytes: packet.length };
 }
-function encodeFloor(m: Manifest, key: Buffer) {
-  const data = m.data;
-  const floor: Floor = {
-    owner: m.owner,
-    project: m.project,
-    origin: m.origin,
+// A deletion constraint is scoped to one project and lineage. Include the
+// revision and content identity even when emitting a compact offline floor.
+function constraints(m: Manifest): Floor {
+  const { owner, project, origin, data } = m;
+  const hidden = new Set(data.forgotten_nodes.map((r) => r.node_id));
+  const invalid = new Set(data.invalidated.map((r) => r.revision_id));
+  const identity = ({ node_id, revision_id, content_hash }: Row) => ({
+    node_id,
+    revision_id,
+    content_hash,
+  });
+  return {
+    owner,
+    project,
+    origin,
     data: {
-      purge_ledger: data.purge_ledger.map(({ node_id }) => ({ node_id })),
-      forgotten_nodes: data.forgotten_nodes.map(({ node_id }) => ({ node_id })),
+      purge_ledger: data.purge_ledger.map(({ node_id, content_hash }) => ({
+        node_id,
+        content_hash,
+      })),
+      forgotten_nodes: data.nodes.filter((r) => hidden.has(r.node_id)).map(identity),
+      invalidated: data.nodes.filter((r) => invalid.has(r.revision_id)).map(identity),
       blocked_content: data.blocked_content.map(({ hash }) => ({ hash })),
-      invalidated: data.invalidated.map(({ revision_id }) => ({ revision_id })),
       session_sources: data.session_sources
         .filter((r) => r.suppressed === 1)
-        .map(({ id }) => ({ id, suppressed: 1 })),
+        .map(({ id, hash }) => ({ id, hash, suppressed: 1 })),
     },
   };
-  return encrypt(floor, key, floorMagic);
+}
+function encodeFloor(m: Manifest, key: Buffer) {
+  return encrypt(constraints(m), key, floorMagic);
 }
 // A trusted directory is dedicated to one lineage. Keep every observed constraint.
 function inspectDirectory(m: Manifest, dir: string, key: Buffer, required: boolean) {
@@ -624,21 +669,55 @@ function readFloor(ref: Base, key: Buffer): Floor {
 function checkFloor(m: Manifest, floor: Floor) {
   if (m.owner !== floor.owner || m.origin !== floor.origin || m.project !== floor.project)
     throw Error('LINEAGE_MISMATCH');
-  const purged = new Set(m.data.purge_ledger.map((r) => r.node_id));
-  const hidden = new Set(m.data.forgotten_nodes.map((r) => r.node_id));
-  const blocked = new Set(m.data.blocked_content.map((r) => r.hash));
-  const invalid = new Set(m.data.invalidated.map((r) => r.revision_id));
-  const suppressed = new Set(
-    m.data.session_sources.filter((r) => r.suppressed === 1).map((r) => r.id),
-  );
-  if (
-    floor.data.purge_ledger.some((r) => !purged.has(r.node_id)) ||
-    floor.data.blocked_content.some((r) => !blocked.has(r.hash)) ||
-    floor.data.forgotten_nodes.some((r) => !hidden.has(r.node_id) && !purged.has(r.node_id)) ||
-    floor.data.invalidated.some((r) => !invalid.has(r.revision_id)) ||
-    floor.data.session_sources.some((r) => r.suppressed === 1 && !suppressed.has(r.id))
-  )
+  const incoming = constraints(m).data;
+  const prior = 'nodes' in floor.data ? constraints(floor as Manifest).data : floor.data;
+  const pair = (r: Row) => JSON.stringify([r.node_id, r.content_hash]);
+  const triple = (r: Row) => JSON.stringify([r.node_id, r.revision_id, r.content_hash]);
+  const source = (r: Row) => JSON.stringify([r.id, r.hash]);
+  const purged = new Set(incoming.purge_ledger.map(pair));
+  const hidden = new Set(incoming.forgotten_nodes.map(triple));
+  const invalid = new Set(incoming.invalidated.map(triple));
+  const blocked = new Set(incoming.blocked_content.map((r) => r.hash));
+  const suppressed = new Set(incoming.session_sources.map(source));
+  const stale = () => {
     throw Error('STALE_DELETION_STATE');
+  };
+  // A legacy ID-only floor cannot attest to the deleted bytes. Require a
+  // trusted full package or regenerate its floor, never silently downgrade.
+  if (
+    prior.purge_ledger.some((r) => !purged.has(pair(r))) ||
+    prior.forgotten_nodes.some((r) => !hidden.has(triple(r)) && !purged.has(pair(r))) ||
+    prior.invalidated.some((r) => !invalid.has(triple(r)) && !purged.has(pair(r))) ||
+    prior.blocked_content.some((r) => !blocked.has(r.hash)) ||
+    prior.session_sources.some((r) => !suppressed.has(source(r)))
+  )
+    stale();
+  const denied = new Set([
+    ...blocked,
+    ...incoming.forgotten_nodes.map((r) => r.content_hash),
+    ...incoming.invalidated.map((r) => r.content_hash),
+    ...incoming.purge_ledger.map((r) => r.content_hash),
+  ]);
+  const withdrawn = new Set(incoming.session_sources.map((r) => r.hash));
+  if (m.data.session_sources.some((r) => r.suppressed !== 1 && withdrawn.has(r.hash))) stale();
+  for (const r of m.data.nodes) {
+    if (r.version_state !== 'CURRENT' || hidden.has(triple(r)) || invalid.has(triple(r))) continue;
+    if (
+      denied.has(r.content_hash) ||
+      (r.stub_summary && denied.has(sha256(String(r.stub_summary))))
+    )
+      stale();
+    const bytes = m.blobs[String(r.content_hash)];
+    if (
+      bytes &&
+      denied.has(
+        sha256(
+          Buffer.from(bytes, 'base64').toString('utf8').normalize('NFC').replace(/\r\n?/g, '\n'),
+        ),
+      )
+    )
+      stale();
+  }
 }
 type Merge = Scope & {
   resolution?: Base & { left: string; right: string };
@@ -836,6 +915,7 @@ export function mergeBranches(o: Merge) {
     data,
     blobs,
   };
+  validateSource(Buffer.from(m.source, 'base64'));
   checkFloor(m, base);
   checkFloor(m, other);
   checkFloor(m, target);

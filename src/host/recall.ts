@@ -1,3 +1,4 @@
+import { validFields } from './memory-fields.ts';
 import type { RevisionId } from '../storage/types.ts';
 import { cut } from './context-output.ts';
 import { safeContext, unavailable } from './guard.ts';
@@ -47,6 +48,7 @@ export function readSource(
   const n = sp.getVisible(ref, a);
   if (
     !n ||
+    !validFields(n.provenance,n.ingested_at,n.stub_summary) ||
     n.version_state !== 'CURRENT' ||
     n.scope.layer !== 'project' ||
     n.scope.project_id !== project ||

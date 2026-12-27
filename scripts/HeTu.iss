@@ -36,7 +36,7 @@ ButtonBrowse=浏览(&B)...
 WizardSelectDir=选择安装位置
 SelectDirDesc=将河图记忆安装到哪里？
 SelectDirLabel3=程序将安装在以下文件夹。项目记忆和个人笔记仍会保留在各自的存储位置。
-SelectDirBrowseLabel=使用默认位置请点击“下一步”。也可以点击“浏览”选择当前用户可写入的文件夹。
+SelectDirBrowseLabel=使用默认位置请点击“下一步”。也可以选择本机专用文件夹。其他普通用户可写入的位置不能安装。
 ClickFinish=点击“完成”退出安装向导。
 ButtonInstall=安装(&I)
 ButtonFinish=完成(&F)
@@ -61,9 +61,22 @@ UninstalledAll=%1 已卸载。项目记忆仍保留在原位置。
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式"
 [Files]
+Source: "..\HeTu\runtime\HeTuAcl.exe"; Flags: dontcopy
 Source: "..\HeTu\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 [Icons]
 Name: "{userprograms}\河图记忆"; Filename: "{app}\HeTu.exe"; WorkingDir: "{app}"
 Name: "{userdesktop}\河图记忆"; Filename: "{app}\HeTu.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 [Run]
 Filename: "{app}\HeTu.exe"; Description: "打开河图记忆"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '该安装位置无法确认安全。请选择默认目录，或仅本人可写入的本机文件夹。';
+  ExtractTemporaryFile('HeTuAcl.exe');
+  if Exec(ExpandConstant('{tmp}\HeTuAcl.exe'), '--install "' + ExpandConstant('{app}') + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    if ExitCode = 0 then Result := '';
+end;

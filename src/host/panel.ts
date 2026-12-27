@@ -1,3 +1,7 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { deadLetters,requeueCleanup } from '../storage/blob-lifecycle.ts';
 import { savePersonal, restorePersonal } from './personal-backup.ts';
 import {
   directory,
@@ -13,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync, mkdirSync } from 'node:fs';
 import { build, access, inspectTurns } from './continuity.ts';
 import { modelHealth } from '../coordination/semantic.ts';
-import { authorizeObservation, changes } from './observe.ts';
+import { approvedFolder, authorizeObservation, changes } from './observe.ts';
 import { overview,reapExited } from './collaboration.ts';
 import { privateHost } from './vault.ts';
 import { dataRoot } from './layout.ts';
@@ -203,6 +207,17 @@ function projectTarget(root:string, target:string, existing:boolean) {
   if (existing && !lstatSync(join(full,'project.json'),{throwIfNoEntry:false})?.isFile()) throw Error('INVALID_PROJECT');
   return full;
 }
+// Cleanup runs in an independent, short-lived worker, without a dashboard grant.
+export async function recoverCleanup(root:string) {
+  const data=dataRoot(root);
+  const {stdout}=await promisify(execFile)(process.execPath,[
+    '--experimental-transform-types', fileURLToPath(new URL('./worker.ts',import.meta.url)), 'cleanup','--once'
+  ],{windowsHide:true,timeout:30000,env:{
+    PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,
+    HETU_DB:join(data,'memory.sqlite'),HETU_BLOBS:join(data,'blobs')
+  }});
+  return JSON.parse(stdout) as {attempted:number;removed:number;failed:number;dead:number};
+}
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
   let busy = false;
   const legacy=legacyReview(db,root,owner,project);
@@ -248,6 +263,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         .filter((a) => String(a.agent_id).startsWith(base + '-'));
       return {
         desktop: desktopStatus(root),
+        cleanup: {pending: Number(db.prepare("SELECT count(*) n FROM blob_cleanup_tasks WHERE status<>'done'").get()?.n),
+          dead: deadLetters(db).map(row=>({id:row.job_id,attempts:row.attempt_count}))},
         legacyCount:legacy.count(),
         isolatedCount:legacy.isolated(),
         needsVault,
@@ -256,10 +273,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         build,
         schema: db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v,
         model: modelHealth(),
-        watch:
-          db
-            .prepare('SELECT folder FROM observation WHERE owner=? AND project=?')
-            .get(owner, project)?.folder ?? '',
+        watch: approvedFolder(db,owner,project,root),
         changes: changes(db, owner, project).slice(0, 10),
         links: links.map((b) => ({ ...b, access: access(db, owner, project, b.agent) })),
         agents,
@@ -297,6 +311,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
       ![
         'confirmVault','reviewLegacy','shareLegacy',
         'moveMemory',
+        'retryCleanup',
         'savePersonal',
         'restorePersonal',
         'pick',
@@ -394,6 +409,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         const agent = str('agent'),
           link = links.find((v) => v.agent === agent);
         if (!link) throw Error('NOT_CONNECTED');
+        if (links.filter(v=>v.agent===agent).length>1) throw Error('AMBIGUOUS_CONNECTION');
         if (action === 'sources')
           return {
             rows: inspectTurns(
@@ -442,6 +458,12 @@ export function panel(root: string, db: Db, owner: string, project: string, base
           'INSERT INTO memory_access(owner,project,agent,mode,capture) VALUES(?,?,?,?,?) ON CONFLICT(owner,project,agent) DO UPDATE SET mode=excluded.mode,capture=excluded.capture',
         ).run(owner, project, agent, mode, Number(input.capture));
         return { message: '已保存接入偏好。独占要求宿主确认关闭原生长期记忆。' };
+      }
+      if (action === 'retryCleanup') {
+        if(!s.canWrite || !s.canCreate) throw Error('DENIED');
+        if(input.job!==undefined && (!Number.isSafeInteger(input.job) || !requeueCleanup(db,Number(input.job)))) throw Error('STALE_WORK');
+        const stats=await recoverCleanup(root);
+        return {message:'本次清理 '+stats.removed+' 项，失败 '+stats.failed+' 项。正在使用或等待重试的附件不会提前删除。'};
       }
       if (action === 'check')
         return {
@@ -564,7 +586,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
             throw Error('INVALID_FOLDER');
           connect(root, path, b.client, true);
         }
-        db.prepare('DELETE FROM memory_access WHERE owner=? AND project=? AND agent=?').run(
+        if(b.client==='mcp') db.prepare('DELETE FROM memory_access WHERE owner=? AND project=? AND agent=?').run(
           owner,
           project,
           b.agent,

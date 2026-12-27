@@ -395,9 +395,8 @@ export function workTool(host: Host, instance: string, name: Tool, args: Record<
     const next = randomUUID();
     if (name === 'propose_change') {
       const topic = topicName(args.topic);
+      if(!mine || !writes(mine).includes(topic)) throw Error('WORK_REQUIRED');
       if (
-        !mine ||
-        !writes(mine).includes(topic) ||
         typeof args.text !== 'string' ||
         !args.text.trim() ||
         args.text.length > 480 ||

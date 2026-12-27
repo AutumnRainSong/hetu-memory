@@ -1,7 +1,7 @@
 import { secureOutput } from './windows-permissions.ts';
 import { dataRoot } from './layout.ts';
 import { restrictNewDirectory } from './windows-permissions.ts';
-import { join, dirname, isAbsolute } from 'node:path';
+import { join, dirname } from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -14,10 +14,10 @@ import {
 } from 'node:fs';
 import { handoff, receive, snapshotCopy, recoverHandoff } from '../storage/portable.ts';
 import { openLocalProject, writeJson, type LocalProjectSettings } from './local-project.ts';
-import { authorizedRoot, scanSource } from './source-package.ts';
+import { authorizedRoot, scanSource, localPath } from './source-package.ts';
 
 function trustedFile(path: string, max: number) {
-  if (!isAbsolute(path)) throw Error('INVALID_PATH');
+  if (!localPath(path)) throw Error('INVALID_PATH');
   const st = lstatSync(path);
   if (!st.isFile() || st.nlink !== 1 || st.size > max) throw Error('INVALID_PATH');
   return path;
@@ -28,8 +28,9 @@ export async function importCopy(
   destination: string,
   agent: string,
 ) {
-  if (!isAbsolute(destination) || existsSync(destination)) throw Error('DESTINATION_EXISTS');
+  if (!localPath(destination) || existsSync(destination)) throw Error('DESTINATION_EXISTS');
   const r = JSON.parse(readFileSync(trustedFile(receipt, 8192), 'utf8'));
+  if(!localPath(keyPath) || lstatSync(keyPath).size!==32) throw Error('INVALID_KEY');
   const key = readFileSync(trustedFile(keyPath, 32));
   if (key.length !== 32 || !['copy', 'handoff'].includes(r.kind)) throw Error('INVALID_RECEIPT');
   const file = trustedFile(join(dirname(receipt), 'project.pm'), 256 * 1024 * 1024);
