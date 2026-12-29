@@ -35,6 +35,12 @@ export const migration: Migration = {
           (SELECT revision_id FROM nodes WHERE owner_id=NEW.owner_id);
       END;
     `);
+    for (const op of ['INSERT', 'UPDATE'])
+      db.exec(`CREATE TRIGGER restrict_flags_${op} AFTER ${op} ON sensitivity_overlay
+        WHEN NEW.value<>'normal' BEGIN
+        DELETE FROM memory_priority WHERE revision IN (SELECT revision_id FROM nodes WHERE node_id=NEW.node_id);
+        DELETE FROM memory_hits WHERE revision IN (SELECT revision_id FROM nodes WHERE node_id=NEW.node_id);
+      END;`);
     for (const table of ['memory_priority', 'memory_hits'])
       for (const op of ['INSERT', 'UPDATE', 'DELETE'])
         db.exec(`CREATE TRIGGER writer21_${op}_${table} BEFORE ${op} ON ${table}
@@ -44,7 +50,7 @@ export const migration: Migration = {
     if (db.prepare('SELECT 1 FROM memory_priority LIMIT 1').get())
       throw Error('MIGRATION_ABORTED: memory priorities still in use');
     db.exec(
-      'DROP TRIGGER clear_memory_flags; DROP TRIGGER purge_flags; DROP TRIGGER retract_flags; DROP TRIGGER remove_agent_hits; DROP TABLE memory_hits; DROP TABLE memory_priority;',
+      'DROP TRIGGER restrict_flags_INSERT; DROP TRIGGER restrict_flags_UPDATE; DROP TRIGGER clear_memory_flags; DROP TRIGGER purge_flags; DROP TRIGGER retract_flags; DROP TRIGGER remove_agent_hits; DROP TABLE memory_hits; DROP TABLE memory_priority;',
     );
   },
 };

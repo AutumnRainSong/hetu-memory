@@ -62,6 +62,9 @@ it('accepts a BOM for recent projects and refuses workspace-only clients from ou
   expect(launch(home).status).toBe(1);
   const success = launch(sub);
   expect(success.stdout, success.stderr).toContain('"serverInfo"');
+  mkdirSync(join(sub, '.hetu'));
+  expect(inWorkspace(sub, folder)).toBe(false);
+  expect(launch(sub).status).toBe(1);
 }, 30000);
 it('preserves JSON, TOML and rules on install and removal, with private backups', () => {
   mkdirSync(join(home, '.codex'));

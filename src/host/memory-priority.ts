@@ -79,12 +79,11 @@ export function prioritize(host: Host, input: Record<string, unknown>) {
   }
 }
 
-// Called only after a successful, budgeted response. A busy writer takes
+// Called after the final budget check, before the response is sent. A busy writer takes
 // precedence over analytics. Do not record private notes, prefixes or candidates.
 export function recordHits(host: Host, name: string, response: unknown) {
   if (!['recall', 'recall_full', 'sync_context'].includes(name)) return;
-  const rows = name === 'sync_context' ? (response as { items?: unknown[] })?.items : response;
-  const result = Array.isArray(rows) ? rows : (response as { items?: unknown[] })?.items;
+  const result = name === 'sync_context' ? (response as { items?: unknown[] })?.items : response;
   if (!Array.isArray(result) || !result.length) return;
   const ids = [...new Set(result.map((r) => r?.revisionId).filter((id) => typeof id === 'string'))];
   if (!ids.length) return;
@@ -92,8 +91,6 @@ export function recordHits(host: Host, name: string, response: unknown) {
   let wait: number | undefined;
   try {
     if (db.isTransaction) return;
-    const a = host.principal().authContext;
-    if (!a.capabilities.includes('memory:write')) return;
     wait = Number(db.prepare('PRAGMA busy_timeout').get()?.timeout);
     if (!Number.isSafeInteger(wait)) {
       wait = undefined;
@@ -101,6 +98,8 @@ export function recordHits(host: Host, name: string, response: unknown) {
     }
     db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
     try {
+      const a = host.principal().authContext;
+      if (!a.capabilities.includes('memory:write')) throw Error('DENIED');
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='transferred'").get())
         throw Error('HANDOFF_READ_ONLY');
       db.prepare(

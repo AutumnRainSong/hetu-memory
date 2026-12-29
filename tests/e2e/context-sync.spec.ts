@@ -110,6 +110,7 @@ it('isolates directed notes, signals changes without text and recovers the view 
     try {
       db.prepare("INSERT OR REPLACE INTO sensitivity_overlay(node_id,value,updated_by,reason) " +
         "SELECT node_id,'restricted','test','test' FROM nodes WHERE revision_id=?").run(after);
+      expect(db.prepare('SELECT 1 FROM memory_hits WHERE revision=?').get(after)).toBeUndefined();
     } finally { db.close(); }
     expect(await b.tool('memory_changes', { after })).toEqual({ reset: true });
     const refreshed = await b.tool('sync_context', { session, known: [old.key] });

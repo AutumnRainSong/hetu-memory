@@ -704,11 +704,13 @@ try {
             count: Array.isArray(data) ? data.length : undefined,
             ref: data && 'revisionId' in data ? String(data.revisionId) : undefined,
           });
+          // Finish the non-blocking statistics transaction before the response
+          // becomes visible. The very next operation may revoke visibility.
+          recordHits(host, msg.params.name, data);
           reply({
             content: [{ type: 'text', text: JSON.stringify(data) }],
             isError: (data && 'ok' in data && !data.ok) || false,
           });
-          recordHits(host,msg.params.name,data);
         } catch (e) {
           log(event, 'error', { trace, ms: Date.now() - start, code: reason(e) });
           reply({

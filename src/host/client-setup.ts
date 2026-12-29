@@ -34,22 +34,28 @@ const clients = {
 };
 type Client = keyof typeof clients;
 type Service = { command: string; args: string[] };
-export function inWorkspace(cwd: string, folder: string) {
+function within(cwd: string, folder: string) {
   if (!folder || !localPath(folder) || realpathSync(folder) !== folder) return false;
   const suffix = relative(folder, realpathSync(cwd));
   return !isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith('..' + sep);
+}
+export function inWorkspace(cwd: string, folder: string) {
+  if (!within(cwd, folder)) return false;
+  // A nested project must not inherit its parent project's automatic connection.
+  let current = realpathSync(cwd);
+  while (relative(folder, current) !== '') {
+    if (lstatSync(join(current, '.hetu'), { throwIfNoEntry: false })) return false;
+    if (dirname(current) === current) return false;
+    current = dirname(current);
+  }
+  return true;
 }
 function target(root: string, client: Client) {
   const [label, sub, file] = clients[client];
   const rules = client === 'agents' || client === 'instructions';
   const folder = location(root).folder;
   const home = realpathSync(homedir());
-  if (
-    !folder ||
-    !inWorkspace(folder, folder) ||
-    dirname(folder) === folder ||
-    inWorkspace(home, folder)
-  )
+  if (!folder || !inWorkspace(folder, folder) || dirname(folder) === folder || within(home, folder))
     throw Error('WORKSPACE_REQUIRED');
   const parent = rules ? folder : join(home, sub);
   if (!localPath(parent)) throw Error('INVALID_FOLDER');
@@ -221,14 +227,19 @@ export function setupActions(root: string, base: string) {
   const previews = new Map<string, { stamp: string; until: number }>();
   return (agent: string, action: string, client: string, ticket: string) => {
     if (action === 'clientTargets') {
-      const targets = Object.keys(clients).map((key) => {
-        const t = target(root, key as Client);
-        return {
-          key,
-          label: t.label,
-          path: t.path,
-          exists: !!lstatSync(t.path, { throwIfNoEntry: false }),
-        };
+      const targets = Object.keys(clients).flatMap((key) => {
+        try {
+          const t = target(root, key as Client);
+          return {
+            key,
+            label: t.label,
+            path: t.path,
+            exists: !!lstatSync(t.path, { throwIfNoEntry: false }),
+          };
+        } catch (e) {
+          if (e instanceof Error && e.message === 'WORKSPACE_REQUIRED') throw e;
+          return [];
+        }
       });
       return { targets };
     }

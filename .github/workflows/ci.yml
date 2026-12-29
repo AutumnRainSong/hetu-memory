@@ -133,6 +133,9 @@ jobs:
             assert.ok(ready);
           } finally {app.kill()}
           NODE
+      - name: Check 5 and 10 parallel clients against packaged JavaScript
+        shell: bash
+        run: HeTu/runtime/node scripts/benchmark-collaboration.mjs 12 --bundle
       - name: Verify native windows and per-user installer
         if: runner.os == 'Windows'
         shell: pwsh
