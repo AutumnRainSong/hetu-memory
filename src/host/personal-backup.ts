@@ -1,3 +1,4 @@
+import { readJsonFile } from './read-json.ts';
 import { dataRoot } from './layout.ts';
 // A personal archive is restored into a fresh directory, never merged or used as a transfer package.
 import {
@@ -18,7 +19,6 @@ import {
   writeFileSync,
   mkdirSync,
   rmSync,
-  readFileSync,
   renameSync,
   mkdtempSync,
   existsSync,
@@ -50,6 +50,7 @@ const safe = (s: string) =>
 // authenticated archive. Validate its schema before executing any writes.
 function resetLocal(db: Db) {
   db.exec(`BEGIN IMMEDIATE;
+    ${db.prepare("SELECT 1 FROM sqlite_master WHERE name='memory_hits'").get() ? 'DELETE FROM memory_hits;' : ''}
     DELETE FROM observation; DELETE FROM observed_files;
     DELETE FROM work_presence; DELETE FROM work_drafts; DELETE FROM memory_access;
     UPDATE memory_basis SET fetched=NULL,ticket=NULL,execution=NULL;
@@ -58,7 +59,10 @@ function resetLocal(db: Db) {
 function verifySchema(db: Db) {
   const expected = new DatabaseSync(':memory:');
   try {
-    runMigrations(expected);
+    // Older 021 archives must match the full historical schema before any upgrade writes.
+    const version = db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v;
+    if (version !== 21 && version !== 22) throw Error('INVALID_BACKUP');
+    runMigrations(expected,{target:version});
     const shape = (d: Db) =>
       d
         .prepare(
@@ -78,7 +82,7 @@ function verifySchema(db: Db) {
   }
 }
 function referenced(db: Db, root: string) {
-  const { workspace, project } = JSON.parse(readFileSync(join(root, 'project.json'), 'utf8'));
+  const { workspace, project } = readJsonFile(join(root, 'project.json'));
   const invalid = () => {
     throw Error('INVALID_BACKUP');
   };

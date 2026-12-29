@@ -96,6 +96,7 @@ import { migration as m017 } from './migrations/017_search.ts';
 import { migration as m018 } from './migrations/018_plans.ts';
 import { migration as m019 } from './migrations/019_dispatch.ts';
 import { migration as m020 } from './migrations/020_collaboration.ts';
+import { migration as m022 } from './migrations/022_memory_priority.ts';
 import { migration as m021 } from './migrations/021_continuity.ts';
 export const MIGRATIONS: Migration[] = [
   m001 as Migration,
@@ -119,6 +120,7 @@ export const MIGRATIONS: Migration[] = [
   m019,
   m020,
   m021,
+  m022,
 ];
 
 function ensureMetaTable(db: Db): void {
@@ -194,14 +196,15 @@ export function runMigrations(
   if ([...applied].some((v) => !MIGRATIONS.some((m) => m.version === v)))
     throw Error('NEWER_SCHEMA');
   const ran: number[] = [];
-  if (applied.has(19) && !applied.has(21) && (opts.target ?? 21) >= 21) {
+  const target = Math.min(opts.target ?? 22, 22);
+  if (applied.has(19) && !applied.has(target) && target >= 21) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const seen = appliedVersions(db);
-      if (!seen.has(21)) {
-        snapshotBeforeUpgrade(db, seen.has(20) ? 20 : 19);
-        for (const m of [m020, m021]) {
-          if (seen.has(m.version)) continue;
+      if (!seen.has(target)) {
+        snapshotBeforeUpgrade(db, seen.has(21) ? 21 : seen.has(20) ? 20 : 19);
+        for (const m of [m020, m021, m022]) {
+          if (m.version > target || seen.has(m.version)) continue;
           if (typeof m.up === 'function') m.up(db, opts);
           else db.exec(m.up);
           db.prepare('INSERT INTO schema_migrations(version,name) VALUES(?,?)').run(

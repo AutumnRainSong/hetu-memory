@@ -1,3 +1,4 @@
+import { readJsonFile } from './read-json.ts';
 import { runMigrations } from '../storage/migrate.ts';
 import { mainPath } from '../storage/persist.ts';
 import { ownerKeyFor } from '../storage/blob-store.ts';
@@ -77,7 +78,7 @@ function verify(source: DatabaseSync, dir: string, files: Map<string, string>) {
 // allow-listed database in memory. No private pages, old journals or unused
 // attachments ever enter the worktree, even temporarily.
 function copyShared(root: string, dir: string, file: string) {
-  const { workspace, project } = JSON.parse(readFileSync(join(root, 'project.json'), 'utf8'));
+  const { workspace, project } = readJsonFile(join(root, 'project.json'));
   const clean = new DatabaseSync(':memory:');
   const files = new Map<string, string>();
   try {
@@ -105,6 +106,7 @@ function copyShared(root: string, dir: string, file: string) {
         'INSERT INTO main.search_terms SELECT t.* FROM old.search_terms t JOIN main.nodes n USING(revision_id);' +
         "INSERT INTO main.edges SELECT e.* FROM old.edges e WHERE e.type='link' AND e.[from] IN (SELECT node_id FROM main.nodes) AND e.[to] IN (SELECT node_id FROM main.nodes);",
     );
+    clean.exec('INSERT INTO main.memory_priority SELECT p.* FROM old.memory_priority p JOIN main.nodes n ON n.revision_id=p.revision');
     clean.exec('DETACH DATABASE old');
     const base = join(root, 'blobs');
     mkdirSync(join(dir, 'blobs'), { mode: 0o700 });

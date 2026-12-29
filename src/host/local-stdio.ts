@@ -6,6 +6,11 @@ import { openLocalProject } from './local-project.ts';
 import { log, reason } from './log.ts';
 try {
   const [, , root, alias, id] = process.argv;
+  if (process.argv[5] === '--workspace-only') {
+    const { inWorkspace }=await import('./client-setup.ts');
+    const { location }=await import('./layout.ts');
+    if(!alias || !inWorkspace(process.cwd(),location(root).folder))throw Error('WORKSPACE_REQUIRED');
+  }
   if (alias !== undefined) {
     if (
       !aliasPattern.test(alias) ||

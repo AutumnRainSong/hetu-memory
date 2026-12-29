@@ -22,7 +22,7 @@ partial class Workspace : Window {
  readonly string[] icons={"\uE80F","\uE8F1","\uE8B7","\uE716","\uE9D9","\uE8FD","\uE713","\uE9D5"};
  readonly List<Button> menu=new List<Button>();
  readonly DispatcherTimer hideToast=new DispatcherTimer{Interval=TimeSpan.FromSeconds(7)};
- Button project;
+ Button project,refresh;
  static Color Col(string s){return (Color)ColorConverter.ConvertFromString(s);}
  static Brush BrushOf(string s){var b=new SolidColorBrush(Col(s));b.Freeze();return b;}
  static LinearGradientBrush Blend(string a,string b,double angle=55){return new LinearGradientBrush(Col(a),Col(b),angle);}
@@ -162,7 +162,7 @@ partial class Workspace : Window {
   var header=Put(content,new DockPanel{Margin=new Thickness(2,6,0,19)});DockPanel.SetDock(header,Dock.Top);
   var right=Put(header,new StackPanel{Orientation=Orientation.Horizontal});DockPanel.SetDock(right,Dock.Right);
   project=Btn(right,"切换项目",()=>Go(2));project.MaxWidth=285;
-  Btn(right,"说明书",Manual);Btn(right,"刷新",()=>Go(page,false));Put(header,title);
+  Btn(right,"说明书",Manual);refresh=Btn(right,"刷新",()=>Go(page,false));nav.IsEnabled=project.IsEnabled=refresh.IsEnabled=false;Put(header,title);
   Put(content,banner);DockPanel.SetDock(banner,Dock.Top);banner.Child=toast;
   hideToast.Tick+=(s,e)=>{banner.Visibility=Visibility.Collapsed;hideToast.Stop();};
   scroll.Content=body;scroll.Padding=new Thickness(0,0,7,0);Put(content,scroll);

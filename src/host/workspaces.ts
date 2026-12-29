@@ -1,7 +1,8 @@
+import { readJsonFile } from './read-json.ts';
+import { runtimeOptions } from './runtime-options.ts';
 import {localPath} from './source-package.ts';
 import {
   existsSync,
-  readFileSync,
   readdirSync,
   realpathSync,
   lstatSync,
@@ -77,7 +78,7 @@ export function requests() {
         const file = join(dir, id);
         const st = lstatSync(file);
         if (!st.isFile() || st.size > 8192) return [];
-        const { folder, at } = JSON.parse(readFileSync(file, 'utf8'));
+        const { folder, at } = readJsonFile(file);
         if (!Number.isSafeInteger(at) || at > Date.now()+5000 || Date.now() - at > 600000) {
           rmSync(file);
           return [];
@@ -140,7 +141,7 @@ export function desktopStatus(root: string) {
           quote(nativeApp()) +
           " -WorkingDirectory (Get-Location).Path -ArgumentList '--offer' -PassThru -Wait; if ($hetuRequest.ExitCode -eq 0) { '目录已发送。请到河图确认路径，再添加 Agent。' } else { throw '未发送目录。请在河图中手动打开工作文件夹。' }"
         : quote(process.execPath) +
-          ' --disable-warning=ExperimentalWarning --experimental-transform-types ' +
+          ' ' + runtimeOptions.join(' ') + ' ' +
           quote(fileURLToPath(new URL('../../scripts/hetu.mjs', import.meta.url))) +
           ' --offer-workspace',
   };
@@ -164,7 +165,7 @@ export function remember(root: string) {
 }
 export function latest() {
   try {
-    const last = JSON.parse(readFileSync(join(home(), 'recent.json'), 'utf8')).root;
+    const last = readJsonFile(join(home(), 'recent.json')).root;
     const found = catalog().find((p) => p.root === last);
     if (found) { dataRoot(found.root); return found.root; }
   } catch {

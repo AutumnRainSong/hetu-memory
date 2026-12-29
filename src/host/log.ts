@@ -13,6 +13,8 @@ function category(e: unknown) {
   const s = e instanceof Error ? e.message : '';
   if (
     [
+      'WORKSPACE_REQUIRED','CONFIG_CONFLICT','INVALID_CONFIG','SOURCE_CHANGED','UNSAFE_FILE','PIN_LIMIT',
+      'MCP_NOT_INITIALIZED',
       'invalid grant',
       'NOT_CONNECTED',
       'SESSION_BUSY',

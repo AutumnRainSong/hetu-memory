@@ -1,3 +1,4 @@
+import { runtimeOptions } from '../src/host/runtime-options.ts';
 // This smoke test never opens an existing library, reads a real conversation or sends a report.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -23,7 +24,7 @@ const report = {
   status: 'FAIL',
   checks: [],
 };
-const options = ['--experimental-transform-types'];
+const options = runtimeOptions;
 const env = { ...process.env, HOME: scratch, USERPROFILE: scratch };
 for (const k of Object.keys(env)) if (k.startsWith('HETU_')) delete env[k];
 for (const k of Object.keys(process.env)) if (k.startsWith('HETU_')) delete process.env[k];

@@ -1,3 +1,4 @@
+import { readJsonFile } from './read-json.ts';
 import {
   existsSync,
   lstatSync,
@@ -24,7 +25,7 @@ export function location(root: string): Location {
   const pending = join(root, 'relocation.pending.json');
   if (existsSync(pending)) {
     regular(pending);
-    const next = JSON.parse(readFileSync(pending, 'utf8'));
+    const next = readJsonFile(pending);
     const old = new DatabaseSync(join(root, 'memory.sqlite'), { readOnly: true });
     try {
       if (old.prepare("SELECT 1 FROM sqlite_master WHERE name='hetu_relocated'").get()) {
@@ -38,7 +39,7 @@ export function location(root: string): Location {
   }
   if (!existsSync(file)) return { folder: '' };
   regular(file);
-  const value = JSON.parse(readFileSync(file, 'utf8'));
+  const value = readJsonFile(file);
   if (!isAbsolute(value.folder) || ('localId' in value && !/^[a-f0-9-]{36}$/.test(value.localId)))
     throw Error('INVALID_PROJECT');
   return value;

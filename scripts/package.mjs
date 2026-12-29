@@ -1,6 +1,8 @@
+import { buildAcl } from './build-acl.mjs';
 import { readFileSync, copyFileSync, cpSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { compileRuntime } from './compile-runtime.mjs';
 // Only copy runtime files for the target platform. Exclude dependency installers.
 const bge = 'models/bge';
 const win = process.platform === 'win32';
@@ -27,6 +29,7 @@ for (const name of [
   cpSync(join(bge, name), join(out, bge, name), { recursive: true });
 }
 if (win) {
+  buildAcl(join(out,'runtime','HeTuAclFast.exe'));
   const compiler = join(
     process.env.WINDIR,
     'Microsoft.NET',
@@ -58,6 +61,7 @@ if (win) {
       join('scripts', 'HeTu.cs'),
       join('scripts', 'Glass.cs'),
       join('scripts', 'Workspace.cs'),
+      join('scripts', 'Workspace.Agents.cs'),
     ],
     { stdio: 'inherit' },
   );
@@ -101,19 +105,20 @@ for (const entry of ['README.md', 'docs/SETUP.md', 'docs/ENDPOINT.md']) {
   const to = entry === 'README.md' ? 'HeTu-Guide.pdf' : '(../HeTu-Guide.pdf)';
   writeFileSync(path, readFileSync(path, 'utf8').replaceAll(from, to));
 }
+compileRuntime(out);
 execFileSync(
   process.execPath,
   [process.env.npm_execpath, 'ci', '--omit=dev', '--ignore-scripts', '--no-audit'],
   { cwd: out, stdio: 'inherit' },
 );
-execFileSync(exe, ['--experimental-transform-types', join(out, 'scripts', 'hetu.mjs'), '--help'], {
+execFileSync(exe, ['--disable-warning=ExperimentalWarning', join(out, 'scripts', 'hetu.mjs'), '--help'], {
   stdio: 'inherit',
 });
 
 if(win) {
   writeFileSync(join(out,'HeTu-Check.cmd'),[
-    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --disable-warning=ExperimentalWarning --experimental-transform-types "%~dp0scripts\\device-check.mjs"',
+    '@echo off','chcp 65001 >nul','"%~dp0runtime\\node.exe" --disable-warning=ExperimentalWarning "%~dp0scripts\\device-check.mjs"',
     'if errorlevel 1 echo Check failed. Please keep this window open.','pause',''
   ].join('\r\n'));
-  execFileSync(exe,['--experimental-transform-types',join(out,'scripts','device-check.mjs'),'--ci'],{stdio:'inherit'});
+  execFileSync(exe,['--disable-warning=ExperimentalWarning',join(out,'scripts','device-check.mjs'),'--ci'],{stdio:'inherit'});
 }

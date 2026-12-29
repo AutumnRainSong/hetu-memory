@@ -1,5 +1,6 @@
+import { readJsonFile } from './read-json.ts';
 import { createHash } from 'node:crypto';
-import { readFileSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJson } from './local-project.ts';
 import { activeConnection } from './guard.ts';
@@ -20,7 +21,7 @@ type Note = {
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
 export function readSignal(file: string) {
   try {
-    if (activeConnection(file)) return JSON.parse(readFileSync(file, 'utf8'));
+    if (activeConnection(file)) return readJsonFile(file);
   } catch {}
   return null;
 }

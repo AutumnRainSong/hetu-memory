@@ -1,3 +1,4 @@
+import {pinnedRefs} from './memory-priority.ts';
 import { budgetFrame } from './context-output.ts';
 import { outstanding } from '../coordination/basis.ts';
 import { activity, type Activity } from './collaboration.ts';
@@ -183,6 +184,12 @@ async function collect(
       if (note && !note.directed) add('upstream', note);
     }
   }
+  const pins = pinnedRefs(host);
+  for(const ref of pins){
+    if(seen.has(ref))continue;
+    const note=await read(ref);
+    if(note&&!note.directed)add('history',note);
+  }
   const { authContext: a } = host.principal();
   const lookup = async (text: string) =>
     (await host.sp.query({ text, limit: 8, scope: { layer: 'project', project_id: host.project } }, a)).slice(
@@ -241,7 +248,7 @@ async function collect(
     rows,
     work,
     sources,
-    decisions,
+    decisions, pins,
   };
 }
 
@@ -386,7 +393,8 @@ function current(host: Host, snapshot: Awaited<ReturnType<typeof collect>>, inst
     const work = instance ? activity(host, instance) : undefined;
     if (
       digest(work ?? null) !== digest(snapshot.work ?? null) ||
-      digest(decisionRefs(host, work)) !== digest(snapshot.decisions)
+      digest(decisionRefs(host, work)) !== digest(snapshot.decisions) ||
+      digest(pinnedRefs(host)) !== digest(snapshot.pins)
     )
       return false;
     const proposal = db.prepare(
