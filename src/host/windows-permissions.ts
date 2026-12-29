@@ -27,11 +27,17 @@ export function restrictNewDirectory(directory: string) {
 // compiler as the Windows build and cache by source digest, beside dependencies.
 function helper() {
   const base = fileURLToPath(new URL('../../', import.meta.url));
+  // Keep --install on the separate read-only validator. Never retry a rejected
+  // native check through a different implementation.
+  const native = join(base, 'runtime', 'HeTuAclFast.exe');
+  if (existsSync(native)) return native;
   const bundled = join(base, 'runtime', 'HeTuAcl.exe');
   if (existsSync(bundled)) return bundled;
   const source = join(base, 'src', 'host', 'WindowsAcl.cs');
   const key = createHash('sha256').update(readFileSync(source)).digest('hex');
   const cache = join(base, 'node_modules', '.cache', 'hetu');
+  const tested = join(cache,'HeTuAclFast.exe');
+  if(process.env.VITEST && existsSync(tested))return tested;
   const target = join(cache, key + '.exe');
   if (existsSync(target)) return target;
   mkdirSync(cache, { recursive: true });
@@ -55,7 +61,7 @@ function helper() {
 const transient = /[\\/]memory\.sqlite-(?:wal|shm|journal)$/i;
 export function securePaths(files: string[], verifyParent?: string) {
   const lines: string[] = [];
-  for (const file of files) {
+  for (const file of new Set(files)) {
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat && transient.test(file)) continue;
     if (

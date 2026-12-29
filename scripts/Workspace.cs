@@ -17,11 +17,20 @@ using D=System.Collections.Generic.Dictionary<string,object>;
 using Forms=System.Windows.Forms;
 
 partial class Workspace {
+ enum ConnectionState { Connecting,Online,Offline }
+ ConnectionState connection=ConnectionState.Connecting;
+ int backgroundTicks;
+ public int OnlineCount { get; private set; }
+ void Counts(D snapshot){
+   OnlineCount=Rows(snapshot,"links").Count(l=>S(l,"status")=="MCP 通道在线")+(B(snapshot,"mcp")?1:0);
+ }
  string saveRequest="";
  string server,auth,query="",draft="",setup="",lastPulse="",filter="";
  D state,doc,current;
  readonly TextBlock serviceStatus=Text("○  正在连接",13,Muted,true);
  public void Service(bool online){
+   connection=online?ConnectionState.Online:ConnectionState.Offline;
+   if(!online)OnlineCount=0;
    serviceStatus.Text=online?"●  本机服务在线":"○  本机服务已断开";
    serviceStatus.Foreground=BrushOf(online?Sea:Rust);
  }
@@ -58,6 +67,7 @@ partial class Workspace {
    saveRequest=query=draft=setup=filter="";offset=part=0;dirty=false;
  }
  async Task<D> Call(string path,object request){
+   if(string.IsNullOrEmpty(server)||string.IsNullOrEmpty(auth))throw new Exception("正在连接本机服务，请稍候。");
    string endpoint=server,key=auth;
    var response=await Task.Run(()=>{
      var json=new JavaScriptSerializer{MaxJsonLength=16777216,RecursionLimit=60};
@@ -83,7 +93,9 @@ partial class Workspace {
    if(endpoint==server)Service(true);
    return response;
  }
- static string Failure(string code){
+ string Failure(string code){
+   var tip=S(O(state,"messages"),code);
+   if(tip!="")return tip;
   switch(code){
    case "STALE_DEPENDENCY":return "依赖已更新，请在看板退回复核，核对新结论后再提交。";
    case "STALE_TASK_REVISION":return "任务已经变化，请刷新后重试。";
@@ -123,7 +135,7 @@ partial class Workspace {
    finally{busy=false;Mouse.OverrideCursor=null;}
  }
  void Go(int index,bool reset=true){
-   if(busy)return;
+   if(busy||connection==ConnectionState.Connecting)return;
    if(dirty&&index!=page&&!Confirm("还有未保存的设置，确定放弃更改？"))return;
    if(dirty&&index==page){Notify("请先保存设置或选择恢复原值。");return;}
    dirty=false;
@@ -133,7 +145,7 @@ partial class Workspace {
  async Task Load(int index,bool reset){
    var next=await PanelCall(new{action="status",logs=index==7,usage=index==6});
    var content=await Call("snapshot",new{query=index==1?query:"",offset=index==5?offset:0});
-   state=next;doc=content;current=O(O(state,"desktop"),"current");page=index;
+   state=next;Counts(next);doc=content;current=O(O(state,"desktop"),"current");page=index;
    lastPulse=Pulse(state);
    Render(reset);
  }
@@ -273,10 +285,23 @@ partial class Workspace {
     var c=Card(body);var item=O(m,"card");var revision=S(m,"id");
     Say(c,(B(m,"decision")?"已采纳的决定":"项目记录")+"    ·    "+Agent(S(item,"agent"))+"    ·    "+Date(V(item,"at")),13,Sea);
     Say(c,S(item,"text"),16,Ink);
+    var pref=O(m,"priority");var types=O(doc,"categories");
+    if(pref.Count!=0){
+      string last=S(pref,"lastAgent");
+      Say(c,(B(pref,"pinned")?"已置顶   ·   ":"")+S(types,S(pref,"category"))+"   ·   近 7 天召回 "+S(pref,"hits")+" 次"+(last==""?"":"   ·   最近由 "+Agent(last)+" 读取"),13,Muted);
+    }
     if(B(item,"damaged")||S(item,"state")!="FULL"||B(m,"decision"))continue;
     var actions=Row(c);string request=Guid.NewGuid().ToString();
     if(B(doc,"create"))Btn(actions,"以此创建任务",()=>{offset=0;Act(new{goal=revision,request},"create",5);});
     if(!B(doc,"write"))continue;
+    if(pref.Count!=0&&B(doc,"manage"))Btn(actions,"分类与置顶",()=>{
+      StackPanel box;var modal=Dialog("分类与置顶",out box);
+      Heading(box,"分类与置顶");Say(box,"最多置顶三条。置顶会优先带入项目背景，仍受权限和记忆用量限制。");
+      var type=Put(box,new ComboBox{ItemsSource=types,DisplayMemberPath="Value",SelectedValuePath="Key",SelectedValue=S(pref,"category"),MinHeight=32});
+      var pin=Check(box,"置顶这条记忆",B(pref,"pinned"));
+      Btn(Row(box),"保存",()=>{modal.DialogResult=true;},true);
+      if(modal.ShowDialog()==true)Act(new{action="prioritize",revision,category=Convert.ToString(type.SelectedValue),pinned=pin.IsChecked==true,expected=V(pref,"expected")});
+    });
     Btn(actions,"纠正",()=>{
       var text=Prompt("纠正记录","请填写完整的新内容。旧内容和相关派生记录将退出正常召回。","",5);
       if(string.IsNullOrWhiteSpace(text))return;
@@ -423,105 +448,6 @@ partial class Workspace {
    Copy("请在当前项目根目录的 PowerShell 中执行以下命令，仅向河图发送目录。请提醒我回到河图确认并另行授权。\n"+S(O(state,"desktop"),"command"));
    Notify("目录请求指令已复制。发给本机助手执行，10 分钟内回到这里确认。");
  }
- void Setup(D r){
-   var config=O(r,"config");setup=O(config,"mcpServers").Keys.First();
-   var json=new JavaScriptSerializer().Serialize(config);
-   Clipboard.SetText(json);
-   Notify("已复制接入配置。仅粘贴到客户端的 MCP 设置，请勿发到聊天窗口。");
- }
- void Agents(){
-  var top=Card(body,"连接到「"+S(current,"title")+"」");
-  Say(top,S(current,"folder")==""?"当前未关联工作文件夹，请先核对项目。":S(current,"folder"));
-  Say(top,"发送目录只提供路径。添加助手并保存配置后，点「检查连接」。在线后复制验证指令，核对最近读取时间和助手回答。");
-  var row=Row(top);
-  if(!B(state,"locked"))Btn(row,"添加 Agent",()=>{
-   var label=Prompt("添加 Agent","允许新助手读写「"+S(current,"title")+"」的共享记忆？\n确认后将复制配置。可填备注，例如开发助手，留空会自动分配身份。");
-   if(label!=null)Run(async()=>{
-    var r=await PanelCall(new{action="enroll",client="mcp",label});await Load(3,true);Setup(r);Render(false);
-   });
-  },true);
-  Btn(row,"从 Agent 获取目录",Request);Btn(row,"检查连接",()=>Go(3,false));
-  if(B(state,"mcp"))Say(top,"默认工具通道在线",14,Sea);
-  var links=Rows(state,"links");
-  if(!links.Any())Say(top,"还没有添加助手。目录申请只提供路径，确认后请点击「添加 Agent」。");
-  foreach(var link in links.OrderByDescending(l=>S(l,"agent")==setup)){
-   string agent=S(link,"agent");var access=O(link,"access");var c=Card(body,Agent(agent));
-   bool online=S(link,"status")=="MCP 通道在线",mcp=S(link,"client")=="mcp";
-   Say(c,mcp?(online?(V(access,"last_read")==null?"通道在线，尚未读取。请复制验证指令":"通道在线，已读取项目记忆"):"尚未连通或客户端已关闭"):S(link,"status"),15,online?Sea:Muted,true);
-   Say(c,"最近读取    "+Date(V(access,"last_read"))+"      最近写入    "+Date(V(access,"last_write")),13);
-   if(B(state,"locked"))continue;
-   var actions=Row(c);
-   if(mcp){
-     if(!online||setup==agent)Say(c,"打开客户端的 MCP 设置，合并复制的 mcpServers，保留已有服务。保存并重启客户端，再检查连接。配置包含授权，请勿发送给模型。");
-     Btn(actions,online?"复制验证指令":"继续连接，复制配置",()=>{
-       if(online)Copy("请调用当前项目河图服务 "+agent+" 的 sync_context，报告实际读取结果和所属项目。若没有工具请说明，不写入虚构进度。");
-       else Run(async()=>{Setup(await PanelCall(new{action="resumeMcp",agent}));});
-     },true);
-     Btn(actions,"复制 Codex 配置",()=>Run(async()=>{
-       var config=O(await PanelCall(new{action="resumeMcp",agent}),"config");
-       var service=O(O(config,"mcpServers"),agent);
-       Func<string,string> quote=value=>"\""+value.Replace("\\","\\\\").Replace("\"","\\\"")+"\"";
-       Copy("[mcp_servers."+agent+"]\r\ncommand = "+quote(S(service,"command"))+"\r\nargs = ["+string.Join(", ",A(service,"args").Cast<string>().Select(quote))+"]\r\n");
-       Notify("已复制 TOML。粘贴到 Codex 的 config.toml 中，若已有同名配置请替换该段。保存并重启客户端。");
-     }));
-     Btn(actions,"分项配置",()=>Run(async()=>{
-       var config=O(await PanelCall(new{action="resumeMcp",agent}),"config");var service=O(O(config,"mcpServers"),agent);
-       StackPanel box;var modal=Dialog("仅限本机 MCP 设置",out box);
-       Say(box,"传输方式选 stdio，依次填入服务名、程序和各项参数。请勿发到聊天窗口。",14,Rust);
-       int n=0;foreach(string value in new[]{agent,S(service,"command")}.Concat(A(service,"args").Cast<string>())){
-         var f=Field(box,value);f.IsReadOnly=true;
-         Btn(box,n==0?"复制服务名":n==1?"复制程序路径":"复制参数 "+(n-1),()=>Clipboard.SetText(value));n++;
-       }modal.ShowDialog();
-     }));
-   }
-   var settings=More(c,"接续设置、原文与断开连接");
-   Say(settings,"服务名    "+agent);
-   var modes=new[]{"priority","compatible","exclusive"};var words=new[]{"河图优先","兼容","独占（需要客户端支持）"};
-   var choices=Row(settings);
-   for(int i=0;i<(mcp?3:2);i++){
-     string mode=modes[i];
-     Btn(choices,words[i],()=>{if(mode!="exclusive"||Confirm("须由宿主关闭其原生长期记忆，河图不能代替它执行。继续？"))Act(new{action="access",agent,mode,capture=B(access,"capture")});},mode==S(access,"mode"));
-   }
-   var buttons=Row(settings);bool captured=B(access,"capture");
-   Btn(buttons,captured?"停止留存":"留存原文",()=>{
-    if(captured||Confirm("已获参与人授权？今后符合条件的片段将加密保存在项目库，密钥在同一目录，不补录旧对话。"))Act(new{action="access",agent,mode=S(access,"mode"),capture=!captured});
-   });
-   Btn(buttons,"回查原文",()=>Sources(agent,null));
-   Btn(buttons,"断开连接",()=>{
-     if(!Confirm("断开 "+Agent(agent)+"？保留历史，客户端中的旧配置也需手动移除。"))return;
-     var folder=!mcp&&S(link,"folder")==""?Folder():"";
-     if(folder!=null)Act(new{action="disconnect",agent,name=S(link,"name"),folder});
-   });
-  }
-  var retired=More(body,"身份注销与私有数据清理");
-  Say(retired,"先移交未结任务并断开连接。注销会停用身份，删除本机已留存的原文，保留公共贡献。");
-  Btn(Row(retired),"先备份项目",BackupPage);
-  foreach(var a in Rows(state,"agents")){
-    var agent=S(a,"agent_id");
-    Say(retired,agent+(B(a,"disabled")?"  · 已注销":"  · 待办 "+N(a,"pending")));
-    if(!B(a,"disabled")&&N(a,"pending")==0&&!links.Any(l=>S(l,"agent")==agent))
-     Btn(retired,"注销身份",()=>{if(Require("永久注销此身份，无法撤销。",agent))Act(new{action="retire",agent,confirm=agent});});
-    if(B(a,"disabled")&&B(state,"privateHost"))
-     Btn(retired,"清除本机私有库",()=>{var confirm="清除 "+agent;if(Require("先关闭私有库，仅清除此设备中的独立私有笔记。",confirm))Act(new{action="purge",agent,confirm});});
-  }
- }
- void Sources(string agent,object before){
-  Run(async()=>{
-   var r=await PanelCall(new{action="sources",agent,before});var items=Rows(r,"rows").ToList();
-   StackPanel p;var w=Dialog("原始片段 · "+Agent(agent),out p);
-   Say(p,"只显示已授权留存的片段。已纠正内容不一定反映在原始对话中。");
-   if(items.Count==0)Say(p,"没有更早的记录。");
-   foreach(var item in items){
-    Rule(p);Say(p,(S(item,"role")=="user"?"用户":"助手")+"  ·  "+Date(V(item,"at")),14,Sea,true);
-    Say(p,S(item,"body"));Btn(p,"移除原文",()=>{
-     if(!Confirm("只删除这条本机原文，共享进度和外部备份仍保留。"))return;
-     w.Close();Dispatcher.BeginInvoke(new Action(()=>Act(new{action="eraseTurn",agent,id=V(item,"id"),hash=S(item,"hash"),confirm="删除原文"})));
-    });
-   }
-   if(items.Count==8)Btn(p,"更早的片段",()=>{w.Close();Dispatcher.BeginInvoke(new Action(()=>Sources(agent,V(items.Last(),"id"))));});
-   w.ShowDialog();
-  });
- }
  void Activity(){
   var info=O(state,"collaboration");var c=Card(body,"正在进行的工作");
   Say(c,"助手主动登记工作范围后显示在这里。重叠提醒不会锁定文件。");
@@ -599,7 +525,7 @@ partial class Workspace {
    var advice=Check(config,"提供工作方式建议，不自动派发任务",B(state,"advice"));
    var semantic=Check(config,"用本地语义模型复核模糊任务",B(state,"semantic"));
    if(!B(O(state,"model"),"nativeReady")){
-     semantic.IsEnabled=false;
+     semantic.IsEnabled=false;semantic.IsChecked=false;
      Say(config,"当前系统不支持 BGE，已自动使用轻量模型。项目记忆和助手接入仍可正常使用。",13,Muted);
    }
    var save=Check(config,"保存事件回复摘录并允许接手本地任务",B(state,"autoSave"));
@@ -608,7 +534,7 @@ partial class Workspace {
    var row=Row(config);
    Btn(row,"保存设置",()=>{
      int tokenCap;if(!int.TryParse(cap.Text,out tokenCap)||tokenCap<0||tokenCap>32768||(tokenCap>0&&tokenCap<128)){Notify("请填 0 或 128 至 32768 的整数。",true);return;}
-     Run(async()=>{await PanelCall(new{action="preferences",level=(int)slider.Value,tokenCap,prefixReuse=reuse.IsChecked==true,advice=advice.IsChecked==true,semantic=semantic.IsChecked==true,autoSave=save.IsChecked==true,vectorInt8=vector.IsChecked==true});dirty=false;await Load(6,false);Notify("设置已保存。已连接的客户端请重启。");});
+     Run(async()=>{await PanelCall(new{action="preferences",level=(int)slider.Value,tokenCap,prefixReuse=reuse.IsChecked==true,advice=advice.IsChecked==true,semantic=semantic.IsEnabled?semantic.IsChecked==true:B(state,"semantic"),autoSave=save.IsChecked==true,vectorInt8=vector.IsChecked==true});dirty=false;await Load(6,false);Notify("设置已保存。已连接的客户端请重启。");});
    },true);
    Btn(row,"恢复原值",()=>{dirty=false;Go(6,false);});
    var usage=O(state,"usage");var model=O(state,"model");var perf=Card(body,"本机用量");
@@ -619,6 +545,16 @@ partial class Workspace {
   var box=Card(body,"本机运行状况");
   Say(box,"数据库版本 "+S(state,"schema")+"   ·   可用空间 "+S(state,"free")+" MiB");
   var tools=Row(box);Btn(tools,"检查数据库",()=>Act(new{action="check"}),true);Btn(tools,"操作说明书",Manual);
+  Btn(tools,"导出脱敏诊断包",()=>{
+    var file=new Microsoft.Win32.SaveFileDialog{FileName="HeTu-diagnostics.json",Filter="诊断摘要|*.json",OverwritePrompt=true};
+    if(file.ShowDialog(this)!=true)return;
+    try{
+      var textJson=new JavaScriptSerializer().Serialize(O(state,"diagnostic"));
+      using(var writer=new StreamWriter(new FileStream(file.FileName,FileMode.CreateNew,FileAccess.Write),new UTF8Encoding(false)))writer.Write(textJson);
+      Notify("已导出版本、系统和最近运行记录的分类计数。未包含原文、路径或身份。");
+    }catch(IOException){Notify("无法新建文件。请改用未占用的新文件名。",true);}
+    catch(UnauthorizedAccessException){Notify("请换一个可以写入的目录。",true);}
+  });
   Say(box,"按错误码、事件名称或追踪号筛选",13);var search=Field(box,filter);search.ToolTip="输入错误码、事件或追踪号";
   var only=Check(box,"只看异常",errorsOnly);var display=Card(body,"最近运行记录");
   var list=Put(display,new StackPanel());var copy=Btn(tools,"复制筛选结果",()=>{});
@@ -628,9 +564,9 @@ partial class Workspace {
     foreach(var r in Rows(state,"logs")){
      var bad=S(r,"status")=="error"||S(r,"status")=="interrupted";if(errorsOnly&&!bad)continue;
      var line=Date(V(r,"time"))+"    "+S(r,"event")+"    "+S(r,"status")+"    "+S(r,"code");
-     var detail="追踪号  "+S(r,"trace")+(S(r,"ms")==""?"":"     "+S(r,"ms")+" ms");
+     var detail=(S(r,"trace")==""?"":"追踪号  "+S(r,"trace"))+(S(r,"ms")==""?"":"     "+S(r,"ms")+" ms");
      if((line+detail).IndexOf(filter,StringComparison.OrdinalIgnoreCase)<0)continue;
-     Say(list,line,14,bad?Rust:Ink,true);Say(list,detail,12);Rule(list);text.AppendLine(line).AppendLine(detail);
+     Say(list,line,14,bad?Rust:Ink,true);text.AppendLine(line);if(detail!=""){Say(list,detail,12);text.AppendLine(detail);}Rule(list);
     }
     if(text.Length==0)Say(list,"没有匹配的记录。");
   };update();search.TextChanged+=(s,e)=>update();only.Click+=(s,e)=>update();copy.Click+=(s,e)=>{if(text.Length>0)Copy(text.ToString());};
@@ -647,6 +583,7 @@ partial class Workspace {
  public async Task Start(string address,bool smoke){
    testing=smoke;Endpoint(address);busy=true;
    await Load(0,false);
+   nav.IsEnabled=project.IsEnabled=refresh.IsEnabled=true;
    if(smoke){
     string shots=Environment.GetEnvironmentVariable("HETU_SHOTS");
     if(!string.IsNullOrEmpty(shots)&&Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true"){
@@ -670,10 +607,13 @@ partial class Workspace {
    }
    busy=false;
    heartbeat.Tick+=async(s,e)=>{
-     if(!IsVisible||busy||!IsActive||state==null||dirty||page==6||page==7)return;
+     if(busy||state==null)return;
+     bool passive=!IsVisible||!IsActive||dirty||page==6||page==7;
+     if(passive&&++backgroundTicks%5!=0)return;
      busy=true;
      try{
        var fresh=await PanelCall(new{action="status"});
+       Counts(fresh);if(passive)return;
        if(Pulse(fresh)!=lastPulse){
          if(page==0||page==3||page==4||page==5||(page==1&&!(Keyboard.FocusedElement is TextBox)))await Load(page,false);
          else if(A(O(fresh,"desktop"),"offers").Length!=0)Notify("收到了工作目录，请回工作台确认。");

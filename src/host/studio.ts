@@ -347,7 +347,7 @@ function logRows(){
  add(row,'span',r.event);add(row,'small',r.ms===undefined?'':r.ms+' ms');
  const d=add(row,'details','');d.open=bad;add(d,'summary',bad?(r.code||'操作未完成'):'查看详情');
  if(bad)add(d,'p',errors[String(r.code).split(' @ ')[0]]||'请核对目录权限、连接状态与磁盘空间，按追踪号查看相关记录。');
- add(d,'pre',JSON.stringify(r,null,2));
+ add(d,'pre',JSON.stringify({...r,trace:r.trace||undefined},null,2));
  }
 }
 $('logQuery').oninput=logRows;$('severity').onchange=logRows;$('copyLogs').onclick=()=>copy(JSON.stringify(filtered,null,2));

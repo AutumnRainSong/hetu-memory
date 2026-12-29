@@ -1,3 +1,5 @@
+import { readJsonFile } from '../src/host/read-json.ts';
+import { runtimeOptions } from '../src/host/runtime-options.ts';
 import {
   existsSync,
   rmSync,
@@ -36,9 +38,9 @@ export function connect(root, folder, client, remove = false, alias = '') {
   };
   const program = fileURLToPath(new URL('../src/host/hook.ts', import.meta.url));
   const binding = connectionFile(root, cwd, client);
-  const currentLink = existsSync(binding) ? JSON.parse(readFileSync(binding,'utf8')) : {};
+  const currentLink = existsSync(binding) ? readJsonFile(binding) : {};
   const current = currentLink.alias || '';
-  const {agent:base,workspace,project}=JSON.parse(readFileSync(join(root,'project.json'),'utf8'));
+  const {agent:base,workspace,project}=readJsonFile(join(root,'project.json'));
   if (remove) alias = current;
   else {
     if(!alias) alias = existsSync(binding) ? current : 'link-'+randomUUID().replaceAll('-','').slice(0,20);
@@ -49,8 +51,7 @@ export function connect(root, folder, client, remove = false, alias = '') {
   if (alias && !/^[a-z][a-z0-9-]{0,31}$/.test(alias)) throw Error('INVALID_ALIAS');
   const command = [
     process.execPath,
-    '--disable-warning=ExperimentalWarning',
-    '--experimental-transform-types',
+    ...runtimeOptions,
     program,
     realpathSync(root),
     cwd,
@@ -60,7 +61,7 @@ export function connect(root, folder, client, remove = false, alias = '') {
     .map(quote)
     .join(' ');
   const config = existsSync(file)
-    ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    ? readJsonFile(file)
     : {};
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('无法读取配置。');
   config.hooks ??= {};
@@ -82,13 +83,17 @@ export function connect(root, folder, client, remove = false, alias = '') {
     // Legacy hooks omit only the warning switch. Keep all identity fields pinned.
     if (fields[1] === quote('--disable-warning=ExperimentalWarning')) fields.splice(1, 1);
     expected.splice(1, 1);
+    for (const invocation of [fields, expected]) {
+      if (invocation[1] === quote('--experimental-transform-types')) invocation.splice(1, 1);
+      if (invocation[1]) invocation[1] = invocation[1].replace(/hook\.ts"$/, 'hook.mjs"');
+    }
     return (
       fields.length === expected.length &&
       fields.every((v, i) =>
         i === 0 && remove
           ? /[\\/]node(?:\.exe)?"$/i.test(v)
-          : i === 2 && remove
-            ? /[\\/]src[\\/]host[\\/]hook\.ts"$/.test(v)
+          : i === 1 && remove
+            ? /[\\/]src[\\/]host[\\/]hook\.(?:ts|mjs)"$/.test(v)
             : v === expected[i],
       )
     );
@@ -97,7 +102,7 @@ export function connect(root, folder, client, remove = false, alias = '') {
   for (const event of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
     const entries = config.hooks[event] ?? [];
     const candidates = entries.filter((e) =>
-      e.hooks?.some((h) => /[\\/]host[\\/]hook\.ts"/.test(h.command)),
+      e.hooks?.some((h) => /[\\/]host[\\/]hook\.(?:ts|mjs)"/.test(h.command)),
     );
     const owned = candidates.filter((e) => e.hooks.length === 1 && matches(e.hooks[0].command));
     if (candidates.length !== owned.length) throw Error('已有其他河图连接，请先核对项目和助手。');

@@ -91,12 +91,12 @@ jobs:
           cmp HeTu-Guide.pdf ../docs/HeTu-Guide.pdf
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
-          runtime/node --experimental-transform-types --input-type=module <<'NODE'
+          runtime/node --input-type=module <<'NODE'
           import {spawn} from 'node:child_process';
           import {createInterface} from 'node:readline';
-          import {localDecision,similarity} from './src/coordination/semantic.ts';
-          import {tokenCount} from './src/host/context-output.ts';
-          import {openLocalProject,defaultProjectSettings} from './src/host/local-project.ts';
+          import {localDecision,similarity} from './src/coordination/semantic.mjs';
+          import {tokenCount} from './src/host/context-output.mjs';
+          import {openLocalProject,defaultProjectSettings} from './src/host/local-project.mjs';
           import {join} from 'node:path';
           import assert from 'node:assert/strict';
           assert.ok(tokenCount('河图') > 0);
@@ -110,7 +110,7 @@ jobs:
           assert.equal((await localDecision(task)).semantic, undefined);
           const root = join(process.env.RUNNER_TEMP,'smoke');
           openLocalProject(root,defaultProjectSettings);
-          const app=spawn(process.execPath,['--experimental-transform-types','scripts/hetu.mjs','--project',root],{timeout:30000});
+          const app=spawn(process.execPath,['scripts/hetu.mjs','--project',root],{timeout:30000});
           try {
             const output=createInterface({input:app.stdout});
             let ready=false;
@@ -133,6 +133,9 @@ jobs:
             assert.ok(ready);
           } finally {app.kill()}
           NODE
+      - name: Check 5 and 10 parallel clients against packaged JavaScript
+        shell: bash
+        run: HeTu/runtime/node scripts/benchmark-collaboration.mjs 12 --bundle
       - name: Verify native windows and per-user installer
         if: runner.os == 'Windows'
         shell: pwsh
@@ -238,7 +241,7 @@ jobs:
           cat > release-notes.md <<EOF
           ## 河图记忆 v1.1.2 · Windows 原生桌面版
 
-          构建 **$build**　·　本地库 021　·　交换格式 019
+          构建 **$build**　·　本地库 022　·　交换格式 019
 
           **第一次使用 Windows，选 [安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Setup-x64.exe)**。安装后从开始菜单打开河图。右上角「说明书」可以离线查看 [25 页图文指南](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Guide.pdf)。
 

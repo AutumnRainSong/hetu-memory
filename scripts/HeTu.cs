@@ -30,7 +30,7 @@ class HeTu {
    }
  }
  static Process Run(bool offer){
-   var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--disable-warning=ExperimentalWarning --experimental-transform-types \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
+   var start=new ProcessStartInfo(Path.Combine(root,@"runtime\node.exe"),"--disable-warning=ExperimentalWarning \""+Path.Combine(root,@"scripts\hetu.mjs")+"\" "+(offer?"--offer-workspace":"--desktop"));
    start.WorkingDirectory=offer?Environment.CurrentDirectory:root;
    start.CreateNoWindow=true;start.UseShellExecute=false;
    start.RedirectStandardInput=true;start.RedirectStandardOutput=true;
@@ -72,17 +72,19 @@ class HeTu {
      Action reveal=()=>{window.Show();if(window.WindowState==System.Windows.WindowState.Minimized)window.WindowState=System.Windows.WindowState.Normal;window.Activate();};
      Action<int> exit=code=>{quitting=true;tray.Visible=false;app.Shutdown(code);};
      tray.Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-     tray.Text="河图记忆 · 双击打开";
+     tray.Text="河图记忆 · 单击打开";
      tray.Visible=!test;
      menu.Items.Add("打开河图记忆",null,(s,e)=>reveal());
      menu.Items.Add("退出河图",null,(s,e)=>exit(0));
-     tray.ContextMenuStrip=menu;tray.DoubleClick+=(s,e)=>reveal();
+     tray.ContextMenuStrip=menu;tray.MouseClick+=(s,e)=>{if(e.Button==MouseButtons.Left)reveal();};
      var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(450)};
-     window.Closing+=(s,e)=>{if(!quitting&&!test){e.Cancel=true;window.Hide();if(!window.Hinted){window.Hinted=true;tray.ShowBalloonTip(4000,"河图仍在运行","双击托盘图标重新打开，右键可退出。",ToolTipIcon.Info);}}};
+     window.Closing+=(s,e)=>{if(!quitting&&!test){e.Cancel=true;window.Hide();if(!window.Hinted){window.Hinted=true;tray.ShowBalloonTip(4000,"河图仍在运行","单击托盘图标重新打开，右键可退出。",ToolTipIcon.Info);}}};
      node=Run(false);BindService();
      timer.Tick+=(s,e)=>{
        if(quitting)return;
        if(node.HasExited){timer.Stop();window.Service(false);if(!test)MessageBox.Show("本机服务已关闭或授权已到期。请重新打开河图。","河图记忆");exit(2);return;}
+       var hint="河图记忆 · "+window.OnlineCount+" 个 MCP 通道在线 · 单击打开";
+       if(tray.Text!=hint)tray.Text=hint;
        if(activate.WaitOne(0))reveal();
      };
      window.Loaded+=async(s,e)=>{

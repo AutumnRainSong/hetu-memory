@@ -1,3 +1,5 @@
+import { readJsonFile } from './read-json.ts';
+import { runtimeOptions } from './runtime-options.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -208,14 +210,41 @@ function projectTarget(root:string, target:string, existing:boolean) {
 export async function recoverCleanup(root:string) {
   const data=dataRoot(root);
   const {stdout}=await promisify(execFile)(process.execPath,[
-    '--experimental-transform-types', fileURLToPath(new URL('./worker.ts',import.meta.url)), 'cleanup','--once'
+    ...runtimeOptions, fileURLToPath(new URL('./worker.ts',import.meta.url)), 'cleanup','--once'
   ],{windowsHide:true,timeout:30000,env:{
     PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,
     HETU_DB:join(data,'memory.sqlite'),HETU_BLOBS:join(data,'blobs')
   }});
   return JSON.parse(stdout) as {attempted:number;removed:number;failed:number;dead:number};
 }
+import { setupActions } from './client-setup.ts';
+const messages = {
+  WORKSPACE_REQUIRED:'请先在项目管理中选择一个独立的项目文件夹。',
+  INVALID_CONFIG:'无法安全解析现有配置。请检查文件格式、重复键和编码，或使用手动配置。',
+  CONFIG_CONFLICT:'同名配置或协作说明已被修改。已停止操作，请先核对原文件。',
+  SOURCE_CHANGED:'预览已过期或文件有变化。请重新预览再确认。',
+  UNSAFE_FILE:'文件权限或链接不安全。请检查文件归属、硬链接与符号链接。',
+  PIN_LIMIT:'最多同时置顶三条。请先取消一条置顶。',
+  VERIFY_FAILED:'保存校验未通过。请检查可用空间和文件权限。',
+};
+function diagnostic(records:ReturnType<typeof logs>,schema:unknown){
+  const totals={ok:0,error:0,rejected:0,interrupted:0,other:0};
+  const failures={access:0,storage:0,connection:0,other:0};
+  for(const row of records){
+    const status=String(row.status);
+    totals[Object.hasOwn(totals,status)?status as keyof typeof totals:'other']++;
+    if(status==='error'||status==='interrupted'){
+      const code=String(row.code).split(' ')[0];
+      if(['DENIED','UNSAFE_FILE','EACCES','EPERM'].includes(code))failures.access++;
+      else if(['ENOENT','SQLITE_BUSY','ENOSPC','BLOB_BUSY','INVALID_DB'].includes(code))failures.storage++;
+      else if(['NOT_CONNECTED','MCP_NOT_INITIALIZED','SESSION_BUSY'].includes(code))failures.connection++;
+      else failures.other++;
+    }
+  }
+  return {build,schema:Number(schema),platform:process.platform,totals,failures};
+}
 export function panel(root: string, db: Db, owner: string, project: string, base: string) {
+  const setup=setupActions(root,base);
   let busy = false;
   const legacy=legacyReview(db,root,owner,project);
   let installation:string|undefined,keyPath:string|undefined,needsVault=false;
@@ -237,7 +266,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
   return async (input: Record<string, unknown>, trace: string) => {
     const { action } = input;
     const str = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
-    const s: LocalProjectSettings = JSON.parse(readFileSync(settings, 'utf8'));
+    const s: LocalProjectSettings = readJsonFile(settings);
     if (s.agent !== base || s.workspace !== owner || s.project !== project)
       throw Error('INVALID_PROJECT');
     if(action==='status'||action==='purge'||action==='confirmVault')checkVault();
@@ -245,6 +274,8 @@ export function panel(root: string, db: Db, owner: string, project: string, base
     const snapshot = connectionSnapshot(root);
     const links = bindings(root, base, snapshot);
     if (action === 'status') {
+      const records=input.logs ? logs(root) : [];
+      const schema=db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v;
       const storage = dataRoot(root);
       const free = statfsSync(storage);
       const agents = db
@@ -269,7 +300,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         privateHost: !!(installation && keyPath),
         privateLocation: installation && keyPath ? join(installation, 'AgentMemory') : undefined,
         build,
-        schema: db.prepare('SELECT max(version) v FROM schema_migrations').get()?.v,
+        schema, messages, diagnostic:input.logs?diagnostic(records,schema):undefined,
         model: modelHealth(),
         watch: approvedFolder(db,owner,project,root),
         changes: changes(db, owner, project).slice(0, 10),
@@ -295,7 +326,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         free: Math.floor((free.bavail * free.bsize) / 1048576),
         dataRoot: storage,
         dbSize: lstatSync(join(storage, 'memory.sqlite')).size,
-        logs: input.logs ? logs(root) : [],
+        logs: records,
         counts: db
           .prepare(
             'SELECT state,count(*) AS n FROM tasks WHERE owner=? AND project=? GROUP BY state',
@@ -324,7 +355,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
         'eraseTurn',
         'watch',
         'enroll',
-        'resumeMcp',
+        'resumeMcp','clientTargets','previewClient','applyClient',
         'disconnect',
         'retire',
         'purge',
@@ -527,7 +558,7 @@ export function panel(root: string, db: Db, owner: string, project: string, base
           process.env['HETU_' + name] = input[k] ? '1' : '0';
         return { message: '已保存。下次事件即生效。已连接的 MCP 客户端和其他工作台需重启。' };
       }
-      if (action === 'resumeMcp') {
+      if (['resumeMcp','clientTargets','previewClient','applyClient'].includes(action)) {
         const agent = str('agent');
         if (
           !links.some((b) => b.client === 'mcp' && b.agent === agent) ||
@@ -536,6 +567,10 @@ export function panel(root: string, db: Db, owner: string, project: string, base
             .get(agent, owner)
         )
           throw Error('NOT_CONNECTED');
+        if(action!=='resumeMcp') {
+          if(!s.canCreate||!s.canWrite)throw Error('DENIED');
+          return setup(agent,action,client,str('ticket'));
+        }
         return { config: resumeMcp(root, base, agent) };
       }
       if (action === 'enroll') {

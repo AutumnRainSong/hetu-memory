@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 // Keep legacy --offer-workspace commands working without loading TS in the bare Node process.
 const quiet = '--disable-warning=ExperimentalWarning';
 const transform = '--experimental-transform-types';
-if (process.argv[2] === '--offer-workspace' &&
+if ('../src/host/log.ts'.endsWith('.ts') && process.argv[2] === '--offer-workspace' &&
     (!process.execArgv.includes(quiet) || !process.execArgv.includes(transform))) {
   const run = spawnSync(process.execPath, [quiet, transform, process.argv[1], '--offer-workspace'],
     { stdio: 'inherit', windowsHide: true });

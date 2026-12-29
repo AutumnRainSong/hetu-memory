@@ -1,3 +1,5 @@
+import { readJsonFile } from './read-json.ts';
+import { runtimeOptions } from './runtime-options.ts';
 import { homedir } from 'node:os';
 import { readdirSync } from 'node:fs';
 import { log } from './log.ts';
@@ -111,7 +113,7 @@ export function localSessionKey(audience: string, auth: AuthContext, tasks: stri
   const publicFile = join(root, 'public.pem');
   const data = dataRoot(root);
   for (const file of [settingsFile, privateFile, publicFile, join(data,'memory.sqlite')]) regular(file);
-  const settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as LocalProjectSettings;
+  const settings = readJsonFile(settingsFile) as LocalProjectSettings;
   validateSettings(settings);
   const alias = process.env.HETU_LINK_ALIAS;
   const dashboard = audience === 'hetu-dashboard';
@@ -147,7 +149,7 @@ export function openLocalProject(
   if (hasLocalProject(root)) {
     if (initial) throw Error('该目录已有河图项目，请选择打开已有项目。');
     regular(settingsFile);
-    settings = JSON.parse(readFileSync(settingsFile, 'utf8')) as LocalProjectSettings;
+    settings = readJsonFile(settingsFile) as LocalProjectSettings;
     // Only an event invocation may recover from a malformed cap. Never persist
     // the fallback or turn a malformed grant/identity into an allowed one.
     if (event) {
@@ -326,8 +328,7 @@ export function openLocalProject(
         hetu: {
           command: process.execPath,
           args: [
-            '--disable-warning=ExperimentalWarning',
-            '--experimental-transform-types',
+            ...runtimeOptions,
             fileURLToPath(new URL('./local-stdio.ts', import.meta.url)),
             root,
           ],

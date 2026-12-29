@@ -127,7 +127,7 @@ export const panelHtml = String.raw`
 <article><h2>协作与记录</h2><label><input type="checkbox" id="advice"> 提供工作方式建议，仅供参考，不会派发任务</label><label><input type="checkbox" id="semantic"> 使用本地 BGE 复核部分模糊任务，首次调用会稍慢</label><label><input type="checkbox" id="autoSave"> 保存事件回复摘录并启用本地任务接手。关闭后仍会召回和允许手动写入。</label><label><input type="checkbox" id="vectorInt8"> 向量检索使用 Int8 预筛选</label>
 <small>只影响已配置向量索引的项目。连续搜索时可减少向量读取，频繁写入时可能更慢。切换后重启 MCP 客户端。</small>
 <button class="primary" id="saveOptions">保存设置</button></article></div>
-<div id="diagnosis" hidden><article><h2>本地推理</h2><p id="modelHealth"></p></article><article><h2>数据健康</h2><button id="check">检查数据库</button><div id="cleanupStatus" role="status"></div></article><article><h2>最近运行日志</h2><p class="sub">最近日志文件中的最多 100 条事件，按追踪号核对。</p><select id="severity"><option value="">全部状态</option><option value="error">只看异常</option></select><input id="logQuery" placeholder="搜索事件、错误码或追踪号"><button id="copyLogs">复制筛选结果</button><div id="events"></div></article></div>
+<div id="diagnosis" hidden><article><h2>本地推理</h2><p id="modelHealth"></p></article><article><h2>数据健康</h2><button id="check">检查数据库</button><button id="diagnostic">导出脱敏诊断包</button><div id="cleanupStatus" role="status"></div></article><article><h2>最近运行日志</h2><p class="sub">最近日志文件中的最多 100 条事件，按追踪号核对。</p><select id="severity"><option value="">全部状态</option><option value="error">只看异常</option></select><input id="logQuery" placeholder="搜索事件、错误码或追踪号"><button id="copyLogs">复制筛选结果</button><div id="events"></div></article></div>
 </div></div>
 `;
 export const panelScript = String.raw`
@@ -249,6 +249,27 @@ let connectionStamp='';function statusCards(d){
  if(!d.locked){
  const resume=add(card,'button',online?'验证读取':read?'查看连接设置':'继续连接','plain');
  resume.onclick=()=>run('resumeMcp',{agent:b.agent},presentConfig);
+ if(d.desktop?.current?.folder){
+ const tools=add(card,'details','');add(tools,'summary','配置客户端与协作说明');
+ const area=add(tools,'div','');
+ tools.ontoggle=async()=>{
+ if(!tools.open||area.childElementCount)return;
+ try{
+ const {targets}=await control('clientTargets',{agent:b.agent});
+ add(area,'p','请先关闭客户端。选择文件预览更改，已添加的片段也可在这里移除。');
+ for(const t of targets){
+ add(area,'button',t.label+(t.exists?' · 已找到':' · 可创建'),'plain').onclick=async()=>{
+ const input={agent:b.agent,client:t.key};
+ try{
+ const plan=await control('previewClient',input);
+ if(confirm(plan.preview+'\n\n确认应用以上更改？'))await run('applyClient',{...input,ticket:plan.ticket});
+ }catch(e){say(e.message,true)}
+ };
+ add(area,'small',t.path);
+ }
+ }catch(e){say(e.message,true)}
+ };
+ }
  }
  }else add(card,'p',b.folder||b.client.toUpperCase());
  if(d.links.filter(x=>x.agent===b.agent).length>1)add(card,'p',errors.AMBIGUOUS_CONNECTION,'bad');
@@ -319,6 +340,13 @@ async function refreshStatus(){
  const d=await control('status',{logs:page==='diagnosis',usage:page==='options'});
  if(seq!==statusSeq)return;
  info=d;
+ Object.assign(errors,d.messages);
+ $('diagnostic').onclick=()=>{
+   if(!d.diagnostic)return;
+   const link=document.createElement('a');
+   link.href=URL.createObjectURL(new Blob([JSON.stringify(d.diagnostic,null,2)],{type:'application/json'}));
+   link.download='HeTu-diagnostics.json';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+ };
  const stages=[['READY','待开始'],['RUNNING','进行中'],['WAITING','待验收'],['COMPLETED','已完成']];
  const counts=stages.map(([state])=>Number(d.counts.find(t=>t.state===state)?.n||0));
  const total=counts.reduce((sum,n)=>sum+n,0),pct=total?Math.floor(100*counts[3]/total):0;
@@ -357,6 +385,8 @@ async function refreshStatus(){
  card.onclick=e=>{if(!e.target.closest('label'))radio.click()};radio.onchange=()=>{$('level').value=p.level;showBudget()};
  }
  for(const id of ['advice','semantic','autoSave','prefixReuse','vectorInt8'])$(id).checked=d[id];
+ $('semantic').disabled=!d.model.nativeReady;
+ if($('semantic').disabled)$('semantic').checked=false;
  $('level').value=d.budget.level;$('tokenCap').value=d.tokenCap;showBudget();
  }
  }catch(e){if(seq===statusSeq){lastCollaboration='';connectionStamp='';$('pendingWork').replaceChildren();$('liveWork').replaceChildren();$('links').replaceChildren();$('retired').replaceChildren();metricState='';$('metrics').replaceChildren();clearConfig();lastOffers='';$('offers').replaceChildren();say('监测不可用，状态未知。'+e.message,true)}}
@@ -383,7 +413,7 @@ $('saveOptions').onclick=()=>{
  validateCap();
  const cap=$('tokenCap'),n=Number(cap.value);
  if(!cap.reportValidity())return;
- return run('preferences',{level:Number(val('level')),tokenCap:n,prefixReuse:$('prefixReuse').checked,vectorInt8:$('vectorInt8').checked,advice:$('advice').checked,autoSave:$('autoSave').checked,semantic:$('semantic').checked});
+ return run('preferences',{level:Number(val('level')),tokenCap:n,prefixReuse:$('prefixReuse').checked,vectorInt8:$('vectorInt8').checked,advice:$('advice').checked,autoSave:$('autoSave').checked,semantic:$('semantic').disabled?info.semantic:$('semantic').checked});
 };
 $('check').onclick=()=>run('check');
 function invalidate(){reviewed='';$('publish').disabled=true;$('reviewHint').textContent='请点击「预览文件」核对清单，再确认导出。'}

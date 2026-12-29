@@ -1,3 +1,4 @@
+import { runtimeOptions } from './runtime-options.ts';
 import { join } from 'node:path';
 import { realpathSync, readdirSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -28,8 +29,7 @@ function clientConfig(root: string, agent: string, alias: string, id: string) {
       [agent]: {
         command: process.execPath,
         args: [
-          '--disable-warning=ExperimentalWarning',
-          '--experimental-transform-types',
+          ...runtimeOptions,
           fileURLToPath(new URL('./local-stdio.ts', import.meta.url)),
           root,
           alias,

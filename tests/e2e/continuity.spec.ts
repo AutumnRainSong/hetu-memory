@@ -12,6 +12,20 @@ import { panel } from '../../src/host/panel.ts';
 import { authorizeObservation, observe, changes } from '../../src/host/observe.ts';
 import { overview } from '../../src/host/collaboration.ts';
 
+it('snapshots 021 before adding priorities and leaves no partial tables after failure',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'hetu-021-'));
+  const db=new DatabaseSync(join(dir,'memory.sqlite'));
+  try{
+    runMigrations(db,{target:21});
+    db.exec("CREATE TRIGGER fail22 BEFORE INSERT ON schema_migrations WHEN NEW.version=22 BEGIN SELECT RAISE(ABORT,'stop22'); END");
+    expect(()=>runMigrations(db)).toThrow('stop22');
+    expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_hits'").get()).toBeUndefined();
+    db.exec('DROP TRIGGER fail22');
+    expect(runMigrations(db)).toEqual({applied:[22]});
+    expect(readdirSync(dir).filter(name=>name.startsWith('.hetu-before-21-'))).toHaveLength(2);
+    expect(runMigrations(db)).toEqual({applied:[]});
+  }finally{db.close();rmSync(dir,{recursive:true,force:true});}
+});
 it('backs up a real WAL database, rolls back an injected upgrade error and refuses old writers', () => {
   const root = mkdtempSync(join(tmpdir(), 'hetu-upgrade-')),
     file = join(root, 'memory.sqlite');
@@ -31,7 +45,7 @@ it('backs up a real WAL database, rolls back an injected upgrade error and refus
       db.prepare("SELECT name FROM sqlite_schema WHERE name='work_presence'").get(),
     ).toBeUndefined();
     db.exec('DROP TRIGGER inject');
-    expect(runMigrations(db)).toEqual({ applied: [20, 21] });
+    expect(runMigrations(db)).toEqual({ applied: [20, 21, 22] });
     expect(() => old.exec('UPDATE agent_state SET disabled=1')).toThrow(/hetu_writer21/);
     const saves = readdirSync(root).filter((n) => n.startsWith('.hetu-before-19-'));
     expect(saves.length).toBe(2);

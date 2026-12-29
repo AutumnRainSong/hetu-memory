@@ -183,8 +183,20 @@ function draw(){
  for(const m of data.memories){
  const el=add($('cards'),'article','');el.dataset.memory=m.id;add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要')+dateOf(m));add(el,'p',m.card.text);
  const meta=add(el,'details','');add(meta,'summary','管理记录');add(meta,'small',m.id);
+ const pref=m.priority;
+ if(pref)add(el,'small',(pref.pinned?'已置顶 · ':'')+data.categories[pref.category]+' · 近 7 天召回 '+pref.hits+' 次'+(pref.lastAgent?' · 最近由 '+friendly(pref.lastAgent)+' 读取':''));
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
+ if(pref){
+ const type=add(meta,'select','');type.setAttribute('aria-label','记忆分类');
+ for(const [value,label] of Object.entries(data.categories))add(type,'option',label).value=value;
+ type.value=pref.category;
+ const pin=add(add(meta,'label','置顶（最多三条）'),'input','');pin.type='checkbox';pin.checked=pref.pinned;
+ add(meta,'button','保存分类与置顶').onclick=async()=>{
+ try{const r=await control('prioritize',{revision:m.id,expected:pref.expected,pinned:pin.checked,category:type.value});await load();$('notice').textContent=r.message}
+ catch(e){$('notice').textContent=e.message}
+ };
+ }
  const edit=add(meta,'button','纠正');
  edit.onclick=async()=>{
  const text=prompt('输入完整的新记录。旧内容和相关派生记录会退出正常召回。任务或决定正在引用的记录需单独处理。');

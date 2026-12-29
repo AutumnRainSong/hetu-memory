@@ -8,8 +8,14 @@ import { mkdtempSync, rmSync, statSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { openLocalProject, defaultProjectSettings } from '../src/host/local-project.ts';
-import { DatabaseSync } from '../src/storage/sqlite.ts';
+// From the repository root, run the same workload against a compiled package
+// with HeTu/runtime/node scripts/benchmark-collaboration.mjs 12 --bundle.
+import { fileURLToPath } from 'node:url';
+const packaged=process.argv[3]==='--bundle';
+const entry=name=>new URL((packaged?'../HeTu/src/':'../src/')+name+(packaged?'.mjs':'.ts'),import.meta.url);
+const {openLocalProject,defaultProjectSettings}=await import(entry('host/local-project'));
+const {DatabaseSync}=await import(entry('storage/sqlite'));
+const runtime=packaged?[]:['--experimental-transform-types'];
 
 const rounds = Number(process.argv[2] ?? 8);
 assert.ok(Number.isSafeInteger(rounds) && rounds > 0 && rounds <= 500);
@@ -38,7 +44,7 @@ function sample() {
 }
 function client(i) {
   const { agentEnv } = openLocalProject(root, undefined, 'mcp', true, 'dev' + i);
-  const proc = spawn(process.execPath, ['--experimental-transform-types', 'src/host/stdio.ts'], {
+  const proc = spawn(process.execPath, [...runtime,fileURLToPath(entry('host/stdio'))], {
     env: { ...process.env, ...agentEnv, HETU_LOCAL_MCP: '1' },
     timeout: 300000,
   });

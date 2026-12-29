@@ -1,3 +1,4 @@
+import { prioritize, categories, cardDetails } from './memory-priority.ts';
 import { validFields } from './memory-fields.ts';
 import { repair } from './repair.ts';
 import { outstanding } from '../coordination/basis.ts';
@@ -166,9 +167,11 @@ async function dashboard(query: string, offset: number) {
   const adopted = sp.raw.prepare(
     'SELECT 1 FROM proposals WHERE intent=? AND owner=? AND project=?',
   );
+  const details = canManage() ? cardDetails(sp.raw, hits.map(h=>h.revision_id)) : new Map();
   const memories = hits.map((h) => ({
     id: h.revision_id,
     card: cards.get(h.revision_id),
+    priority: details.get(h.revision_id),
     ...(adopted.get(h.revision_id, owner, project) ? { decision: true } : {}),
   }));
   for (const [ref, card] of cards) {
@@ -212,7 +215,7 @@ async function dashboard(query: string, offset: number) {
     mcpAgents: localEnabled()
       ? agents.filter((a) => a.startsWith(process.env.HETU_AGENT_BASE + '-mcp-'))
       : [],
-    memories,
+    memories, categories,
     relations,
     agent: auth.agentId,
     project,
@@ -323,6 +326,7 @@ const server = createServer(async (req, res) => {
       if(exclusive) writingPanel=true;
       try {
         const result =
+          input.action === 'prioritize' ? prioritize(host,input) :
           input.action === 'correctMemory' || input.action === 'purgeMemory'
             ? await repair(host, input)
             : input.action === 'adoptDraft' || input.action === 'discardDrafts'
