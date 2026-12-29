@@ -1,6 +1,6 @@
 import { validFields } from './memory-fields.ts';
 import type { RevisionId } from '../storage/types.ts';
-import { cut } from './context-output.ts';
+import { cut, excerpt } from './context-output.ts';
 import { safeContext, unavailable } from './guard.ts';
 import { localModel } from './embedding.ts';
 import { hybridRecall } from '../storage/fusion.ts';
@@ -26,7 +26,7 @@ export async function recall(
         );
   const result = [];
   for (const hit of hits.slice(0, 8)) {
-    const note = await readMemory(host, hit.revision_id, automatic);
+    const note = await readMemory(host, hit.revision_id, automatic, undefined, query);
     if (!note) continue;
     result.push({ ...note, score: hit.score });
     if (result.length >= limit) break;
@@ -66,10 +66,9 @@ export function readSource(
   return { n, gen };
 }
 
-export async function readMemory(
+export async function readMemoryFull(
   host: ReturnType<typeof openHost>,
   revisionId: RevisionId,
-  _automatic: boolean,
   sources?: Map<RevisionId, string>,
 ) {
   const source = readSource(host, revisionId);
@@ -82,15 +81,28 @@ export async function readMemory(
   if (!text) return null;
   const body = text.toString('utf8');
   if (!safeContext(body)) return null;
-  const clipped = cut(body, 4096);
+  const current = readSource(host, revisionId);
+  if (!current || JSON.stringify(current) !== JSON.stringify(source)) throw Error('CONTEXT_CHANGED_RETRY');
   return {
     nodeId: n.node_id,
     revisionId: n.revision_id,
-    text: clipped,
-    ...(clipped !== body ? { sourceClipped: true, truncated: true } : {}),
+    text: body,
     ...(n.scope.visibility === 'shared_list' ? { directed: true } : {}),
 
     agent: n.provenance.agent_id,
     at: n.ingested_at,
   };
+}
+
+export async function readMemory(
+  host: ReturnType<typeof openHost>,
+  revisionId: RevisionId,
+  _automatic: boolean,
+  sources?: Map<RevisionId, string>,
+  focus = '',
+) {
+  const note=await readMemoryFull(host,revisionId,sources);
+  if(!note)return null;
+  const text=focus ? excerpt(note.text,4096,focus) : cut(note.text,4096);
+  return {...note,text,...(text!==note.text?{sourceClipped:true,truncated:true,totalChars:note.text.length}:{})};
 }

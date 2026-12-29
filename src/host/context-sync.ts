@@ -158,7 +158,7 @@ async function collect(
     rows.push({ ...note, kind });
   };
   const sources = new Map<RevisionId, string>();
-  const read = (id: string) => readMemory(host, asRevisionId(id), true, sources);
+  const read = (id: string) => readMemory(host, asRevisionId(id), true, sources, query);
   if (task) {
     for (const kind of ['goal', 'checkpoint'] as const) {
       const ref = task[kind];

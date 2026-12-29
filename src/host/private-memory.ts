@@ -108,7 +108,7 @@ export function openPrivateMemory(
       if (!saved.changes) throw Error('STALE_NOTE');
       return version;
     },
-    async load(id: string) {
+    async load(id: string, includeStaleVersion = false) {
       authorize();
       const name = slot(id);
       const row = db.prepare('SELECT * FROM notes WHERE id=?').get(name);
@@ -120,7 +120,12 @@ export function openPrivateMemory(
       const note = JSON.parse(
         Buffer.concat([decipher.update(row.body as Uint8Array), decipher.final()]).toString('utf8'),
       ) as { ref: RevisionId; text: string };
-      await check(note.ref);
+      try { await check(note.ref); }
+      catch (error) {
+        if (!includeStaleVersion || !(error instanceof Error) || error.message !== 'SOURCE_UNAVAILABLE') throw error;
+        authorize();
+        return { version: Number(row.version), note: null, sourceUnavailable: true as const };
+      }
       authorize();
       return { version: Number(row.version), note };
     },

@@ -3,10 +3,11 @@
  *  纯 SQL 原语在**外层 BEGIN IMMEDIATE 事务**内执行；本测试显式开启/回滚事务，
  *  验证 reserve/commit/takeover/abort/quarantine 各状态转换。
  */
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { DatabaseSync } from '../../src/storage/sqlite.ts';
 import { runMigrations } from '../../src/storage/migrate.ts';
 import {
+  heartbeatWrites,
   reserveGeneration,
   commitReservation,
   takeoverReservation,
@@ -46,6 +47,36 @@ function taskCount(owner = OK, ref = REF): number {
 }
 
 describe('T3 · Reservation 生命周期', () => {
+  it('renews the actual handle and stops when its fenced identity no longer matches', () => {
+    const identity = {owner_key:OK,blob_ref:REF,kind:'main' as const,content_hash:HASH};
+    const r = reserveGeneration(db,identity);
+    if (!r.ok || !('reserveToken' in r)) throw Error('missing handle');
+    r.reserveAt -= 35;
+    db.prepare('UPDATE blob_objects SET reserve_at=?').run(r.reserveAt);
+    const old = r.reserveAt;
+    vi.useFakeTimers({toFake:['setInterval','clearInterval']});
+    const stop = heartbeatWrites(db,[{identity,r}]);
+    try {
+      vi.advanceTimersByTime(20000);
+      expect(r.reserveAt).toBeGreaterThan(old);
+      expect(row().reserve_at).toBe(r.reserveAt);
+      db.prepare("UPDATE blob_objects SET reserve_at=?,reserve_token='replaced'").run(old);
+      vi.advanceTimersByTime(20000);
+      expect(row().reserve_at).toBe(old);
+      expect(commitReservation(db,{...identity,...r,contentHash:HASH}).ok).toBe(false);
+    } finally { stop(); vi.useRealTimers(); }
+  });
+
+  it('quarantines an implausible timestamp without replacing the writer', () => {
+    const identity = {owner_key:OK,blob_ref:REF,kind:'main' as const,content_hash:HASH};
+    reserveGeneration(db,identity);
+    const token = row().reserve_token;
+    db.exec('UPDATE blob_objects SET reserve_at=unixepoch()+3600');
+    expect(reserveGeneration(db,identity)).toEqual({ok:false,error:'QUARANTINE'});
+    expect(row()).toMatchObject({reserve_token:token,quarantine_reason:'INVALID_RESERVATION_TIME',gen:0});
+    expect(taskCount()).toBe(0);
+  });
+
   it('首写 reserve → gen0 WRITING（token + INTEGER reserve_at）', () => {
     db.exec('BEGIN IMMEDIATE');
     const r = reserveGeneration(db, { owner_key: OK, blob_ref: REF, kind: 'main', content_hash: HASH });

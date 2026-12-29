@@ -45,6 +45,21 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 const count = (name: string) => sp.raw.prepare('SELECT COUNT(*) AS n FROM ' + name).get()?.n;
+it('retries only a visible unchanged save and never recreates a purged request', async () => {
+  const key = 'demo-retry';
+  const first = await sp.remember(cmd(),principal,key);
+  expect(await sp.remember(cmd(),principal,key)).toEqual(first);
+  expect(count('outbox')).toBe(1);
+  await expect(sp.remember(cmd('p','different'),principal,key)).rejects.toThrow('REQUEST_CONFLICT');
+  expect((await sp.remember(cmd('q'),principal,key)).nodeId).not.toBe(first.nodeId);
+  expect((await sp.remember(cmd(),principal,'another')).nodeId).not.toBe(first.nodeId);
+  expect(await sp.purge(first.nodeId,a,'user',{expectedRevision:first.revisionId})).toMatchObject({ok:true});
+  await expect(sp.remember(cmd(),principal,key)).rejects.toThrow('REQUEST_CONFLICT');
+  expect(count('nodes')).toBe(2);
+  sp.raw.exec("DELETE FROM agent_membership WHERE project_id='q'");
+  await expect(sp.remember(cmd('q'),principal,key)).rejects.toThrow('PERMISSION_DENIED');
+});
+
 it('同项目去重，跨项目隔离，BM25 按可见域计分', async () => {
   await sp.persistMemory(cmd(), principal);
   await sp.persistMemory(cmd(), principal);

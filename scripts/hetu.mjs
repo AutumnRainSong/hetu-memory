@@ -83,7 +83,7 @@ async function background(project) {
     detached: true,
     windowsHide: true,
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    env: { ...process.env, ...project.dashboardEnv, HETU_PANEL: '1', HETU_BACKGROUND: '1' },
+    env: { ...process.env, ...project.dashboardEnv, HETU_LOCAL_RENEW: '1', HETU_PANEL: '1', HETU_BACKGROUND: '1' },
   });
   const url = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -252,6 +252,30 @@ async function chooseProject() {
 
 async function desktop() {
   const children = new Map();
+  // LRU of ready dashboards. Ask the worker itself about outstanding writes and observation.
+  // Every activation invalidates outstanding eviction requests, including a fast switch back.
+  const recent = new Set();
+  let active, epoch = 0;
+  function trim() {
+    if (stopping || recent.size <= 4) return;
+    for (const root of Array.from(recent).slice(0,-4)) {
+      const item = children.get(root);
+      if (root !== active && item?.child.connected)
+        item.child.send({ checkIdle:epoch }, () => {});
+    }
+  }
+  setInterval(trim, 15000).unref();
+  async function select(root) {
+    const generation = ++epoch;
+    const url = await activate(root);
+    if (generation === epoch) {
+      active = root;
+      recent.delete(root);
+      recent.add(root);
+      trim();
+    }
+    return url;
+  }
   // Keep retiring workers until they actually exit, including the old half of a reload.
   const workers = new Set();
   let stopping = false;
@@ -273,7 +297,7 @@ async function desktop() {
       env: {
         ...process.env,
         ...env,
-        HETU_PANEL: '1',
+        HETU_LOCAL_RENEW: '1', HETU_PANEL: '1',
         HETU_DESKTOP: '1',
         HETU_BACKGROUND: '1',
         HETU_PRIVATE_KEY_FILE: undefined,
@@ -287,7 +311,10 @@ async function desktop() {
         if (closed) return;
         closed = true;
         clearTimeout(timer);
-        if (children.get(root)?.child === child) children.delete(root);
+        if (children.get(root)?.child === child) {
+          children.delete(root);
+          recent.delete(root);
+        }
         reject(Error('OPEN_FAILED'));
         if (child.exitCode === null && !child.killed) child.kill();
       }
@@ -304,13 +331,20 @@ async function desktop() {
           resolve(m);
           return;
         }
+        if (m?.idle === epoch && !stopping && active !== root && children.get(root)?.child === child &&
+            Array.from(recent).slice(0,-4).includes(root)) {
+          children.delete(root);
+          recent.delete(root);
+          if (child.connected) child.disconnect();
+          return;
+        }
         if (m?.id && m.root) {
           let url;
           try {
             const reload = m.reload === true && m.root === root && children.get(root)?.child === child;
             if (reload) children.delete(root);
             try {
-              url = await activate(m.root);
+              url = await select(m.root);
             } catch (err) {
               if (reload && !children.has(root) && child.connected)
                 children.set(root, { child, ready });
@@ -330,7 +364,7 @@ async function desktop() {
     return ready;
   }
   const initial = latest() || defaultDirectory;
-  console.log(await activate(initial));
+  console.log(await select(initial));
 }
 async function main(args) {
   if (args[0] === '--offer-workspace') {
@@ -374,7 +408,7 @@ async function main(args) {
     console.log('运行日志 ' + join(project.root, 'logs'));
     console.log('项目目录 ' + project.root);
     console.log('助手连接配置 ' + project.agentConfig);
-    await startDashboard({ ...project.dashboardEnv, HETU_PANEL: '1' });
+    await startDashboard({ ...project.dashboardEnv, HETU_LOCAL_RENEW: '1', HETU_PANEL: '1' });
   }
 }
 

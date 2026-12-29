@@ -1,7 +1,7 @@
 import { budgetFrame } from './context-output.ts';
 import { randomUUID } from 'node:crypto';
 import { latestDecision } from '../coordination/basis.ts';
-import { readMemory, readSource } from './recall.ts';
+import { readMemoryFull, readSource } from './recall.ts';
 import { asRevisionId } from '../storage/types.ts';
 import type { openHost } from './runtime.ts';
 import { runtimeBudget } from './budget.ts';
@@ -32,7 +32,7 @@ export async function reviewDependency(
     return { row, version };
   }
   const { version, row } = current();
-  const note = confirm ? null : await readMemory(host, asRevisionId(version), true);
+  const note = confirm ? null : await readMemoryFull(host, asRevisionId(version));
   db.exec('BEGIN IMMEDIATE');
   try {
     const now = current();
@@ -46,7 +46,7 @@ export async function reviewDependency(
       db.exec('COMMIT');
       return { confirmed: version };
     }
-    if (!note || note.sourceClipped) throw Error('STALE_DEPENDENCY');
+    if (!note) throw Error('STALE_DEPENDENCY');
     const result = { topic, revision: version, referenceOnly: note.text, ticket: randomUUID() };
     const { cap } = runtimeBudget();
     if (cap && tokenCount(budgetFrame(result)) > cap) throw Error('DEPENDENCY_BUDGET');

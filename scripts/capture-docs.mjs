@@ -163,6 +163,12 @@ try {
   }
   const writer = await agent('writer'),
     reviewer = await agent('reviewer');
+  const getReads = async () => {
+    const { links } = await post('panel', { action: 'status' });
+    return Object.fromEntries(links.map((b) => [b.agent, b.access.last_read]));
+  };
+  const connectedOnly = await getReads();
+  assert.ok(!connectedOnly[writer.name] && !connectedOnly[reviewer.name]);
   async function task(text, agent, progress, submit, accept) {
     const goal = (await post('remember', { text })).id;
     const taskId = (await post('create', { goal, request: randomUUID() })).id;
@@ -184,6 +190,9 @@ try {
     true,
     true,
   );
+  const firstClaim = await getReads();
+  assert.ok(firstClaim[writer.name]);
+  assert.ok(!firstClaim[reviewer.name]);
   await task('更新导出文件的字段说明', writer, '补充了新版字段和金额示例。', true, true);
   await task(
     '核对两笔部分退款的订单',
@@ -359,16 +368,15 @@ try {
   // A real read must change the matching connection, not the other Agent.
   await page.waitForFunction(() => !working);
   await tab('connections');
-  const getReads = async () => {
-    const { links } = await post('panel', { action: 'status' });
-    return Object.fromEntries(links.map((b) => [b.agent, b.access.last_read]));
-  };
   const beforeRead = await getReads();
   assert.ok(beforeRead[reviewer.name]);
-  assert.ok(!beforeRead[writer.name]);
+  assert.ok(beforeRead[writer.name] >= firstClaim[writer.name]);
+  // The read indicator coalesces events for five seconds. Wait out only the remainder.
+  const remaining = (beforeRead[writer.name] + 6) * 1000 - Date.now();
+  if (remaining > 0) await page.waitForTimeout(remaining + 50);
   await writer.call('sync_context', {});
   const afterRead = await getReads();
-  assert.ok(afterRead[writer.name]);
+  assert.ok(afterRead[writer.name] > beforeRead[writer.name]);
   assert.equal(afterRead[reviewer.name], beforeRead[reviewer.name]);
   await click('#checkLinks');
   await page

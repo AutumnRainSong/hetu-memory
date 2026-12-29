@@ -17,6 +17,7 @@ using D=System.Collections.Generic.Dictionary<string,object>;
 using Forms=System.Windows.Forms;
 
 partial class Workspace {
+ string saveRequest="";
  string server,auth,query="",draft="",setup="",lastPulse="",filter="";
  D state,doc,current;
  readonly TextBlock serviceStatus=Text("○  正在连接",13,Muted,true);
@@ -54,7 +55,7 @@ partial class Workspace {
  void Endpoint(string url){
    if(url==null||!Regex.IsMatch(url,@"\Ahttp://127\.0\.0\.1:[0-9]{1,5}/#[a-f0-9]{64}\z"))throw new Exception("本机服务地址不可用。");
    var uri=new Uri(url);server=uri.GetLeftPart(UriPartial.Authority);auth=uri.Fragment.Substring(1);
-   query=draft=setup=filter="";offset=part=0;dirty=false;
+   saveRequest=query=draft=setup=filter="";offset=part=0;dirty=false;
  }
  async Task<D> Call(string path,object request){
    string endpoint=server,key=auth;
@@ -84,6 +85,11 @@ partial class Workspace {
  }
  static string Failure(string code){
   switch(code){
+   case "STALE_DEPENDENCY":return "依赖已更新，请在看板退回复核，核对新结论后再提交。";
+   case "STALE_TASK_REVISION":return "任务已经变化，请刷新后重试。";
+   case "IN_PROGRESS":return "这条记忆正在写入，请稍后再试。";
+   case "REQUEST_CONFLICT":return "上次保存的记录已变化，请刷新核对。";
+   case "QUARANTINE":return "写入已隔离，请检查本机时间和运行日志。";
    case "UNSAFE_CONTEXT":return "可能含有凭据或越权指令，未保存。请移除敏感内容后再试。";
    case "PRIVATE_REVIEW":return "原库有私有或归属不明的旧记录，迁移已暂停，原库仍可用。";
    case "MOVE_BUSY":return "请关闭已连接的 Agent，结束运行中的任务，等待未完成的写入和清理结束后重试。";
@@ -133,7 +139,7 @@ partial class Workspace {
  }
  string Pulse(D d){
   var json=new JavaScriptSerializer();
-  return json.Serialize(new{offers=V(O(d,"desktop"),"offers"),links=V(d,"links"),work=(page==4||page==0)?V(d,"collaboration"):null,changes=page==4?V(d,"changes"):null,counts=V(d,"counts")});
+  return json.Serialize(new{version=(page==1||page==5)?V(d,"dataVersion"):null,offers=V(O(d,"desktop"),"offers"),links=V(d,"links"),work=(page==4||page==0)?V(d,"collaboration"):null,changes=page==4?V(d,"changes"):null,counts=V(d,"counts")});
  }
  void Render(bool reset){
    if(state==null)return;
@@ -246,8 +252,9 @@ partial class Workspace {
  void Compose(){
    var value=Prompt("写一条记忆","本项目有权限的助手可以读取。请勿记录密码和密钥。",draft,5,"保存到项目");
    if(string.IsNullOrWhiteSpace(value))return;
+   if(draft!=value||saveRequest=="")saveRequest=Guid.NewGuid().ToString();
    draft=value;
-   Run(async()=>{await Call("remember",new{text=value});draft=query="";await Load(1,true);Notify("已保存到项目记忆。");});
+   Run(async()=>{await Call("remember",new{text=value,requestId=saveRequest});saveRequest=draft=query="";await Load(1,true);Notify("已保存到项目记忆。");});
  }
  void Memory(){
    var toolbar=Card(body);Say(toolbar,"搜索项目约定、进度和已采纳的决定。",14,Ink);
@@ -554,15 +561,19 @@ partial class Workspace {
     foreach(var t in items){
      Rule(list);var id=S(t,"id");object revision=V(t,"revision");var agent=S(t,"assigned");var when=S(t,"state");
      Say(list,S(O(t,"card"),"text"),16,Ink,true);
+     if(B(O(t,"card"),"truncated"))Say(list,"目标为节选，共 "+S(O(t,"card"),"totalChars")+" 字符；接手时须读取完整目标。",13,Rust);
      Say(list,(agent==""?"未分配":Agent(agent))+(B(t,"blocked")?"   ·   等待依赖":""));
      if(S(O(t,"progress"),"text")!="")Say(list,S(O(t,"progress"),"text"));
      if(A(t,"pendingReview").Length>0)Say(list,"请先复核    "+Join(t,"pendingReview"),14,Rust,true);
      if(!B(t,"local")||B(doc,"locked")||i>2)continue;
      var tools=Row(list);
-     if(i==2)Btn(tools,"验收通过",()=>{if(Confirm("确认已经检查成果并验收？"))Act(new{action="accept",id,revision},"task");},true);
+     if(i==2){
+      Btn(tools,"验收通过",()=>{if(Confirm("确认已经检查成果并验收？"))Act(new{action="accept",id,revision},"task");},true);
+      foreach(string member in A(doc,"agents"))Btn(tools,"退回复核 · "+Agent(member),()=>{if(Confirm("退回原任务，保留目标和进度，旧执行与复核凭据失效？"))Act(new{action="returnForReview",agent=member,id,revision},"task");});
+     }
      else{
       if(agent!="")Btn(tools,"复制交接指令",()=>Copy(A(doc,"mcpAgents").Contains(agent)?"请调用河图 "+(when=="READY"?"claim_task 接手":"先 save_progress 后 submit_task 提交")+"，taskId 为 "+id:(when=="READY"?"接手任务 ":"提交任务 ")+id),true);
-      foreach(string member in A(doc,"agents"))if(member!=agent)Btn(tools,(agent==""?"分配给 ":"改派给 ")+Agent(member),()=>{if(Confirm("将任务交给 "+Agent(member)+"？"))Act(new{action="assign",agent=member,id,revision},"task");});
+      foreach(string member in A(doc,"agents"))Btn(tools,(agent==member?"由原助手继续 · ":agent==""?"分配给 ":"改派给 ")+Agent(member),()=>{if(Confirm("将任务交给 "+Agent(member)+"？旧会话的执行权将失效。"))Act(new{action="assign",agent=member,id,revision},"task");});
       if(A(doc,"agents").Length==0)Say(list,B(doc,"autoSave")?"请先添加 Agent。":"自动保存已关闭，无法分配。");
      }
      Btn(tools,"取消任务",()=>{if(Confirm("取消此任务？"))Act(new{action="cancel",id,revision},"task");});
@@ -664,7 +675,7 @@ partial class Workspace {
      try{
        var fresh=await PanelCall(new{action="status"});
        if(Pulse(fresh)!=lastPulse){
-         if(page==0||page==3||page==4)await Load(page,false);
+         if(page==0||page==3||page==4||page==5||(page==1&&!(Keyboard.FocusedElement is TextBox)))await Load(page,false);
          else if(A(O(fresh,"desktop"),"offers").Length!=0)Notify("收到了工作目录，请回工作台确认。");
        }
      }catch(Exception ex){Error(ex);}finally{busy=false;}

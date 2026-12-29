@@ -82,6 +82,36 @@ export function writerExited(token: string) {
   }
 }
 
+// Renew only a matching, still-live write, never a generation taken over by another writer.
+// One timer per operation (including batch imports). A stalled process gets a bounded extension.
+export function heartbeatWrites(db: Db, writes: {
+  identity: Pick<ReserveArgs, 'owner_key'|'blob_ref'|'kind'|'content_hash'>;
+  r: {gen: number; reserveToken?: string; reserveAt?: number};
+}[]) {
+  const pending = writes.filter(({r}) => r.reserveToken);
+  if (!pending.length) return () => {};
+  const start = performance.now();
+  const timer = setInterval(() => {
+    if (performance.now()-start >= 300_000) return clearInterval(timer);
+    if (db.isTransaction) return;
+    try {
+      const update = db.prepare(
+        "UPDATE blob_objects SET reserve_at=unixepoch() WHERE owner_key=? AND blob_ref=? AND kind=? AND content_hash=? " +
+        "AND state='WRITING' AND gen=? AND reserve_token=? AND reserve_at=? AND quarantine_reason IS NULL " +
+        "AND reserve_at>unixepoch()-? AND reserve_at<=unixepoch()+? RETURNING reserve_at");
+      for (const {identity:i, r} of pending) {
+        const row = update.get(i.owner_key,i.blob_ref,i.kind,i.content_hash,r.gen,r.reserveToken!,r.reserveAt!,
+          RESERVE_LEASE_SECONDS,GRACE);
+        if (row) r.reserveAt = Number(row.reserve_at);
+      }
+    } catch {
+      // Busy or stopped. Normal expiry and the final CAS still guard the commit.
+    }
+  }, 20_000);
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
 export function newReserveToken(): string {
   return 'tok-' + randomUUID() + '.' + machine + '.' + process.pid;
 }
@@ -136,6 +166,12 @@ export function reserveGeneration(db: Db, a: ReserveArgs): ReserveResult {
   if (curr.state === 'WRITING') {
     const now = Math.floor(Date.now() / 1000);
     if (curr.quarantine_reason !== null) return { ok: false, error: 'QUARANTINE' };
+    if (leaseStatusOf(curr.reserve_at, now) === 'QUARANTINE') {
+      db.prepare("UPDATE blob_objects SET quarantine_reason='INVALID_RESERVATION_TIME' " +
+        "WHERE owner_key=? AND blob_ref=? AND state='WRITING' AND gen=? AND reserve_token=? AND reserve_at IS ? AND quarantine_reason IS NULL")
+        .run(a.owner_key, a.blob_ref, curr.gen, curr.reserve_token, curr.reserve_at);
+      return { ok: false, error: 'QUARANTINE' };
+    }
     if (isExpired(curr.reserve_at, now)) {
       // 交由 take over 处理，本原语返回 IN_PROGRESS 表示「存在他人未过期写权」，不自行推进。
       // 过期接管必须走 takeoverReservation（清除旧身份 + 换 gen + 旧代 task pending）。
@@ -223,7 +259,8 @@ export type TakeoverResult =
 export function takeoverReservation(db: Db, a: TakeoverArgs): TakeoverResult {
   const now = Math.floor(Date.now() / 1000);
   const status = leaseStatusOf(a.oldReserveAt, now);
-  if (status === 'QUARANTINE' || (status !== 'EXPIRED' && !writerExited(a.oldToken))) return { ok: false, error: 'EXPIRED' };
+  if (status === 'QUARANTINE') return { ok: false, error: 'QUARANTINE' };
+  if (status !== 'EXPIRED' && !writerExited(a.oldToken)) return { ok: false, error: 'EXPIRED' };
 
   // ② 旧 WRITING → DELETING（清 token/at），精确身份 + 非隔离 + 可接管
   const step1 = db

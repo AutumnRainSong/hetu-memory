@@ -60,6 +60,7 @@ import {
   registerArchiveForMinimize,
 } from './lifecycle-cas.ts';
 import {
+  heartbeatWrites,
   reserveGeneration,
   commitReservation,
   takeoverReservation,
@@ -326,6 +327,18 @@ export class SqliteStorageProvider implements StorageTx {
     return this.publish(input, resolve, undefined, commit);
   }
 
+  // A caller-supplied request ID identifies one intentional save across reconnects.
+  // No additional copy of content or receipts is retained. Removed IDs stay fenced by the ledger.
+  async remember(input: PersistMemoryCommand, resolve: ResolvePrincipal, requestId?: string) {
+    if (requestId === undefined) return this.persistMemory(input, resolve);
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+      throw Error('INVALID_REQUEST_ID');
+    const scope = input.scope;
+    if (scope.layer !== 'project' || scope.visibility !== 'project_agents' || input.relations.length ||
+        input.provenance.source_refs.length || input.sensitivity !== 'normal') throw Error('INVALID_INPUT');
+    return this.publish(input, resolve, undefined, undefined, requestId);
+  }
+
   async exportLuoshu(
     project: string,
     ids: RevisionId[],
@@ -496,6 +509,7 @@ export class SqliteStorageProvider implements StorageTx {
         return { text, identity, r };
       }),
     );
+    const stopHeartbeat = heartbeatWrites(this.db, handles);
     try {
       for (const { text, identity, r } of handles) {
         const path = BlobStore.genRefFor(identity.blob_ref, r.gen);
@@ -573,18 +587,35 @@ export class SqliteStorageProvider implements StorageTx {
           if ('reserveToken' in r) abortReservation(this.db, { ...identity, ...r });
       });
       throw error;
-    }
+    } finally { stopHeartbeat(); }
   }
   private async publish(
     input: PersistMemoryCommand,
     resolve: ResolvePrincipal,
     event?: DigestBatch,
     commit?: (revision: RevisionId) => undefined,
+    requestId?: string,
   ) {
     const store = this.blobs;
     if (!store) throw Error('BLOB_ROOT_REQUIRED');
     const first = resolve();
-    const { node, ref, text, edges, outbox, owner } = materialize(input, first.authContext.agentId);
+    const agent = first.authContext.agentId;
+    const key = requestId && JSON.stringify(['remember-v1', input.scope.owner_id, input.scope.project_id, agent, requestId]);
+    const id = key ? asNodeId('mem_' + sha256(key).slice(7)) : undefined;
+    const { node, ref, text, edges, outbox, owner } = materialize(input, agent, id);
+    const receipt = (auth: AuthContext) => {
+      if (!id) return;
+      if (this.db.prepare('SELECT 1 FROM purge_ledger WHERE node_id=?').get(id)) throw Error('REQUEST_CONFLICT');
+      const ref = { kind: 'node' as const, nodeId: id };
+      if (!this.loadRow(ref)) return;
+      const prior = this.getVisible(ref, auth);
+      if (!prior || prior.content_state !== 'FULL' || prior.version_state !== 'CURRENT' ||
+          prior.revision_sequence !== 1 || prior.content_hash !== node.content_hash ||
+          prior.provenance.agent_id !== agent || prior.scope.owner_id !== node.scope.owner_id ||
+          prior.scope.project_id !== node.scope.project_id || prior.scope.visibility !== 'project_agents')
+        throw Error('REQUEST_CONFLICT');
+      return {nodeId:id,revisionId:prior.revision_id};
+    };
     const identity = {
       owner_key: owner,
       blob_ref: ref,
@@ -592,7 +623,14 @@ export class SqliteStorageProvider implements StorageTx {
       content_hash: node.content_hash,
     };
     const reserved = await this.withTx(() => {
-      verify(this.db, () => first, node);
+      const checked = verify(this.db, () => first, node);
+      if (id && receipt(checked.authContext)) {
+        const fresh = verify(this.db, resolve, node);
+        if (fresh.jti !== first.jti) throw new ForbiddenError('principal changed');
+        const existing = receipt(fresh.authContext);
+        if (!existing) throw Error('REQUEST_CONFLICT');
+        return existing;
+      }
       const r = reserveGeneration(this.db, { ...identity, size_bytes: Buffer.byteLength(text) });
       if (!r.ok && r.error === 'IN_PROGRESS') {
         const old = this.db
@@ -611,9 +649,11 @@ export class SqliteStorageProvider implements StorageTx {
           if (next.ok) return { ...next, gen: next.newGen, reused: false };
         }
       }
-      if (!r.ok) throw Error(r.error);
       return r;
     });
+    if ('revisionId' in reserved) return reserved;
+    if (!reserved.ok) throw Error(reserved.error);
+    const stopHeartbeat = heartbeatWrites(this.db, [{identity, r: reserved}]);
     const path = BlobStore.genRefFor(ref, reserved.gen);
     try {
       if (!reserved.reused) await store.writeAtomic(path, text);
@@ -622,6 +662,8 @@ export class SqliteStorageProvider implements StorageTx {
         const current = verify(this.db, resolve, node);
         if (current.jti !== first.jti || current.exp !== first.exp)
           throw new ForbiddenError('principal changed');
+        const existing = receipt(current.authContext);
+        if (existing) return existing;
         if ('reserveToken' in reserved) {
           const c = commitReservation(this.db, {
             ...identity,
@@ -709,7 +751,7 @@ export class SqliteStorageProvider implements StorageTx {
         if (aborted) await runCleanup(this.db, store, { aborted }).catch(() => undefined);
       }
       throw error;
-    }
+    } finally { stopHeartbeat(); }
   }
 
   async graphTraverse(from: NodeRef, b: TraverseBudget, auth: AuthContext): Promise<Subgraph> {
@@ -1476,6 +1518,7 @@ export class SqliteStorageProvider implements StorageTx {
         reserveAt: reserve.reserveAt,
         contentHash: row.content_hash,
       };
+      const stopHeartbeat = heartbeatWrites(this.db, [{identity:{...identity,content_hash:row.content_hash}, r:identity}]);
       try {
         if (!(await this.blobs.exists(targetGenPath)))
           await this.blobs.write(targetGenPath, content);
@@ -1529,14 +1572,14 @@ export class SqliteStorageProvider implements StorageTx {
                   mainRef,
                   reserve.gen,
                   reserve.reserveToken,
-                  reserve.reserveAt,
+                  identity.reserveAt,
                   row.content_hash,
                 )
             )
               abortReservation(this.db, identity);
           });
         throw error;
-      }
+      } finally { stopHeartbeat(); }
     } catch (e) {
       return this.asTxError(e);
     }

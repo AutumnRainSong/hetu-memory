@@ -89,6 +89,7 @@ function task(root,t){
  const el=add(root,'article','');el.dataset.task=t.id;
  add(el,'span',t.blocked?'等待依赖':modes[t.mode]||(t.assigned?'已分配':'未分配'),'badge');
  add(el,'p',t.card.text||'无摘要');
+ if(t.card.truncated)add(el,'small','目标为节选，共 '+t.card.totalChars+' 字符；接手时须读取完整目标。');
  if(t.pendingReview?.length)add(el,'p','需复核决定 · '+t.pendingReview.join('、'),'badge');
  add(el,'small',(t.assigned?friendly(t.assigned):'未分配')+' · 修订 '+t.revision);
  const d=add(el,'details','');add(d,'summary','查看交接信息');
@@ -103,7 +104,7 @@ function task(root,t){
  }
  if(t.local&&!data.locked&&['READY','RUNNING','WAITING'].includes(t.state)){
   const actions=add(el,'details','');
-  add(actions,'summary',t.state==='WAITING'?'验收或取消':t.assigned?'改派、接手与提交':'分配或取消');
+  add(actions,'summary',t.state==='WAITING'?'验收、退回复核或取消':t.assigned?'改派、接手与提交':'分配或取消');
   const row=add(actions,'div','','row');
   function action(label,op,agent){
    const btn=add(row,'button',label);
@@ -115,7 +116,7 @@ function task(root,t){
    };
   }
   if(!t.card.damaged&&!t.progress?.damaged&&['READY','RUNNING'].includes(t.state)){
-   for(const a of data.agents)action((t.assigned===a?'重新分配给 ':'分配给 ')+friendly(a),'assign',a);
+   for(const a of data.agents)action((t.assigned===a?'由原助手继续 · ':'分配给 ')+friendly(a),'assign',a);
    if(!data.agents.length){
     add(el,'small',data.autoSave?'添加 Agent 后即可分配任务。':'自动保存已关，无法接手任务。');
     if(data.manage)add(el,'button',data.autoSave?'前往 Agent 管理':'前往记忆与性能').onclick=()=>selectPage(data.autoSave?'connections':'options');
@@ -127,7 +128,10 @@ function task(root,t){
     }else add(actions,'code',(t.state==='READY'?'接手任务 ':'提交任务 ')+t.id);
    }
   }
-  if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING')action('验收通过','accept');
+  if(!t.card.damaged&&!t.progress?.damaged&&t.state==='WAITING'){
+  action('验收通过','accept');
+  for(const a of data.agents)action('退回复核 · '+friendly(a),'returnForReview',a);
+ }
   if(!['CANCELLED','COMPLETED'].includes(t.state))action('取消任务','cancel');
  }
  if(t.recommendation){
@@ -220,10 +224,12 @@ $('cancelNote').onclick=()=>{$('composer').hidden=true;$('compose').textContent=
 $('pickTask').onclick=()=>{showLibrary(true);$('taskHelp').hidden=false;$('query').focus()};
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
 $('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=()=>{load();refreshStatus()};$('reset').onclick=()=>{$('query').value='';load()};
+let pendingSave;
 $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;
- try{await api('remember',{text});$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
+ if(pendingSave?.text!==text)pendingSave={text,requestId:crypto.randomUUID()};
+ try{await api('remember',pendingSave);pendingSave=undefined;$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
  catch(err){$('notice').textContent=err.refusal||'保存结果未确认，请先刷新查看。追踪号 '+err.message;}
  finally{$('save').disabled=false;$('note').disabled=false;}
 };

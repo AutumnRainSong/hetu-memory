@@ -255,6 +255,16 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
         JSON.parse(readFileSync(join(root, 'binding-mcp-writer.json'), 'utf8')).id,
       ),
     ).toBe(false);
+    const requestId = randomUUID();
+    const saveInput = { text:'同一次提交，回执丢失', requestId };
+    const saved = await a.tool('remember', saveInput);
+    expect(saved.revisionId).toBeTruthy();
+    expect(await a.tool('remember', saveInput)).toEqual(saved);
+    expect(await a.tool('remember', { ...saveInput, text:'同一编号不同内容' })).toBeNull();
+    expect((await b.tool('remember', saveInput)).revisionId).not.toBe(saved.revisionId);
+    const saveReceipt = await post('remember', saveInput);
+    expect(await post('remember', saveInput)).toEqual(saveReceipt);
+    await post('remember',{...saveInput,text:'不同内容'},409);
     const body = '河图预算' + '上下文'.repeat(270);
     await a.tool('remember', { text: body });
     const q = { query: '河图预算' };
@@ -476,6 +486,26 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     expect(await b.tool('confirm_dependency', { taskId, topic, ticket: next.ticket })).toBeNull();
     await a.tool('finish_work', { version: writer.version });
     expect(await b.tool('submit_task', { taskId })).toEqual({ state: 'WAITING' });
+    // A decision changes after submit, while no Agent owns an active execution.
+    const newer = await a.tool('report_work', { provides:[topic] });
+    await a.tool('propose_change', {topic,base:newer.topics[0].base,text:'验收后复核口径'});
+    const change = (await status()).collaboration.groups[0];
+    await panel('adoptDraft',{topic, stamp:change.stamp, version:change.options[0].version});
+    await a.tool('finish_work',{version:newer.version});
+    const waiting = (await snapshot()).tasks[0];
+    const action = {id:taskId,revision:waiting.revision,agent:b.agent};
+    expect((await post('task',{...action,action:'accept'},409)).error).toBe('STALE_DEPENDENCY');
+    await post('task',{...action,action:'returnForReview'});
+    await post('task',{...action,action:'returnForReview'},409);
+    expect((await b.tool('claim_task',{taskId})).untrustedReference).toContain('金额一致');
+    expect(await b.tool('submit_task',{taskId})).toBeNull();
+    await b.tool('save_progress',{taskId,text:'复核后金额一致'});
+    expect(await b.tool('submit_task',{taskId})).toBeNull();
+    expect(await b.tool('confirm_dependency',{taskId,topic,ticket:next.ticket})).toBeNull();
+    const update = await b.tool('read_dependency',{taskId,topic});
+    expect(update.referenceOnly).toContain('验收后复核口径');
+    expect(await b.tool('confirm_dependency',{taskId,topic,ticket:update.ticket})).toEqual({confirmed:update.revision});
+    expect(await b.tool('submit_task',{taskId})).toEqual({state:'WAITING'});
     await panel('disconnect', { name: 'binding-mcp-review.json', agent: b.agent });
     const revoked = new DatabaseSync(join(root,'memory.sqlite'));
     try{expect(revoked.prepare('SELECT count(*) n FROM token_revocation WHERE exp>unixepoch()').get()?.n).toBeGreaterThan(0);}finally{revoked.close();}
@@ -490,6 +520,37 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
       revision: (await snapshot()).tasks[0].revision,
     });
     expect(await counts()).toEqual([0, 0]);
+    // A long task must be delivered in full before claim. A stale page, a different
+    // client, or a gap in the sequence cannot count as reading the missing text.
+    const longText = '核对订单与明细📁。'.repeat(1120) + '尾条要求 endlabel799';
+    const longGoal = (await a.tool('remember',{text:longText})).revisionId;
+    const ref = (await post('create',{goal:longGoal,request:randomUUID()})).id;
+    const getTask = async () => (await snapshot()).tasks.find((t:{id:string})=>t.id===ref);
+    const reassign = async () => post('task',{id:ref,action:'assign',agent:a.agent,revision:(await getTask()).revision});
+    await reassign();
+    const args = {taskId:ref};
+    const firstClaim = await a.tool('claim_task',args);
+    expect(firstClaim.state).toBe('PAGING_REQUIRED');
+    expect((await getTask()).state).toBe('READY');
+    const pageArgs = {...args,taskRevision:firstClaim.taskRevision,revisionId:longGoal,offset:0};
+    expect(await a.tool('read_task_context',{...pageArgs,offset:1})).toBeNull();
+    const part = await a.tool('read_task_context',pageArgs);
+    expect(part.nextOffset).toBeGreaterThan(0);
+    expect(await a.tool('read_task_context',pageArgs)).toEqual(part);
+    await reassign();
+    expect(await a.tool('read_task_context',{...pageArgs,offset:part.nextOffset})).toBeNull();
+    const secondClaim = await a.tool('claim_task',args);
+    let all = '';
+    for (let i=0;i<32;i++) {
+      const page = await a.tool('read_task_context',{...pageArgs,taskRevision:Number(secondClaim.taskRevision),offset:all.length});
+      all+=page.text;
+      if (!page.nextOffset) break;
+      expect((await a.tool('claim_task',args)).state).toBe('PAGING_REQUIRED');
+    }
+    expect(all).toBe(longText);
+    expect((await a.tool('read_memory_page',{revisionId:longGoal,offset:longText.length-11})).text).toContain('endlabel799');
+    expect((await a.tool('claim_task',args)).contextRead).toBe(true);
+    await post('task',{id:ref,action:'cancel',revision:(await getTask()).revision});
     await panel('retire', { agent: b.agent, confirm: b.agent });
     await panel('enroll', { alias: 'review', client: 'mcp' }, 409);
     const stopped = once(a.proc, 'close');
