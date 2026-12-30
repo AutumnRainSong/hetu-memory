@@ -1,7 +1,7 @@
 import { readJsonFile } from './read-json.ts';
 import { runtimeOptions } from './runtime-options.ts';
 import { homedir } from 'node:os';
-import { readdirSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { log } from './log.ts';
 import { createWorkspace, dataRoot, regular } from './layout.ts';
 import { restrictNewDirectory, secureLibrary } from './windows-permissions.ts';
@@ -90,6 +90,35 @@ export function revokeLink(db:DatabaseSync,id:string) {
   if(!id)return;
   db.prepare('INSERT OR REPLACE INTO token_revocation(jti,revoked_at,exp) VALUES(?,unixepoch(),unixepoch()+86400)').run(linkToken(id));
 }
+// Only accept the actual layout produced by snapshotBeforeUpgrade. A lookalike
+// folder, link, non-empty backup or unknown schema must not authorize recovery.
+function emptyTables(db: DatabaseSync) {
+  const tables = db.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_migrations','sqlite_sequence')",
+  ).all();
+  return tables.every(({ name }) =>
+    !db.prepare('SELECT 1 FROM "' + String(name).replaceAll('"', '""') + '" LIMIT 1').get());
+}
+function emptyUpgradeCopy(root: string, name: string) {
+  const version = /^\.hetu-before-(19|20|21)-[A-Za-z0-9_-]{6}$/.exec(name)?.[1];
+  if (!version) return false;
+  try {
+    const dir = join(root, name);
+    if (!lstatSync(dir).isDirectory()) return false;
+    const entries = readdirSync(dir);
+    if (entries.length !== 1 || entries[0] !== 'memory.sqlite') return false;
+    const file = join(dir, 'memory.sqlite');
+    regular(file);
+    const copy = new DatabaseSync(file, { readOnly: true });
+    try {
+      return copy.prepare('SELECT max(version) AS v FROM schema_migrations').get()?.v === Number(version)
+        && !copy.prepare('SELECT 1 FROM agent_state LIMIT 1').get()
+        && copy.prepare('PRAGMA quick_check').get()?.quick_check === 'ok'
+        && emptyTables(copy);
+    } finally { copy.close(); }
+  } catch { return false; }
+}
+
 // Only the installer-created, empty personal space is recoverable. Never
 // recreate a missing identity in a populated, relocated or enrolled project.
 function emptyBootstrap(db: DatabaseSync, root: string, settings: LocalProjectSettings) {
@@ -97,10 +126,9 @@ function emptyBootstrap(db: DatabaseSync, root: string, settings: LocalProjectSe
       Object.keys(settings).length !== Object.keys(defaultProjectSettings).length ||
       !Object.entries(defaultProjectSettings).every(([k,v])=>settings[k as keyof LocalProjectSettings]===v) ||
       db.prepare('SELECT 1 FROM agent_state LIMIT 1').get() ||
-      readdirSync(root).some(n=>!/^(?:project\.json|project-signing-key\.pem|public\.pem|\.permissions-v2|memory\.sqlite(?:-wal|-shm|-journal)?|blobs|logs)$/.test(n)) ||
+      readdirSync(root).some(n=>!/^(?:project\.json|project-signing-key\.pem|public\.pem|\.permissions-v2|memory\.sqlite(?:-wal|-shm|-journal)?|blobs|logs)$/.test(n) && !emptyUpgradeCopy(root, n)) ||
       readdirSync(join(root,'blobs')).length) return false;
-  const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('schema_migrations','sqlite_sequence')").all();
-  return tables.every(({name})=> !db.prepare('SELECT 1 FROM "' + String(name).replaceAll('"','""') + '" LIMIT 1').get());
+  return emptyTables(db);
 }
 
 // Only a process started by the local launcher may continue its existing session.

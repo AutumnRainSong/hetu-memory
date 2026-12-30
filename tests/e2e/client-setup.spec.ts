@@ -130,3 +130,31 @@ it('rejects malformed, overlapping and changed inputs without overwriting', () =
   writeFileSync(join(folder, 'AGENTS.md'), '<!-- hetu-memory:begin -->\ncustom\n');
   expect(() => preview('agents')).toThrow('CONFIG_CONFLICT');
 });
+
+it('previews detected clients and both instructions together, never toggles existing entries or writes from stale previews', () => {
+  const existing = join(home, '.claude.json');
+  const rules = join(folder, 'AGENTS.md');
+  const cursor = join(home, '.cursor', 'mcp.json');
+  writeFileSync(existing, '{"other":1}');
+  writeFileSync(rules, 'keep\n');
+  const p = preview('detected');
+  expect(p.preview).toContain('共用');
+  expect(p.preview).toContain(existing);
+  expect(p.preview).not.toContain(cursor);
+  expect(p.preview).not.toContain('other');
+  writeFileSync(rules, 'changed\n');
+  expect(() => apply('detected', p.ticket)).toThrow('SOURCE_CHANGED');
+  expect(readFileSync(existing, 'utf8')).toBe('{"other":1}');
+  const next = preview('detected');
+  apply('detected', next.ticket);
+  expect(() => apply('detected', next.ticket)).toThrow('SOURCE_CHANGED');
+  expect(JSON.parse(readFileSync(existing, 'utf8')).mcpServers[agent]).toBeDefined();
+  expect(existsSync(cursor)).toBe(false);
+  expect(readFileSync(rules, 'utf8')).toContain('changed');
+  expect(existsSync(join(folder, 'CLAUDE.md'))).toBe(true);
+  const again = preview('detected');
+  expect(again).toMatchObject({ count: 0 });
+  apply('detected', again.ticket);
+  expect(readFileSync(rules, 'utf8').split('<!-- hetu-memory:begin -->')).toHaveLength(2);
+  expect(JSON.parse(readFileSync(existing, 'utf8')).mcpServers[agent]).toBeDefined();
+});

@@ -153,7 +153,7 @@ async function run(action,args={},after){
  const switchPage=['workspace','bind','open','moveMemory','new'].includes(action);
  const r=await control(action,switchPage?{...args,closePrevious:true}:args);
  if(switchPage&&r.url){(after||go)(r);return}
- say(r.message||'');if(after)after(r);
+ say(r.message||'',!!r.partial);if(after)after(r);
  if(action!=='review'){await refreshStatus();await load()}
  }catch(e){say(e.message,true)}finally{working=false}
 }
@@ -257,6 +257,20 @@ let connectionStamp='';function statusCards(d){
  try{
  const {targets}=await control('clientTargets',{agent:b.agent});
  add(area,'p','请先关闭客户端。选择文件预览更改，已添加的片段也可在这里移除。');
+ add(area,'button','统一预览已找到的客户端与协作说明','primary').onclick=async()=>{
+ const input={agent:b.agent,client:'detected'};
+ try{
+ const plan=await control('previewClient',input);
+ const dlg=add(area,'dialog','');
+ add(dlg,'h2','将更新 '+plan.count+' 个文件');
+ const text=add(dlg,'pre',plan.preview);text.className='batchPreview';
+ add(dlg,'button','取消').onclick=()=>dlg.close();
+ if(plan.count)add(dlg,'button','确认备份并写入','primary').onclick=()=>{
+ dlg.close();run('applyClient',{...input,ticket:plan.ticket});
+ };
+ dlg.onclose=()=>dlg.remove();dlg.showModal();
+ }catch(e){say(e.message,true)}
+ };
  for(const t of targets){
  add(area,'button',t.label+(t.exists?' · 已找到':' · 可创建'),'plain').onclick=async()=>{
  const input={agent:b.agent,client:t.key};

@@ -88,6 +88,10 @@ jobs:
           for image in overview agents board export import budget collaboration; do test -s "docs/images/$image.png"; done
           runtime/node -e "require('node:assert/strict').equal(require('./package.json').version, '1.1.2')"
           test -s docs/CONTINUITY.md
+          test ! -e src/host/continuity.ts
+          test -s src/host/local-stdio.ts
+          test -s src/host/hook.ts
+          test "$(find src -name '*.ts' | wc -l)" -eq 6
           cmp HeTu-Guide.pdf ../docs/HeTu-Guide.pdf
           test -s docs/ADVANCED.md
           test -s docs/ARCHITECTURE.md
@@ -164,6 +168,18 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'Shared installer parent accepted' }
           & .\HeTu\runtime\HeTuAcl.exe --install $dest
           if ($LASTEXITCODE -ne 0) { throw 'Private installer parent rejected' }
+          $private=Join-Path $env:LOCALAPPDATA 'HeTu-Private\HeTu'
+          $container=Split-Path $private
+          Invoke-Checked '.\HeTu\runtime\HeTuAcl.exe' ('--can-private "'+$private+'"')
+          if(Test-Path $container){throw 'Preview created a directory'}
+          Invoke-Checked '.\HeTu\runtime\HeTuAcl.exe' ('--new-private "'+$private+'"')
+          if(!(Get-Acl $container).AreAccessRulesProtected){throw 'Unprotected install container'}
+          Invoke-Checked '.\HeTu\runtime\HeTuAcl.exe' ('--install "'+$private+'"')
+          $before=(Get-Acl $container).Sddl
+          & .\HeTu\runtime\HeTuAcl.exe --new-private $private
+          if($LASTEXITCODE -eq 0 -or (Get-Acl $container).Sddl -ne $before){throw 'Existing container modified'}
+          $info=(Get-Item '.\HeTu-Setup-x64.exe').VersionInfo
+          if($info.FileVersionRaw -ne [version]'1.1.2.3001'){throw 'Wrong installer version'}
           $argsInstall='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$dest+'"'
           Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
           Invoke-Checked '.\HeTu-Setup-x64.exe' $argsInstall
@@ -222,70 +238,60 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
-          gh release view v1.1.2 --json name,body > "$RUNNER_TEMP/previous.json"
           git archive --format=zip --prefix=hetu-memory/ -o HeTu-source.zip "$GITHUB_SHA"
           unzip -tq HeTu-source.zip
           cp docs/HeTu-Guide.pdf .
           sha256sum HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip > SHA256SUMS
           build=$(sed -nE "s/^export const build = '([0-9]{8}[.][0-9]+)';$/\1/p" src/host/continuity.ts)
           [[ "$build" =~ ^[0-9]{8}\.[0-9]+$ ]]
+          tag="v1.1.2-$build"
           for platform in windows linux; do
             if [ "$platform" = windows ]; then
-              unzip -p HeTu-windows-x64.zip 'HeTu/src/host/continuity.ts' > "$RUNNER_TEMP/embedded.ts"
+              unzip -p HeTu-windows-x64.zip 'HeTu/src/host/continuity.mjs' > "$RUNNER_TEMP/embedded.mjs"
             else
-              tar -xOzf HeTu-linux-x64.tar.gz HeTu/src/host/continuity.ts > "$RUNNER_TEMP/embedded.ts"
+              tar -xOzf HeTu-linux-x64.tar.gz HeTu/src/host/continuity.mjs > "$RUNNER_TEMP/embedded.mjs"
             fi
-            tr -d '\r' < "$RUNNER_TEMP/embedded.ts" | cmp - src/host/continuity.ts
+            grep -Fq "export const build = '$build';" "$RUNNER_TEMP/embedded.mjs"
           done
           cat > release-notes.md <<EOF
           ## 河图记忆 v1.1.2 · Windows 原生桌面版
 
           构建 **$build**　·　本地库 022　·　交换格式 019
 
-          **第一次使用 Windows，选 [安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Setup-x64.exe)**。安装后从开始菜单打开河图。右上角「说明书」可以离线查看 [25 页图文指南](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-Guide.pdf)。
+          **第一次使用 Windows，选 [安装版](https://github.com/$GH_REPO/releases/download/$tag/HeTu-Setup-x64.exe)**。安装后从开始菜单打开河图。右上角「说明书」可以离线查看 [25 页图文指南](https://github.com/$GH_REPO/releases/download/$tag/HeTu-Guide.pdf)。
 
           | 其他下载 | 操作 |
           | --- | --- |
-          | [Windows x64 免安装版](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-windows-x64.zip) | 完整解压后双击 HeTu.exe |
-          | [Linux x64 运行包](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 解压后在 HeTu 目录执行 sh start.sh，使用本机浏览器 |
-          | [本次构建源码](https://github.com/$GH_REPO/releases/download/v1.1.2/HeTu-source.zip) | 开发者使用，来自[此次提交](https://github.com/$GH_REPO/commit/$GITHUB_SHA)。底部自动生成的 Source code 仍对应首次发布标签 |
+          | [Windows x64 免安装版](https://github.com/$GH_REPO/releases/download/$tag/HeTu-windows-x64.zip) | 完整解压后双击 HeTu.exe |
+          | [Linux x64 运行包](https://github.com/$GH_REPO/releases/download/$tag/HeTu-linux-x64.tar.gz) | 解压后在 HeTu 目录执行 sh start.sh，使用本机浏览器 |
+          | [本次构建源码](https://github.com/$GH_REPO/releases/download/$tag/HeTu-source.zip) | 开发者使用，来自[此次提交](https://github.com/$GH_REPO/commit/$GITHUB_SHA)。本次标签与发布源码指向同一提交 |
 
           ![Windows 工作台](https://raw.githubusercontent.com/$GH_REPO/$GITHUB_SHA/docs/images/windows.jpg)
 
+          - 修复空白个人空间从 021 升级后的首次启动。只对确认无内容的个人空间恢复初始身份，保留原备份。
+          - 安装位置不合适时可选择同盘新建专用目录。既有权限不变。托盘显示项目名称与在线通道数，诊断摘要确认后可安全替换。
+          - 记忆支持按分类和置顶筛选、翻页。自动配置支持统一预览和增量添加。多个客户端共用一个助手时共享私有笔记，需要隔离时请分别添加。
           - Windows 独立窗口支持系统文件选择、托盘、半透明导航和过渡动画，内置本机运行环境与离线中文模型。
           - 选择项目文件夹后可直接记一条约定。项目管理会分别列出工作目录和实际记忆位置。已有项目请先找回原库。
           - 在「Agent 管理」添加助手，关闭客户端后点「配置客户端与协作说明」，核对预览后写入。已有文件会先备份。也可以手动填写 MCP 设置。请从项目目录重启客户端，点「检查连接」并复制验证指令，核对最近读取时间。执行 --offer 只会提交目录。
           - 在「记忆中心」可分类、置顶最多三条共享记录并查看近七天的召回情况。纠正或删除记录后，原置顶和计数会清除。运行诊断支持导出脱敏摘要。
           - 在工作动态核对协作进度，在任务看板交接成果。在项目管理中可备份、恢复或移交项目。详见[接续与复核指南](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/CONTINUITY.md)。
 
-          **升级前** 请退出旧程序，停止助手写入，完整备份项目库、工作文件及外部私有库。首次打开旧项目会升级本地库至 022，请避免新旧程序混用。旧目录发生变化时请重新配置助手。本次 Windows 程序未签名，请核对来源和 [SHA256 校验值](https://github.com/$GH_REPO/releases/download/v1.1.2/SHA256SUMS)。
+          **升级前** 请退出旧程序，停止助手写入，完整备份项目库、工作文件及外部私有库。首次打开旧项目会升级本地库至 022，请避免新旧程序混用。旧目录发生变化时请重新配置助手。本次 Windows 程序未签名，请核对来源和 [SHA256 校验值](https://github.com/$GH_REPO/releases/download/$tag/SHA256SUMS)。
 
-          **验证范围**　Windows 和 Linux 已进行自动化测试及 5 路、10 路并发对账。Windows 10 LTSC 17763 真机安装、旧版升级、托盘及真实助手客户端仍待复测，尚未完成两小时十二轮前台操作和连续 24 小时运行验收。[兼容性和自检步骤](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ENDPOINT.md)
+          **验证范围**　Windows 和 Linux 已进行自动化测试及 5 路、10 路并发对账。前一构建 20261229.1 在 Windows 10 LTSC 17763 有真机反馈。本构建仍需在 LTSC、常规 Windows 10 和 Windows 11 复测安装、缩放、托盘及真实客户端，尚未完成两小时十二轮前台操作和连续 24 小时运行验收。[兼容性和自检步骤](https://github.com/$GH_REPO/blob/$GITHUB_SHA/docs/ENDPOINT.md)
           EOF
           grep -Fq "构建 **$build**" release-notes.md
-          backup="$RUNNER_TEMP/previous"
-          mkdir -p "$backup"
-          gh release download v1.1.2 --dir "$backup" --pattern 'HeTu-*' --pattern SHA256SUMS
-          (cd "$backup" && sha256sum -c SHA256SUMS)
-          jq -r .body "$RUNNER_TEMP/previous.json" > "$RUNNER_TEMP/previous.md"
-          restore() {
-            trap - ERR
-            gh release upload v1.1.2 "$backup"/HeTu-* "$backup"/SHA256SUMS --clobber
-            for file in HeTu-source.zip HeTu-Guide.pdf HeTu-Setup-x64.exe; do
-              if [ ! -f "$backup/$file" ]; then gh release delete-asset v1.1.2 "$file" --yes || true; fi
-            done
-            gh release edit v1.1.2 --title "$(jq -r .name "$RUNNER_TEMP/previous.json")" --notes-file "$RUNNER_TEMP/previous.md"
-            exit 1
-          }
-          trap restore ERR
-          gh release upload v1.1.2 HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS --clobber
-          gh release edit v1.1.2 --title "河图记忆 v1.1.2 · Windows 原生桌面版（$build）" --notes-file release-notes.md
-          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.1.2
+          test "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          # Never replace earlier releases. gh stages the assets before publishing.
+          gh release create "$tag" --target "$GITHUB_SHA" --latest \
+            --title "河图记忆 v1.1.2 · Windows 原生桌面版（$build）" --notes-file release-notes.md \
+            HeTu-Setup-x64.exe HeTu-windows-x64.zip HeTu-Guide.pdf HeTu-linux-x64.tar.gz HeTu-source.zip SHA256SUMS
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
           mkdir -p verified
-          gh release download v1.1.2 --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
+          gh release download "$tag" --dir verified --pattern 'HeTu-*' --pattern SHA256SUMS
           cmp SHA256SUMS verified/SHA256SUMS
           (cd verified && sha256sum -c SHA256SUMS)
-          trap - ERR
           cat SHA256SUMS
-          gh release view v1.1.2 --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'
+          gh release view "$tag" --json name,url,assets --jq '{name,url,files:[.assets[]|{name,size}]}'

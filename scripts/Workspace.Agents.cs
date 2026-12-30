@@ -23,6 +23,9 @@ partial class Workspace {
    Heading(box,"选择要预览的文件");
    Say(box,"检测结果只代表文件是否存在。先关闭客户端，选择一个文件查看改动。已有配置可以在这里移除。");
    string client=null;
+   Btn(box,"统一预览已找到的客户端与协作说明",()=>{client="detected";modal.Close();},true);
+   Say(box,"仅添加缺少的配置。多个客户端将共用此助手的身份和私有笔记。需要独立记忆时，请分别添加助手。",13);
+   Rule(box);
    foreach(var target in Rows(result,"targets")){
      var entry=target;
      Btn(box,S(entry,"label")+(B(entry,"exists")?"   ·   已找到":"   ·   可创建"),()=>{client=S(entry,"key");modal.Close();});
@@ -30,9 +33,18 @@ partial class Workspace {
    }
    modal.ShowDialog();if(client==null)return;
    var plan=await PanelCall(new{action="previewClient",agent,client});
-   if(!Confirm(S(plan,"preview")+"\n\n确认应用以上更改？"))return;
+   if(client=="detected"){
+     StackPanel review;var preview=Dialog("核对要写入的文件",out review);
+     Heading(review,"将更新 "+N(plan,"count")+" 个文件");
+     Say(review,S(plan,"preview"),14,Ink);
+     var buttons=Row(review);
+     Btn(buttons,"取消",()=>preview.Close());
+     if(N(plan,"count")>0)Btn(buttons,"确认备份并写入",()=>{preview.DialogResult=true;},true);
+     if(preview.ShowDialog()!=true)return;
+   }else if(!Confirm(S(plan,"preview")+"\n\n确认应用以上更改？"))return;
+   Notify("正在校验预览并写入，已有文件会先备份。");
    var done=await PanelCall(new{action="applyClient",agent,client,ticket=S(plan,"ticket")});
-   Notify(S(done,"message"));
+   Notify(S(done,"message"),B(done,"partial"));
  }
  void Setup(D r){
    var config=O(r,"config");setup=O(config,"mcpServers").Keys.First();

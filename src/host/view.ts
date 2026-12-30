@@ -41,7 +41,7 @@ article p{white-space:pre-wrap;margin:10px 0;font-weight:520}summary{cursor:poin
 @media(max-width:560px){#board{grid-template-columns:1fr}header>div{padding:14px 5%;gap:8px}header small{display:none}h1{font-size:24px}main{padding-top:20px}.push{margin-left:0}}
 ${panelStyle}
 ${studioStyle}
-</style></head>
+.batchPreview{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(75vw,650px);max-height:60vh;overflow:auto}.memoryPin{border-left:4px solid #13796e} #memoryFilters{margin:10px 0;flex-wrap:wrap}</style></head>
 <body><nav id="rail"><div class="brand"><svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="1" width="34" height="34" rx="8" fill="#aa422c" stroke="none"/><path d="M7 11q5-5 11 0t11 0M7 18q5-5 11 0t11 0M7 25q5-5 11 0t11 0"/></svg><b>河图</b><small>记忆</small></div>
 <button id="manage" data-tab="overview" hidden>工作台</button>
 <div id="navigation"></div>
@@ -57,14 +57,14 @@ ${studioStyle}
 <div id="work" hidden><div class="line hint"><span>看板只显示河图里的交接任务。选择一条项目记忆，就能把它交给 Agent 跟进。</span><button class="push" id="pickTask">从记忆创建任务</button></div><div class="line"><span class="sub" id="info"></span><button class="push" id="prev">上一页</button><button id="next">下一页</button></div><div id="board"></div>
 <details id="cancelled"><summary>已取消任务</summary><div id="old"></div></details></div>
 <div id="library" hidden><div class="line"><form id="search"><input type="search" id="query" aria-label="搜索记忆" placeholder="按关键词查找相关记忆" maxlength="256"><button>搜索</button><button class="plain" type="button" id="reset">清空</button></form><button id="compose" class="primary push">写一条记忆</button></div>
-<article id="composer" hidden><h2>要让大家记住什么？</h2><form id="write" hidden><textarea id="note" rows="4" required maxlength="4000" aria-label="写入项目记忆" placeholder="例如，订单导出要保留旧字段，方便老客户继续使用。"></textarea><div class="line"><small>本项目内有权限的 Agent 都可以读取。</small><button type="button" id="cancelNote" class="push">收起</button><button class="primary" id="save">保存到项目</button></div></form></article><p id="taskHelp" hidden>找到一条项目记录，点击「以此创建任务」。也可以先写下要做的事。</p>
+<div class="line" id="memoryFilters" aria-label="筛选项目记忆"></div><article id="composer" hidden><h2>要让大家记住什么？</h2><form id="write" hidden><textarea id="note" rows="4" required maxlength="4000" aria-label="写入项目记忆" placeholder="例如，订单导出要保留旧字段，方便老客户继续使用。"></textarea><div class="line"><small>本项目内有权限的 Agent 都可以读取。</small><button type="button" id="cancelNote" class="push">收起</button><button class="primary" id="save">保存到项目</button></div></form></article><p id="taskHelp" hidden>找到一条项目记录，点击「以此创建任务」。也可以先写下要做的事。</p>
 <details id="graph"><summary>查看当前结果中的记忆关系</summary><div id="edges"></div></details><div id="cards"></div></div>${panelHtml}</main>
 <script nonce="__NONCE__">
 const pendingConnect=location.hash.endsWith(':connect');
 const $=id=>document.getElementById(id),token=location.hash.slice(1).split(':')[0]||sessionStorage.getItem('access');
 if(token)sessionStorage.setItem('access',token);
 history.replaceState(null,'','/');
-let data,offset=0,seq=0,lib=false;
+let data,offset=0,seq=0,lib=false,memoryFilter='',memoryOffset=0;
 const modes={independent:'独立探索',collaborative:'分工协作',hybrid:'先选优再分工',single:'单独执行'};
 function add(root,tag,text,cls){const el=document.createElement(tag);if(cls)el.className=cls;el.textContent=text;root.append(el);return el}
 async function api(path,args){
@@ -179,11 +179,21 @@ function draw(){
  for(const link of data.relations||[]){
  const r=add($('edges'),'article','','relation');add(r,'span',lookup.get(link.from));add(r,'b',link.kind+' →');add(r,'span',lookup.get(link.to));
  }
- if(!data.memories.length)add($('cards'),'p',$('query').value?'没有找到这些关键词。换一个词或清空搜索。':'这里还没有记忆。可以先记下一条项目约定。','empty');
+ const filters=$('memoryFilters');filters.replaceChildren();
+ if(data.manage)for(const [key,name] of Object.entries({'':'全部',pinned:'已置顶',...data.categories})){
+ const pick=add(filters,'button',name,key===memoryFilter?'primary':'plain');
+ pick.setAttribute('aria-pressed',String(key===memoryFilter));
+ pick.onclick=()=>{memoryFilter=key;memoryOffset=0;load()};
+ }
+ if(memoryOffset)add(filters,'button','上一页').onclick=()=>{memoryOffset-=50;load()};
+ if(memoryOffset||data.memoryMore)add(filters,'small','第 '+(1+memoryOffset/50)+' 页');
+ if(data.memoryMore)add(filters,'button','下一页').onclick=()=>{memoryOffset+=50;load()};
+ if(!data.memories.length)add($('cards'),'p',$('query').value||memoryFilter||memoryOffset?'没有找到这些关键词。换一个词或清空搜索。':'这里还没有记忆。可以先记下一条项目约定。','empty');
  for(const m of data.memories){
  const el=add($('cards'),'article','');el.dataset.memory=m.id;add(el,'small',friendly(m.card.agent)+' · '+(m.card.state==='FULL'?'原文节选':'摘要')+dateOf(m));add(el,'p',m.card.text);
  const meta=add(el,'details','');add(meta,'summary','管理记录');add(meta,'small',m.id);
  const pref=m.priority;
+ if(pref?.pinned)el.classList.add('memoryPin');
  if(pref)add(el,'small',(pref.pinned?'已置顶 · ':'')+data.categories[pref.category]+' · 近 7 天召回 '+pref.hits+' 次'+(pref.lastAgent?' · 最近由 '+friendly(pref.lastAgent)+' 读取':''));
  if(m.decision){add(el,'small','已采纳的决定 · 请按同一主题提交替代方案');continue}
  if(data.manage&&data.write&&!m.card.damaged&&m.card.state==='FULL'){
@@ -222,7 +232,7 @@ function draw(){
 async function load(){
  const id=++seq;
  try{
- const d=await api('snapshot',{offset,query:$('query').value});
+ const d=await api('snapshot',{offset,query:$('query').value,memoryFilter:lib?memoryFilter:'',memoryOffset:lib?memoryOffset:0});
  if(seq!==id)return;
  data=d;$('notice').textContent='';
  }catch(err){
@@ -235,17 +245,17 @@ $('compose').onclick=()=>{$('composer').hidden=false;$('note').focus()};
 $('cancelNote').onclick=()=>{$('composer').hidden=true;$('compose').textContent=$('note').value?'继续编辑':'写一条记忆'};
 $('pickTask').onclick=()=>{showLibrary(true);$('taskHelp').hidden=false;$('query').focus()};
 $('tasks').onclick=()=>showLibrary(false);$('memory').onclick=()=>showLibrary(true);
-$('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=()=>{load();refreshStatus()};$('reset').onclick=()=>{$('query').value='';load()};
+$('prev').onclick=()=>{offset=Math.max(0,offset-100);load()};$('next').onclick=()=>{offset+=100;load()};$('refresh').onclick=()=>{load();refreshStatus()};$('reset').onclick=()=>{memoryFilter='';memoryOffset=0;$('query').value='';load()};
 let pendingSave;
 $('write').onsubmit=async e=>{
  e.preventDefault();const text=$('note').value.trim();if(!text)return;
  $('save').disabled=true;$('note').disabled=true;
  if(pendingSave?.text!==text)pendingSave={text,requestId:crypto.randomUUID()};
- try{await api('remember',pendingSave);pendingSave=undefined;$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
+ try{await api('remember',pendingSave);pendingSave=undefined;memoryFilter='';memoryOffset=0;$('note').value='';$('query').value='';$('cancelNote').click();await load();if(data)$('notice').textContent='已保存到当前项目的共享记忆。';}
  catch(err){$('notice').textContent=err.refusal||'保存结果未确认，请先刷新查看。追踪号 '+err.message;}
  finally{$('save').disabled=false;$('note').disabled=false;}
 };
-$('search').onsubmit=e=>{e.preventDefault();load()};
+$('search').onsubmit=e=>{e.preventDefault();memoryOffset=0;load()};
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 $('stop').onclick=async()=>{
  if(!confirm('停止本次后台工作台？已保存的数据会保留。'))return;
