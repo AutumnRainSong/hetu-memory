@@ -159,13 +159,18 @@ jobs:
               throw "Failed $File ($($p.ExitCode))"
             }
           }
+          # Keep a negative test's expected exit code local. PowerShell's
+          # job wrapper otherwise propagates it as the result of the entire step.
+          function Assert-Rejected([string]$Mode,[string]$Path) {
+            $p=Start-Process -FilePath '.\HeTu\runtime\HeTuAcl.exe' -ArgumentList ($Mode+' "'+$Path+'"') -Wait -PassThru
+            if ($p.ExitCode -ne 1) {throw "Unexpected $Mode rejection result: $($p.ExitCode)"}
+          }
           $dest=Join-Path $env:LOCALAPPDATA 'Programs\HeTu CI installed'
           $unsafe=Join-Path $env:LOCALAPPDATA 'HeTu CI shared'
           New-Item -ItemType Directory -Path $unsafe -Force | Out-Null
           & icacls $unsafe /grant '*S-1-1-0:(OI)(CI)(M)' | Out-Null
           if ($LASTEXITCODE -ne 0) { throw 'Fixture ACL failed' }
-          & .\HeTu\runtime\HeTuAcl.exe --install (Join-Path $unsafe 'app')
-          if ($LASTEXITCODE -eq 0) { throw 'Shared installer parent accepted' }
+          Assert-Rejected '--install' (Join-Path $unsafe 'app')
           & .\HeTu\runtime\HeTuAcl.exe --install $dest
           if ($LASTEXITCODE -ne 0) { throw 'Private installer parent rejected' }
           $private=Join-Path $env:LOCALAPPDATA 'HeTu-Private\HeTu'
@@ -176,8 +181,11 @@ jobs:
           if(!(Get-Acl $container).AreAccessRulesProtected){throw 'Unprotected install container'}
           Invoke-Checked '.\HeTu\runtime\HeTuAcl.exe' ('--install "'+$private+'"')
           $before=(Get-Acl $container).Sddl
-          & .\HeTu\runtime\HeTuAcl.exe --new-private $private
-          if($LASTEXITCODE -eq 0 -or (Get-Acl $container).Sddl -ne $before){throw 'Existing container modified'}
+          Assert-Rejected '--new-private' $private
+          if((Get-Acl $container).Sddl -ne $before){throw 'Existing container modified'}
+          & .\HeTu\runtime\HeTuAcl.exe --install $private
+          if ($LASTEXITCODE -ne 0) {throw 'Container no longer accepted after rejected repeat creation'}
+          Write-Host 'Private installation folder creation and repeat refusal verified.'
           $info=(Get-Item '.\HeTu-Setup-x64.exe').VersionInfo
           if($info.FileVersionRaw -ne [version]'1.1.2.3001'){throw 'Wrong installer version'}
           $argsInstall='/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="'+$dest+'"'
