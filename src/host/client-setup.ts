@@ -243,63 +243,116 @@ export function setupActions(root: string, base: string) {
       });
       return { targets };
     }
-    if (!Object.hasOwn(clients, client)) throw Error('INVALID_ACTION');
-    const key = client as Client;
-    const change = plan(root, base, agent, key);
+    const batch = client === 'detected';
+    if (!batch && !Object.hasOwn(clients, client)) throw Error('INVALID_ACTION');
+    // A batch adds missing entries only. A previously configured target must
+    // never be toggled off on a retry. Include skipped entries in the stamp.
+    const keys = batch
+      ? (Object.keys(clients) as Client[]).filter((key) => {
+          const t = target(root, key);
+          return t.rules || !!lstatSync(t.path, { throwIfNoEntry: false });
+        })
+      : [client as Client];
+    const plans = keys.map((key) => ({ key, change: plan(root, base, agent, key) }));
+    const changes = plans.filter((p) => !batch || !p.change.remove);
+    const stamp = sum(JSON.stringify([client, agent, plans.map((p) => p.change.stamp)]));
     if (action === 'previewClient') {
       const token = randomUUID();
       if (previews.size >= 20) previews.clear();
-      previews.set(token, { stamp: change.stamp, until: Date.now() + 120000 });
-      return { ticket: token, preview: change.preview, remove: change.remove };
+      previews.set(token, { stamp, until: Date.now() + 120000 });
+      const preview = batch
+        ? [
+            '本次仅添加缺少的配置。所选客户端共用这个助手身份和私有笔记。如需隔离，请取消后分别添加助手。',
+            ...plans.map(({ change: c }) =>
+              c.remove ? '已配置，跳过  ' + c.target.path : c.preview,
+            ),
+          ].join('\n\n')
+        : plans[0].change.preview;
+      return {
+        ticket: token,
+        preview,
+        remove: !batch && plans[0].change.remove,
+        count: changes.length,
+      };
     }
     const cached = previews.get(ticket);
     previews.delete(ticket);
-    if (
-      action !== 'applyClient' ||
-      !cached ||
-      Date.now() > cached.until ||
-      cached.stamp !== change.stamp
-    )
+    if (action !== 'applyClient' || !cached || Date.now() > cached.until || cached.stamp !== stamp)
       throw Error('SOURCE_CHANGED');
-    const { target: t, old, next } = change;
-    const dir = dirname(t.path);
-    if (!t.rules && !lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 });
-    const tmp = join(dir, '.hetu-' + randomUUID() + '.tmp');
-    let backup = '';
-    try {
-      if (old !== null) {
-        const home = realpathSync(homedir());
-        const store = join(home, '.hetu', 'client-backups');
-        if (!lstatSync(join(home, '.hetu')).isDirectory()) throw Error('UNSAFE_FILE');
-        if (!lstatSync(store, { throwIfNoEntry: false })) {
-          mkdirSync(store, { mode: 0o700 });
-          restrictNewDirectory(store);
-        }
-        if (!lstatSync(store).isDirectory() || realpathSync(store) !== store)
-          throw Error('UNSAFE_FILE');
-        securePaths([store]);
-        backup = join(store, client + '-' + randomUUID() + '.bak');
-        writePrivate(backup, old);
+    const completed: string[] = [];
+    let backups = 0;
+    for (const { key, change } of changes) {
+      try {
+        const backup = apply(key, change);
+        if (backup) backups++;
+        completed.push(change.target.label);
+        if (!batch)
+          return {
+            message:
+              (change.remove
+                ? '已移除河图片段。'
+                : change.target.rules
+                  ? '已添加项目协作说明。'
+                  : '已写入。请在项目目录重启客户端，再点「检查连接」。') +
+              (backup ? '\n备份  ' + backup : ''),
+          };
+      } catch (e) {
+        if (!completed.length) throw e;
+        return {
+          partial: true,
+          message:
+            '已完成 ' +
+            completed.join('、') +
+            '。' +
+            change.target.label +
+            ' 未写入，后续操作已停止。请检查文件占用和权限，重新预览后继续。',
+        };
       }
-      if (t.rules)
-        writeFileSync(tmp, next, {
-          flag: 'wx',
-          mode: old === null ? 0o644 : lstatSync(t.path).mode & 0o777,
-          flush: true,
-        });
-      else writePrivate(tmp, next);
-      if (plan(root, base, agent, key).stamp !== cached.stamp) throw Error('SOURCE_CHANGED');
-      renameSync(tmp, t.path);
-    } finally {
-      rmSync(tmp, { force: true });
     }
     return {
-      message:
-        (change.remove
-          ? '已移除河图片段。'
-          : t.rules
-            ? '已添加项目协作说明。'
-            : '已写入。请在项目目录重启客户端，再检查连接。') + (backup ? '\n备份  ' + backup : ''),
+      message: completed.length
+        ? '已写入 ' +
+          completed.join('、') +
+          '，备份 ' +
+          backups +
+          ' 份原文件。请在项目目录重启已配置的客户端，再点「检查连接」。'
+        : '没有需要添加的配置。请确认客户端文件存在，再检查连接。',
     };
+
+    function apply(key: Client, change: ReturnType<typeof plan>) {
+      const { target: t, old, next } = change;
+      const dir = dirname(t.path);
+      if (!t.rules && !lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 });
+      const tmp = join(dir, '.hetu-' + randomUUID() + '.tmp');
+      let backup = '';
+      try {
+        if (old !== null) {
+          const home = realpathSync(homedir());
+          const store = join(home, '.hetu', 'client-backups');
+          if (!lstatSync(join(home, '.hetu')).isDirectory()) throw Error('UNSAFE_FILE');
+          if (!lstatSync(store, { throwIfNoEntry: false })) {
+            mkdirSync(store, { mode: 0o700 });
+            restrictNewDirectory(store);
+          }
+          if (!lstatSync(store).isDirectory() || realpathSync(store) !== store)
+            throw Error('UNSAFE_FILE');
+          securePaths([store]);
+          backup = join(store, key + '-' + randomUUID() + '.bak');
+          writePrivate(backup, old);
+        }
+        if (t.rules)
+          writeFileSync(tmp, next, {
+            flag: 'wx',
+            mode: old === null ? 0o644 : lstatSync(t.path).mode & 0o777,
+            flush: true,
+          });
+        else writePrivate(tmp, next);
+        if (plan(root, base, agent, key).stamp !== change.stamp) throw Error('SOURCE_CHANGED');
+        renameSync(tmp, t.path);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+      return backup;
+    }
   };
 }

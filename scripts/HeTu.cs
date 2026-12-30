@@ -7,9 +7,21 @@ using System.Windows.Forms;
 using System.Threading;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
-[assembly:System.Reflection.AssemblyVersion("1.1.2.0")]
+[assembly:System.Reflection.AssemblyVersion("1.1.2.3001")]
 [assembly:System.Reflection.AssemblyProduct("河图记忆")]
+[assembly:System.Reflection.AssemblyInformationalVersion("1.1.2+20261230.1")]
 class HeTu {
+ static string TrayHint(string title,int online){
+   string suffix=" · "+online+" 个 MCP 通道在线 · 单击打开";
+   string text="河图记忆 · "+(String.IsNullOrWhiteSpace(title)?"正在切换":title.Replace('\n',' ').Replace('\r',' '));
+   // .NET Framework NotifyIcon.Text accepts at most 63 UTF-16 code units.
+   int n=63-suffix.Length;
+   if(text.Length>n){
+    n--;if(Char.IsHighSurrogate(text[n-1]))n--;
+    text=text.Substring(0,n)+"…";
+   }
+   return text+suffix;
+ }
  static readonly string root=AppDomain.CurrentDomain.BaseDirectory;
  static Process node;
  // x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION. Assign only the launcher
@@ -83,7 +95,7 @@ class HeTu {
      timer.Tick+=(s,e)=>{
        if(quitting)return;
        if(node.HasExited){timer.Stop();window.Service(false);if(!test)MessageBox.Show("本机服务已关闭或授权已到期。请重新打开河图。","河图记忆");exit(2);return;}
-       var hint="河图记忆 · "+window.OnlineCount+" 个 MCP 通道在线 · 单击打开";
+       var hint=TrayHint(window.ProjectTitle,window.OnlineCount);
        if(tray.Text!=hint)tray.Text=hint;
        if(activate.WaitOne(0))reveal();
      };

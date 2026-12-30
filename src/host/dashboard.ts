@@ -118,14 +118,17 @@ async function preview(
     agent: n.provenance.agent_id,
   };
 }
-async function dashboard(query: string, offset: number) {
+async function dashboard(query: string, offset: number, memoryFilter = '', memoryOffset?: number) {
   const auth = principal().authContext;
   const page = board.list(undefined, true, offset);
   const items = page.slice(0, 100);
-  const hits = await sp.query(
-    { scope: { layer: 'project', project_id: project }, text: query },
+  const paged = memoryOffset !== undefined;
+  const result = await sp.query(
+    { scope: { layer: 'project', project_id: project }, text: query, memoryFilter, memoryOffset,
+      limit: paged ? 51 : 100 },
     auth,
   );
+  const hits = paged ? result.slice(0,50) : result;
   const refs = [
     ...new Set([
       ...items.flatMap((i) => (i.checkpoint ? [i.goal, i.checkpoint] : [i.goal])),
@@ -215,7 +218,7 @@ async function dashboard(query: string, offset: number) {
     mcpAgents: localEnabled()
       ? agents.filter((a) => a.startsWith(process.env.HETU_AGENT_BASE + '-mcp-'))
       : [],
-    memories, categories,
+    memories, categories, memoryMore: paged && result.length > 50,
     relations,
     agent: auth.agentId,
     project,
@@ -401,7 +404,12 @@ const server = createServer(async (req, res) => {
     } else if (
       req.url === '/snapshot' &&
       typeof input.query === 'string' &&
-      input.query.length <= 256
+      input.query.length <= 256 &&
+      (input.memoryFilter === undefined || input.memoryFilter === '' ||
+       (canManage() && typeof input.memoryFilter === 'string' &&
+        (input.memoryFilter === 'pinned' || Object.hasOwn(categories, input.memoryFilter)))) &&
+      (input.memoryOffset === undefined || (Number.isSafeInteger(input.memoryOffset) &&
+        input.memoryOffset >= 0 && input.memoryOffset <= 10000000))
     )
       res.end(
         JSON.stringify(
@@ -410,6 +418,7 @@ const server = createServer(async (req, res) => {
             Number.isSafeInteger(input.offset) && input.offset >= 0 && input.offset < 10000000
               ? input.offset
               : 0,
+            input.memoryFilter, input.memoryOffset,
           ),
         ),
       );

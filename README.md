@@ -14,21 +14,23 @@
 
 [![Windows 工作台，当前目录、在线连接和最近项目记忆](docs/images/windows.jpg)](docs/HeTu-Guide.pdf)
 
-**v1.1.2 · 构建 20261229.1**　[查看兼容性及升级说明](docs/ENDPOINT.md)。请在工作台左下角核对构建号。　Windows 在独立桌面窗口运行。记笔记、查找决定和建任务都可以离线完成，无需账号或模型密钥。多个助手可通过 MCP stdio 分别接入。支持项目事件的客户端还可以自动接续。
+**v1.1.2 · 构建 20261230.1**　[查看兼容性及升级说明](docs/ENDPOINT.md)。请在工作台左下角核对构建号。　Windows 在独立桌面窗口运行。记笔记、查找决定和建任务都可以离线完成，无需账号或模型密钥。多个助手可通过 MCP stdio 分别接入。支持项目事件的客户端还可以自动接续。
 
 ## 快速开始
 
-本次升级会把本地记忆库更新到 022。旧版用户请先备份，避免新旧程序同时写入。Windows 10 LTSC 17763 真机、真实助手客户端和连续 24 小时运行仍待验证。
+本次升级会把本地记忆库更新到 022。旧版用户请先备份，避免新旧程序同时写入。上一构建已收到 Windows 10 LTSC 17763 真机反馈。本构建仍需复测真机、真实助手客户端和连续 24 小时运行。
 
-第一次使用请下载 **[Windows 安装版](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Setup-x64.exe)** 和 [25 页操作说明书](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Guide.pdf)。说明书也能在桌面窗口右上角离线打开。旧版用户请先退出程序、暂停助手写入，备份原项目库、工作文件与外部私有库。[查看升级与恢复](docs/CONTINUITY.md#升级与恢复)
+本次更新修复了空白个人空间从 021 升级后无法启动的问题。Windows 安装向导可在条件允许时为你新建同盘专用目录。记忆中心支持按分类、置顶和关键词组合查找。配置多个客户端时，可先统一预览，再确认写入。需要独立私有记忆的助手请分别添加。
+
+第一次使用请下载 **[Windows 安装版](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-Setup-x64.exe)** 和 [25 页操作说明书](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-Guide.pdf)。说明书也能在桌面窗口右上角离线打开。旧版用户请先退出程序、暂停助手写入，备份原项目库、工作文件与外部私有库。[查看升级与恢复](docs/CONTINUITY.md#升级与恢复)
 
 | 系统 | 下载 | 启动 |
 | --- | --- | --- |
-| Windows x64 安装版 | [HeTu-Setup-x64.exe](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-Setup-x64.exe) | 安装到当前用户，从开始菜单打开 |
-| Windows x64 免安装版 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-windows-x64.zip) | 完整解压后双击 `HeTu.exe` |
-| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-linux-x64.tar.gz) | 解压，在 HeTu 文件夹执行 `sh start.sh`，使用本机浏览器，保留终端 |
+| Windows x64 安装版 | [HeTu-Setup-x64.exe](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-Setup-x64.exe) | 安装到当前用户，从开始菜单打开 |
+| Windows x64 免安装版 | [HeTu-windows-x64.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-windows-x64.zip) | 完整解压后双击 `HeTu.exe` |
+| Linux x64 | [HeTu-linux-x64.tar.gz](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-linux-x64.tar.gz) | 解压，在 HeTu 文件夹执行 `sh start.sh`，使用本机浏览器，保留终端 |
 
-运行包自带 Node.js 和离线中文语义模型。**Windows 程序尚未签名。** 下载正式版后，在所在目录打开 PowerShell，执行 `Get-FileHash .\HeTu-Setup-x64.exe -Algorithm SHA256`，免安装版改用 `HeTu-windows-x64.zip`。与[该次发布的 SHA256SUMS](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2) 逐字核对。预览版按对应构建的摘要核对。摘要只能核对文件是否一致，不能证明发布者身份。来源不明或校验失败请勿运行。开发者请查看[从源码启动](#从源码启动)，或使用与运行包同一提交的 [HeTu-source.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-source.zip)。
+运行包自带 Node.js 和离线中文语义模型。**Windows 程序尚未签名。** 下载正式版后，在所在目录打开 PowerShell，执行 `Get-FileHash .\HeTu-Setup-x64.exe -Algorithm SHA256`，免安装版改用 `HeTu-windows-x64.zip`。与[该次发布的 SHA256SUMS](https://github.com/AutumnRainSong/hetu-memory/releases/tag/v1.1.2-20261230.1) 逐字核对。预览版按对应构建的摘要核对。摘要只能核对文件是否一致，不能证明发布者身份。来源不明或校验失败请勿运行。开发者请查看[从源码启动](#从源码启动)，或使用与运行包同一提交的 [HeTu-source.zip](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-source.zip)。
 
 1. 打开河图，点 **打开项目文件夹**，选择日常工作的目录。新项目把共享记忆和附件保存在工作文件夹的 `.hetu` 内，连接、密钥和独立私有笔记留在用户目录。旧项目继续使用原库，可在 **项目管理 → 迁移到工作区** 校验后切换，保留只读备份。
 2. 在 **工作台** 核对目录，点 **写一条记忆**，输入「订单导出保留 total，新增 amount。下一步核对跨月退款。」点 **保存到项目**，在记忆中心找到刚写的内容。项目记忆库的实际位置可在 **项目管理** 查看。
@@ -94,7 +96,7 @@ flowchart TB
 
 ## 从源码启动
 
-下载 [v1.1.2 更新版源码](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2/HeTu-source.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
+下载 [v1.1.2 更新版源码](https://github.com/AutumnRainSong/hetu-memory/releases/download/v1.1.2-20261230.1/HeTu-source.zip)，安装 Node.js 24 LTS，在项目根目录依次运行这两条命令。
 
 ```sh
 npm install

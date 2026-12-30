@@ -3,6 +3,7 @@ using System.IO;
 using System.Text;
 using System.Collections.Generic;
 using System.Security.AccessControl;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 [assembly:System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.7.2")]
 
@@ -87,11 +88,72 @@ static class WindowsAcl {
             foreach (var child in Directory.EnumerateDirectories(folder)) dirs.Push(child);
         }
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct SecurityAttributes {
+        public int length;
+        public IntPtr descriptor;
+        public int inherit;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool CreateDirectoryW(string path, ref SecurityAttributes attributes);
+
+    // The wizard offers a fresh, dedicated container on the selected fixed
+    // volume. Do not repair an existing folder or change any inherited ACL.
+    static void PrivateInstall(string input, bool create) {
+        string target = Path.GetFullPath(input);
+        var container = Directory.GetParent(target);
+        if (container == null || container.Name != "HeTu-Private" || container.Parent == null ||
+            Path.GetFileName(target) != "HeTu" || !String.Equals(input, target, StringComparison.OrdinalIgnoreCase) ||
+            input.Length < 4 || input[1] != ':' || input[2] != '\\' || input.Substring(2).Contains(":"))
+            throw new IOException("Invalid private installation path");
+        var drive = new DriveInfo(Path.GetPathRoot(target));
+        if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
+            throw new IOException("Local NTFS drive required");
+        if (container.Exists || File.Exists(container.FullName))
+            throw new IOException("Choose an unused container");
+        var anchor = container.Parent;
+        for (var d=anchor; d!=null; d=d.Parent)
+            if (!d.Exists || (d.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Indirect parent");
+        // A new protected DACL cannot prevent deletion via a parent's
+        // DELETE_CHILD right. Nested fixtures must have a private parent.
+        if (anchor.Parent != null) InstallAcl(anchor.FullName, true);
+        var acl = Read(anchor.FullName, true);
+        const FileSystemRights dangerous = FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule r in acl.GetAccessRules(true,true,typeof(SecurityIdentifier))) {
+            if (r.AccessControlType==AccessControlType.Allow &&
+                (r.PropagationFlags & PropagationFlags.InheritOnly)==0 &&
+                (r.FileSystemRights & dangerous)!=0 && !Trusted.Contains((SecurityIdentifier)r.IdentityReference))
+                throw new IOException("Unsafe volume permissions");
+        }
+        if (!create) return;
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true,false);
+        var flags = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        foreach(var id in Trusted)
+            security.AddAccessRule(new FileSystemAccessRule(id,FileSystemRights.FullControl,flags,
+                PropagationFlags.None,AccessControlType.Allow));
+        var pinned = GCHandle.Alloc(security.GetSecurityDescriptorBinaryForm(),GCHandleType.Pinned);
+        try {
+            var sa = new SecurityAttributes {
+                length=Marshal.SizeOf(typeof(SecurityAttributes)),descriptor=pinned.AddrOfPinnedObject()
+            };
+            // Atomic create with protected ACL. Never touch an existing path,
+            // including one that appeared after preview.
+            if (!CreateDirectoryW(container.FullName,ref sa)) throw new IOException("Cannot create private folder");
+        } finally { pinned.Free(); }
+        Check(container.FullName,true,true);
+        InstallTarget(target);
+    }
     static int Main(string[] args) {
         try {
             AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
             if (args.Length == 2 && args[0] == "--install") { InstallTarget(args[1]); return 0; }
+            if (args.Length == 2 && (args[0] == "--can-private" || args[0] == "--new-private")) {
+                PrivateInstall(args[1],args[0]=="--new-private"); return 0;
+            }
             if (args.Length != 0) return 1;
             using (var reader = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8)) {
                 string line;

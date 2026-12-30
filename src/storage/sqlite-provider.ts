@@ -179,7 +179,7 @@ export class SqliteStorageProvider implements StorageTx {
   }
 
   async query(
-    q: { text?: string; scope?: Partial<Scope>; limit?: number },
+    q: { text?: string; scope?: Partial<Scope>; limit?: number; memoryFilter?: string; memoryOffset?: number },
     auth: AuthContext,
     // Internal forward scan. An anchor is a visible revision, never a client row number.
     changes?: { after: RevisionId | null },

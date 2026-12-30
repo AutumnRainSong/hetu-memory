@@ -38,7 +38,7 @@ export interface NodeRow {
 
 export async function visibleQuery(
   db: Db,
-  q: { text?: string; scope?: Partial<Scope>; limit?: number },
+  q: { text?: string; scope?: Partial<Scope>; limit?: number; memoryFilter?: string; memoryOffset?: number },
   auth: AuthContext,
   changes: { after: RevisionId | null } | undefined,
   decode: (row: NodeRow) => MemoryNode,
@@ -115,6 +115,17 @@ export async function visibleQuery(
       params.push(changes.after);
     }
   }
+  // Dashboard-only metadata is filtered before ranking and pagination. Retain
+  // every visibility predicate above, including for full-text queries.
+  if (q.memoryFilter) {
+    if (changes || sc.layer !== 'project' || !sc.project_id) throw Error('INVALID_SCAN');
+    if (q.memoryFilter === 'pinned') {
+      where.push('EXISTS (SELECT 1 FROM memory_priority f WHERE f.revision=n.revision_id AND f.pinned=1)');
+    } else {
+      where.push("COALESCE((SELECT category FROM memory_priority f WHERE f.revision=n.revision_id),'note')=?");
+      params.push(q.memoryFilter);
+    }
+  }
   const terms = [...new Set(tokens(q.text ?? ''))].slice(0, 8);
   // Keep incremental scans chronological and searches relevance-ranked.
   const rankedHistory =
@@ -151,14 +162,16 @@ export async function visibleQuery(
           FROM matched JOIN lengths USING(revision_id) CROSS JOIN stats GROUP BY revision_id),
         best AS MATERIALIZED (SELECT r.revision_id,score,n.content_hash
           FROM ranked r JOIN nodes n USING(revision_id)
-          ORDER BY score DESC,n.content_hash,r.revision_id LIMIT ?)
+          ORDER BY score DESC,n.content_hash,r.revision_id LIMIT ? OFFSET ?)
         SELECT n.*,so.value AS sensitivity_value,b.score FROM best b JOIN nodes n USING(revision_id)
           LEFT JOIN sensitivity_overlay so ON so.node_id=n.node_id
           ORDER BY b.score DESC,b.content_hash,b.revision_id`
-    : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY ${order} LIMIT ?`;
+    : `SELECT n.*,so.value AS sensitivity_value ${from} ORDER BY ${order} LIMIT ? OFFSET ?`;
   const limit =
     !changes && Number.isSafeInteger(q.limit) && q.limit! > 0 ? Math.min(q.limit!, 100) : 100;
-  const rows = db.prepare(sql).all(...params, ...terms, limit) as unknown as (NodeRow & {
+  const offset = !changes && Number.isSafeInteger(q.memoryOffset) && q.memoryOffset! > 0
+    ? Math.min(q.memoryOffset!, 10000000) : 0;
+  const rows = db.prepare(sql).all(...params, ...terms, limit, offset) as unknown as (NodeRow & {
     score?: number;
   })[];
   return rows

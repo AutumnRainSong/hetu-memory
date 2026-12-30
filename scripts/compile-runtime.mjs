@@ -1,8 +1,8 @@
 // Compile once using the Node 24 build toolchain. Do not transform user content
 // or arbitrary TS tokens. Rewrite only relative paths in our own module graph.
 import { stripTypeScriptTypes } from 'node:module';
-import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { readdirSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
+import { join, dirname, basename } from 'node:path';
 
 export function compileRuntime(directory) {
   const paths = readdirSync(join(directory, 'src'), { recursive: true })
@@ -24,8 +24,15 @@ export function compileRuntime(directory) {
     });
     writeFileSync(original.replace(/\.ts$/, '.mjs'), emitted);
   }
-  // Legacy client configuration may still target .ts with a transform flag.
-  // Retain those paths for upgrades. New clients only traverse .mjs entries.
+  // Existing external MCP and hook settings may still invoke a .ts entry.
+  // Keep just those entry points as import shims, not another module graph.
+  const legacy = new Set(['local-stdio.ts', 'stdio.ts', 'hook.ts', 'dashboard.ts', 'worker.ts', 'portable.ts']);
+  for (const file of paths) {
+    const original = join(directory, file);
+    if (dirname(file) === join('src', 'host') && legacy.has(basename(file))) {
+      writeFileSync(original, "import './" + basename(file, '.ts') + ".mjs';\n");
+    } else unlinkSync(original);
+  }
   const pkg = join(directory, 'package.json');
   const manifest = JSON.parse(readFileSync(pkg, 'utf8'));
   for (const [name, command] of Object.entries(manifest.scripts)) {

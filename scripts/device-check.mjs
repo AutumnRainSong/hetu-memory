@@ -2,7 +2,7 @@ import { runtimeOptions } from '../src/host/runtime-options.ts';
 // This smoke test never opens an existing library, reads a real conversation or sends a report.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir, release } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -108,6 +108,11 @@ try {
     report.hookMs.push(Math.round(performance.now()-start));
     assert.ok(JSON.parse(answer).hookSpecificOutput.additionalContext.includes('分片'));
   }
+  const logs = join(root, 'logs');
+  const events = readdirSync(logs).filter(f => f.endsWith('.jsonl'))
+    .flatMap(f => readFileSync(join(logs,f),'utf8').trim().split('\n').map(line => JSON.parse(line)));
+  report.budgetFallbacks = events.filter(e => e.event === 'hook.budget' && e.code === 'INVALID_TOKEN_CAP').length;
+  assert.equal(report.budgetFallbacks, 3);
   report.checks.push('hook');
   report.status = 'PASS';
   delete report.step;

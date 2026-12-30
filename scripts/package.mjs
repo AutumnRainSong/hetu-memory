@@ -1,5 +1,5 @@
 import { buildAcl } from './build-acl.mjs';
-import { readFileSync, copyFileSync, cpSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, copyFileSync, cpSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { compileRuntime } from './compile-runtime.mjs';
@@ -61,7 +61,7 @@ if (win) {
       join('scripts', 'HeTu.cs'),
       join('scripts', 'Glass.cs'),
       join('scripts', 'Workspace.cs'),
-      join('scripts', 'Workspace.Agents.cs'),
+      ...readdirSync('scripts').filter(file => /^Workspace[.][A-Za-z]+[.]cs$/.test(file)).sort().map(file => join('scripts',file)),
     ],
     { stdio: 'inherit' },
   );

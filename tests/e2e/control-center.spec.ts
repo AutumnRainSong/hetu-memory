@@ -274,6 +274,13 @@ it('runs two independent stdio clients, checks liveness and transfers an actual 
     const revision=first[0].revisionId;
     const priority={revision,category:'convention',pinned:true,expected:0};
     await panel('prioritize',priority);
+    for(const memoryFilter of ['pinned','convention']){
+      const filtered=await post('snapshot',{query:'河图预算',memoryFilter,memoryOffset:0});
+      expect(filtered.memories.map((m:{id:string})=>m.id)).toEqual([revision]);
+      expect((await post('snapshot',{query:'',memoryFilter,memoryOffset:1})).memories).toHaveLength(0);
+    }
+    expect((await post('snapshot',{query:'',memoryFilter:'incident'})).memories).toHaveLength(0);
+
     expect((await panel('prioritize',priority,409)).error).toBe('SOURCE_CHANGED');
     const memory=async()=> (await post('snapshot',{query:''})).memories[0];
     expect((await memory()).priority).toMatchObject({category:'convention',pinned:true,hits:1,lastAgent:b.agent});
